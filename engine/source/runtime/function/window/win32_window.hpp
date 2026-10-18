@@ -3,7 +3,7 @@
 #include "window_system.hpp"
 #include <windows.h>
 
-namespace Acorn{
+namespace Daedalus{
 
     class Win32Window : public WindowSystem{
     public:
@@ -15,6 +15,8 @@ namespace Acorn{
         virtual void ProcessMessage() override;
 
         virtual void SetTitle(char const* const text) const override;
+
+        virtual void* GetNativeWindowHandle() const override { return static_cast<void*>(m_hwnd); }
 
         static LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 

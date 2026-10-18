@@ -1,7 +1,7 @@
 #pragma once
 #include"Allocator.hpp"
 #include<malloc.h>
-namespace Acorn {
+namespace Daedalus {
     class MemoryManager{
     public:
         template<typename T, typename... Arguments>

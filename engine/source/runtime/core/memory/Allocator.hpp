@@ -1,7 +1,7 @@
 #pragma once
 #include<cstdint>
 
-namespace Acorn{
+namespace Daedalus{
 
     struct BlockHeader{
         BlockHeader* pNext;

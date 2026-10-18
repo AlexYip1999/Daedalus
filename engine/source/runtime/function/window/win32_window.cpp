@@ -2,7 +2,7 @@
 
 #include <windows.h>
 
-namespace Acorn{
+namespace Daedalus{
 
     void Win32Window::Initialize(WindowCreateInfo const& createInfo)
     {

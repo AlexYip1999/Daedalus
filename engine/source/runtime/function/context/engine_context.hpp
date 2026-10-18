@@ -1,7 +1,6 @@
 #pragma once
 
 #include "runtime/function/window/window_system.hpp"
-#include "runtime/function/render/render_pipeline.hpp"
 
 #include <memory>
 #include <iostream>
@@ -11,7 +10,7 @@
 #define ARG_TO_XSTR(s) #s
 #define ARG_TO_STR(s) ARG_TO_XSTR(s)
 
-namespace Acorn
+namespace Daedalus
 {
     class EngineRuntimeContext
     {
@@ -24,8 +23,11 @@ namespace Acorn
 
         virtual void ShutdownSystems() = 0;
 
-        std::unique_ptr<WindowSystem>   window_system;
-        std::unique_ptr<RenderPipeline> pipeliene;
+        std::unique_ptr<WindowSystem> window_system;
+        // 渲染管线原来放在这里（std::unique_ptr<RenderPipeline>）。
+        // 已移除：渲染层的所有权归属在 M3 之后单独设计 —— 它比「挂在全局上下文上」
+        // 需要更多信息（谁拥有 Device、谁拥有 SwapChain、窗口 resize 时谁负责重建）。
+        // 现在只有窗口系统属于引擎运行时上下文。
     };
 
 }

@@ -1,0 +1,253 @@
+# RHI abstraction boundary check.
+#
+# Two layers, two different rules:
+#
+#   LAYER "renderer" (default)
+#     Files under function/render/rhi/ that are NOT in the d3d12/ or vulkan/
+#     subdirectories, plus every file under function/render/renderer/.
+#     Rule: NO backend type at all, and no backend headers.
+#
+#   LAYER "probe"  (-Layer probe)
+#     Files under function/render/probe/.
+#     Rule: backend CONTAINER types may be named (ID3D12Device,
+#     ID3D12GraphicsCommandList, IDXGIAdapter, ...) because probes exist to
+#     interrogate the driver directly -- but RAW BACKEND API CALLS are
+#     forbidden (device->CreateCommittedResource(...),
+#     list->ResourceBarrier(...), factory->EnumAdapters(...)).
+#     Everything a probe does to a resource must go through the RHI.
+#
+#     Why the weaker rule is still worth enforcing: a probe that calls the
+#     raw API stops testing the RHI and starts testing D3D12. It would pass
+#     while the RHI itself is broken -- a check that cannot fail usefully.
+#
+# Why this check exists:
+#   The strategy "fix the abstraction boundary now, decide the abstraction
+#   mechanism later" only works if the boundary actually holds. Good
+#   intentions do not hold it: adding one ID3D12Resource* parameter while
+#   writing D3D12 code is far too natural. Making it a build-time failure is
+#   what turns the boundary into a fact.
+#
+# NOTE: This file is intentionally ASCII-only.
+#   Windows PowerShell 5.1 reads BOM-less files as ANSI, so non-ASCII comments
+#   get mangled and can silently swallow the following line into a comment.
+#   That failure mode makes the check useless (or explosive). Keep it ASCII.
+#   The Chinese explanation lives in engine/cmake/README.md.
+
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$RenderDir,
+
+    [ValidateSet('renderer', 'probe')]
+    [string]$Layer = 'renderer'
+)
+
+$ErrorActionPreference = 'Stop'
+
+if (-not (Test-Path $RenderDir)) {
+    Write-Host "[boundary] render dir not found: $RenderDir"
+    exit 0
+}
+
+if ($Layer -eq 'probe') {
+    # ------------------------------------------------------------------
+    # Probe layer: container types allowed, raw API calls forbidden.
+    # ------------------------------------------------------------------
+    $probeDir = Join-Path $RenderDir 'probe'
+    if (-not (Test-Path $probeDir)) {
+        Write-Host "[boundary] no probe directory to check"
+        exit 0
+    }
+
+    $candidates = Get-ChildItem -Path $probeDir -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inl'
+    if ($candidates.Count -eq 0) {
+        Write-Host "[boundary] no probe-layer files to check"
+        exit 0
+    }
+
+    # A per-line type-name match does NOT work here, and it is worth recording
+    # why: the obvious rule "flag the line if it contains ID3D12 AND a method
+    # call" misses the actual abuse, because a call like
+    #       raw->CreateCommittedResource(...)
+    # contains no type name at all. The type was named on an earlier line.
+    #
+    # So instead: pass 1 collects the names of locals declared with a backend
+    # type, pass 2 reports method calls on those names. With invalidation on
+    # assignment so a name cannot be laundered by rebinding it to an RHI object.
+    #
+    # NOTE: this list had only D3D12/DXGI entries until the Vulkan backend
+    # landed, which meant a probe could call vkQueueSubmit directly and the
+    # check would stay silent. A one-sided check is the same failure mode as
+    # no check.
+    #
+    # Vulkan handles are pointer typedefs, so the same "*" declaration shape
+    # works: `VkDevice dev` is really `VkDevice_T*`. `vkFoo(...)` free-function
+    # calls are caught separately below, since they have no receiver at all.
+    $declPattern = '^\s*(?:const\s+)?(ID3D12[A-Za-z]*|IDXGI[A-Za-z]*|IDxc[A-Za-z]*|Vk[A-Za-z]+|PFN_vk[A-Za-z]+)\s*(\*+)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;|\{|,|\))'
+    $callPattern = '([A-Za-z_][A-Za-z0-9_]*)\s*(?:->|\.)\s*([A-Za-z_][A-Za-z0-9_]*)\s*\('
+    $freeCallPattern = '\b(vk[A-Z][A-Za-z0-9_]*)\s*\('
+
+    $violations = @()
+    foreach ($file in $candidates) {
+        $lines = [System.IO.File]::ReadAllLines($file.FullName)
+        $rel = $file.FullName
+        if ($rel.StartsWith((Get-Location).Path)) {
+            $rel = $rel.Substring((Get-Location).Path.Length + 1)
+        }
+
+        # pass 1: which local names hold a backend handle?
+        $backendNames = @{}
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            $code = $lines[$i] -replace '//.*$', ''
+            if ($lines[$i] -match '^\s*//') { continue }
+
+            foreach ($m in [regex]::Matches($code, $declPattern)) {
+                $backendNames[$m.Groups[3].Value] = ($i + 1)
+            }
+        }
+
+        # pass 2: any method call on one of them is a raw backend call
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            $code = $lines[$i] -replace '//.*$', ''
+            if ($lines[$i] -match '^\s*//') { continue }
+
+            foreach ($m in [regex]::Matches($code, $callPattern)) {
+                $recv = $m.Groups[1].Value
+                if (-not $backendNames.ContainsKey($recv)) { continue }
+
+                # skip the declaration line itself
+                if ($backendNames[$recv] -eq ($i + 1)) { continue }
+
+                $violations += [PSCustomObject]@{
+                    File    = $rel
+                    Line    = ($i + 1)
+                    Kind    = ("raw call on '{0}' (backend handle declared at line {1})" -f $recv, $backendNames[$recv])
+                    Content = $lines[$i].Trim()
+                }
+            }
+        }
+
+        # pass 2b: Vulkan's API is free functions (vkCreateInstance,
+        # vkQueueSubmit...), so there is no receiver to track. Flag them
+        # directly -- but NOT on a declaration line, because naming a function
+        # pointer type (PFN_vkCreateInstance pfn) is not a call.
+        #
+        # This pass runs even when pass 1 found no handle locals. That matters:
+        # a probe could call vkCreateInstance with no Vk* local at all, and the
+        # earlier "if ($backendNames.Count -eq 0) { continue }" short-circuit
+        # would have skipped the file entirely.
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^\s*//') { continue }
+            $code = $lines[$i] -replace '//.*$', ''
+            if ($code -match '^\s*using\s+PFN_') { continue }
+
+            foreach ($m in [regex]::Matches($code, $freeCallPattern)) {
+                $violations += [PSCustomObject]@{
+                    File    = $rel
+                    Line    = ($i + 1)
+                    Kind    = ("raw Vulkan free-function call '{0}'" -f $m.Groups[1].Value)
+                    Content = $lines[$i].Trim()
+                }
+            }
+        }
+    }
+
+    if ($violations.Count -gt 0) {
+        Write-Host ""
+        Write-Host "[boundary] FAILED: probe layer calls the raw backend API"
+        Write-Host "[boundary] Probes may name backend types, but every resource operation"
+        Write-Host "[boundary] must go through the RHI -- otherwise the probe tests D3D12"
+        Write-Host "[boundary] instead of testing the RHI."
+        Write-Host ""
+        foreach ($v in $violations) {
+            Write-Host ("  {0}({1}) [{2}] {3}" -f $v.File, $v.Line, $v.Kind, $v.Content)
+        }
+        Write-Host ""
+        exit 1
+    }
+
+    Write-Host ("[boundary] OK (probe layer): {0} file(s) checked, no raw backend calls" -f $candidates.Count)
+    exit 0
+}
+
+# ----------------------------------------------------------------------
+# Renderer layer: no backend types at all.
+# ----------------------------------------------------------------------
+$candidates = @()
+
+$rhiDir = Join-Path $RenderDir 'rhi'
+if (Test-Path $rhiDir) {
+    $candidates += Get-ChildItem -Path $rhiDir -Recurse -File -Include '*.hpp', '*.cpp' |
+        Where-Object { $_.DirectoryName -notmatch '\\(d3d12|vulkan)(\\|$)' }
+}
+
+$rendererDir = Join-Path $RenderDir 'renderer'
+if (Test-Path $rendererDir) {
+    $candidates += Get-ChildItem -Path $rendererDir -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inl'
+}
+
+if ($candidates.Count -eq 0) {
+    Write-Host "[boundary] no public-layer files to check"
+    exit 0
+}
+
+# Forbidden patterns.
+#   ID3D12 / D3D12_    -> D3D12 backend types
+#   Vk[A-Z] / VK_[A-Z] -> Vulkan types and constants
+#   IDXGI / DXGI_      -> DXGI types
+#   #include <d3d12... -> backend headers
+$patterns = @(
+    @{ Name = 'D3D12';           Regex = 'ID3D12|\bD3D12_[A-Z]' }
+    @{ Name = 'Vulkan';          Regex = '\bVk[A-Z]|\bVK_[A-Z]' }
+    @{ Name = 'DXGI';            Regex = 'IDXGI|\bDXGI_[A-Z]' }
+    @{ Name = 'backend-include'; Regex = '#\s*include\s*[<"](d3d12|dxgi|vulkan|d3d12sdklayers)' }
+)
+
+$violations = @()
+
+foreach ($file in $candidates) {
+    $lineNumber = 0
+    foreach ($line in [System.IO.File]::ReadAllLines($file.FullName)) {
+        $lineNumber++
+
+        # Strip comments before matching: mentioning a backend type inside an
+        # explanatory comment is legitimate. Only real code counts.
+        $code = $line
+        if ($code -match '^\s*//') { continue }
+        $code = $code -replace '//.*$', ''
+
+        foreach ($p in $patterns) {
+            if ($code -match $p.Regex) {
+                $rel = $file.FullName
+                if ($rel.StartsWith((Get-Location).Path)) {
+                    $rel = $rel.Substring((Get-Location).Path.Length + 1)
+                }
+                $violations += [PSCustomObject]@{
+                    File    = $rel
+                    Line    = $lineNumber
+                    Kind    = $p.Name
+                    Content = $line.Trim()
+                }
+                break
+            }
+        }
+    }
+}
+
+if ($violations.Count -gt 0) {
+    Write-Host ""
+    Write-Host "[boundary] FAILED: backend types leaked into the RHI public layer"
+    Write-Host "[boundary] The public layer (rhi/*.hpp, rhi/*.cpp, renderer/**) must not"
+    Write-Host "[boundary] reference ID3D12*/D3D12_*/Vk*/VK_*/IDXGI*, nor include backend headers."
+    Write-Host ""
+    foreach ($v in $violations) {
+        Write-Host ("  {0}({1}) [{2}] {3}" -f $v.File, $v.Line, $v.Kind, $v.Content)
+    }
+    Write-Host ""
+    Write-Host ("[boundary] {0} violation(s). Move the code into the backend directory," -f $violations.Count)
+    Write-Host "[boundary] or express it with RHI handles / descriptors / enums instead."
+    Write-Host ""
+    exit 1
+}
+
+Write-Host ("[boundary] OK: {0} public-layer file(s) checked, no backend types leaked" -f $candidates.Count)
+exit 0

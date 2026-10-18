@@ -9,7 +9,7 @@
 #include <thread>
 #include <algorithm>
 
-namespace Acorn{
+namespace Daedalus{
 
     class Engine{
     public:

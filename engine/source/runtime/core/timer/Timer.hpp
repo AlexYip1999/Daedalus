@@ -4,7 +4,7 @@
 #include<chrono>
 #include<cstdint>
 
-namespace Acorn{
+namespace Daedalus{
 
     template<typename rep, typename period>
     class Timer{

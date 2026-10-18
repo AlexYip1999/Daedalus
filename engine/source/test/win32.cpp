@@ -2,14 +2,14 @@
 #include "runtime/function/window/win32_window.hpp"
 #include "runtime/function/context/engine_context.hpp"
 
-class TestContext : public Acorn::EngineRuntimeContext{
+class TestContext : public Daedalus::EngineRuntimeContext{
 public: 
     virtual void StartSystems() override{
         EngineRuntimeContext::StartSystems();
 
-        window_system = std::make_unique<Acorn::Win32Window>();
+        window_system = std::make_unique<Daedalus::Win32Window>();
 
-        Acorn::WindowCreateInfo info;
+        Daedalus::WindowCreateInfo info;
         window_system->Initialize(info);
 
     }
@@ -27,7 +27,7 @@ int WINAPI wWinMain(
     PWSTR pCmdLine, int nCmdShow
 ){
 
-    Acorn::Engine& engine = Acorn::Engine::GetInstance();
+    Daedalus::Engine& engine = Daedalus::Engine::GetInstance();
 
     engine.Initialize();
     engine.StartEngine<TestContext>();
