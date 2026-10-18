@@ -1,6 +1,7 @@
 #include "runtime/render/scene/scene_context.hpp"
 
 #include "runtime/render/rhi/command_list.hpp"
+#include "runtime/render/resource/gltf_loader.hpp"
 #include "runtime/render/resource/shader_loader.hpp"
 #include "runtime/window/glfw_window.hpp"
 #include "runtime/window/window_system.hpp"
@@ -23,6 +24,11 @@ namespace
 // `distinct_materials` 从 16 掉到 1，场景的实例化 KPI 断言必须失败
 // （像素同时会变，但失败**只可能**来自实例化判据）。恢复后必须全绿。
 constexpr bool kInjectMaterialInstanceCollapse = false;
+// ── 【P4b / D19 的可证伪注入】────────────────────────────────────
+// 默认 false。改成 true 重编后，glTF 路径**跳过第一个节点**：场景物体数
+// 比"节点 × primitive"少 1，`--scene-asset-probe` 的物体数判据必须失败
+// （像素同时会缺一块，但失败**只可能**来自数量断言）。恢复后必须全绿。
+constexpr bool kInjectSkipAssetNode = false;
 
 // 单位立方体的 24 个顶点 / 36 个索引。
 //
@@ -913,6 +919,19 @@ bool SceneContext::CreateObjects(RHI::Device& device_ref)
     Daedalus::RHI::Device* device = &device_ref;
     Daedalus::Renderer::Renderer* renderer = m_render.GetRenderer();
 
+    // ── 【P4b / D19：可选的 glTF 实例列表】────────────────────────
+    //
+    // 默认（`gltf_path == nullptr`）仍走下面的硬编码 16 立方体场景 ——
+    // 那是像素基线的载体。资产路径是**另一条**内容创建路径，两条都
+    // 产出 `m_objects` + `m_material_sequence`，之后的生产/消费代码
+    // 完全相同（这正是"内容与渲染解耦"的可检验形式）。
+    //
+    // 【P4b 修过的一个真实缺陷】最初这里写的是 `return CreateObjectsFromGltf(...)`，
+    // 于是资产分支**提前返回**，跳过了函数尾部"每帧常量缓冲 + set 0 bind group"
+    // 的创建 —— 症状是资产场景 draw_calls/passes/PSO 统计全都正常，但整屏
+    // 只有清屏色（view_proj 是垃圾，几何被裁光）。统计正常 + 像素全空这个
+    // 组合就是"set 0 没绑上"的特征。现在两条内容路径都**汇合**到同一段
+    // 尾部初始化，分支只决定"物体从哪来"。
     const uint32_t frames_in_flight = device->GetCaps().frames_in_flight;
     if (frames_in_flight < 1 || frames_in_flight > 2)
     {
@@ -924,6 +943,16 @@ bool SceneContext::CreateObjects(RHI::Device& device_ref)
         m_last_error = "unexpected frames_in_flight";
         return false;
     }
+
+    if (m_desc.gltf_path != nullptr)
+    {
+        if (!CreateObjectsFromGltf(device_ref))
+        {
+            return false;
+        }
+    }
+    else
+    {
 
     // ── 共享索引缓冲：**已删除（R4b）** ──────────────────────────
     //
@@ -966,6 +995,10 @@ bool SceneContext::CreateObjects(RHI::Device& device_ref)
         object.phase = float(i) * 0.4f;
         object.layout_u = u;
         object.layout_v = v;
+        // P4b：每个物体自己的索引数 / 稳定身份。硬编码场景里索引数都相同，
+        // 但 glTF 的 primitive 可以不同 —— 字段口径从一开始就统一。
+        object.index_count = kCubeIndexCount;
+        object.persistent_id = i;
 
         // ── 材质实例按棋盘格分配（P2c / M6b）─────────────────────
         //
@@ -1007,6 +1040,7 @@ bool SceneContext::CreateObjects(RHI::Device& device_ref)
         m_objects.push_back(object);
         m_material_sequence.push_back(object.material);
     }
+    }  // else: hardcoded grid scene
 
     // ── 每帧常量：**一个 slot 一份，全场景共用** ─────────────────
     //
@@ -1053,6 +1087,150 @@ bool SceneContext::CreateObjects(RHI::Device& device_ref)
         }
     }
 
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 【P4b / D19】从 glTF 实例列表创建物体
+//
+// 【为什么它复用同一批材质实例】内容侧只描述"哪些实例、什么 TRS、哪个
+// primitive"；材质仍然来自 `CreatePipeline` 建好的 16 个材质实例。
+// 于是资产加载不会在渲染器里多出一条分支 —— `--scene` 与
+// `--scene-asset-probe` 走的是同一段生产/消费代码。
+//
+// 【persistent_id 取什么】节点序号 + primitive 序号（打包成一个稳定的
+// 32 位 id）。它在不同帧之间不变，是"同一实例"的唯一依据。
+// ─────────────────────────────────────────────────────────────────────
+bool SceneContext::CreateObjectsFromGltf(RHI::Device& device_ref)
+{
+    m_asset_mode = true;
+    Daedalus::Renderer::Renderer* renderer = m_render.GetRenderer();
+
+    Daedalus::Resource::GltfAsset asset;
+    if (!Daedalus::Resource::LoadGltfFile(
+            m_desc.gltf_path, asset, m_asset_error, sizeof(m_asset_error)))
+    {
+        std::fprintf(stderr,
+                     "[scene] FAILED to load glTF '%s': %s\n",
+                     m_desc.gltf_path,
+                     m_asset_error);
+        m_last_error = "glTF load failed";
+        return false;
+    }
+
+    uint32_t instance = 0;
+    for (uint32_t node_index = 0; node_index < asset.nodes.size(); ++node_index)
+    {
+        const Daedalus::Resource::GltfNode& node = asset.nodes[node_index];
+        if (kInjectSkipAssetNode && node_index == 0) { continue; }  // P4b 注入（默认关闭）
+        if (node.mesh == Daedalus::Resource::GltfNode::kNoMesh || node.mesh >= asset.meshes.size())
+        {
+            continue;
+        }
+        const Daedalus::Resource::GltfMesh& mesh = asset.meshes[node.mesh];
+        for (uint32_t p = 0; p < mesh.primitive_count; ++p)
+        {
+            const Daedalus::Resource::GltfPrimitive& primitive =
+                asset.primitives[mesh.first_primitive + p];
+            if (primitive.vertex_count == 0 ||
+                primitive.positions.size() != static_cast<size_t>(primitive.vertex_count) * 3)
+            {
+                m_last_error = "glTF primitive has no POSITION data";
+                return false;
+            }
+
+            std::vector<Daedalus::Renderer::StandardVertex> vertices(primitive.vertex_count);
+            for (uint32_t v = 0; v < primitive.vertex_count; ++v)
+            {
+                Daedalus::Renderer::StandardVertex& vertex = vertices[v];
+                vertex.position[0] = primitive.positions[v * 3 + 0];
+                vertex.position[1] = primitive.positions[v * 3 + 1];
+                vertex.position[2] = primitive.positions[v * 3 + 2];
+                if (primitive.colors.size() == static_cast<size_t>(primitive.vertex_count) * 4)
+                {
+                    vertex.color[0] = primitive.colors[v * 4 + 0];
+                    vertex.color[1] = primitive.colors[v * 4 + 1];
+                    vertex.color[2] = primitive.colors[v * 4 + 2];
+                }
+                else
+                {
+                    vertex.color[0] = 1.0f;
+                    vertex.color[1] = 1.0f;
+                    vertex.color[2] = 1.0f;
+                }
+            }
+
+            std::vector<uint32_t> indices = primitive.indices;
+            if (indices.empty())
+            {
+                indices.resize(primitive.vertex_count);
+                for (uint32_t v = 0; v < primitive.vertex_count; ++v)
+                {
+                    indices[v] = v;
+                }
+            }
+
+            Daedalus::Renderer::MeshDesc mesh_desc;
+            mesh_desc.vertices = vertices.data();
+            mesh_desc.vertex_bytes =
+                vertices.size() * sizeof(Daedalus::Renderer::StandardVertex);
+            mesh_desc.layout = Daedalus::Renderer::MakeStandardVertexLayout();
+            mesh_desc.indices = indices.data();
+            mesh_desc.index_count = static_cast<uint32_t>(indices.size());
+            mesh_desc.index32 = true;
+            mesh_desc.debug_name = "GltfPrimitive";
+
+            SceneObject object{};
+            object.mesh = renderer->CreateMesh(device_ref, mesh_desc);
+            if (!object.mesh.IsValid())
+            {
+                m_last_error = "CreateMesh (glTF) failed";
+                return false;
+            }
+            object.index_count = static_cast<uint32_t>(indices.size());
+            object.persistent_id = (node_index << 5) | p;
+            object.use_static_transform = true;
+            for (uint32_t c = 0; c < 3; ++c)
+            {
+                object.translation[c] = node.translation[c];
+                object.scale[c] = node.scale[c];
+            }
+            for (uint32_t c = 0; c < 4; ++c)
+            {
+                object.rotation[c] = node.rotation[c];
+            }
+            object.material = m_material_instances[instance % kMaterialInstanceCount];            if (instance == 0)
+            {
+                std::fprintf(stderr, "[debug] first asset vertex=(%.3f,%.3f,%.3f) color=(%.3f,%.3f,%.3f) indices=%zu count=%u\n",
+                             vertices[0].position[0], vertices[0].position[1], vertices[0].position[2],
+                             vertices[0].color[0], vertices[0].color[1], vertices[0].color[2],
+                             indices.size(), object.index_count);
+            }
+
+            // TEMP DEBUG: keep vertex/index memory alive (test deferred-upload hypothesis)
+            static std::vector<std::vector<Daedalus::Renderer::StandardVertex>> s_vertices;
+            static std::vector<std::vector<uint32_t>> s_indices;
+            s_vertices.push_back(vertices);
+            s_indices.push_back(indices);
+            m_objects.push_back(object);
+            m_material_sequence.push_back(object.material);
+            ++instance;
+        }
+    }
+
+    if (m_objects.empty())
+    {
+        std::fprintf(stderr, "[scene] FAILED: glTF '%s' produced zero drawable instances\n",
+                     m_desc.gltf_path);
+        m_last_error = "glTF produced no instances";
+        return false;
+    }
+
+    std::fprintf(stderr,
+                 "[scene] glTF: '%s' -> %zu instance(s), %u material instance(s) (persistent_id from nodes)\n",
+                 m_desc.gltf_path,
+                 m_objects.size(),
+                 instance);
     return true;
 }
 
@@ -1358,6 +1536,13 @@ void SceneContext::Render()
 Daedalus::Renderer::Mat4 SceneContext::ComputeWorldMatrix(const SceneObject& object,
                                                           float time) const
 {
+    // 【P4b：glTF 实例用静态 TRS】与硬编码场景的动画矩阵**互斥**：
+    // 旧路径一个浮点运算都不多，所以四组合签名逐位不变。
+    if (object.use_static_transform)
+    {
+        return Daedalus::Renderer::MakeTRS(object.translation, object.rotation, object.scale);
+    }
+
     const float angle = time * 0.7f + object.phase;
     const float bob = 0.12f * std::sin(time * 1.5f + object.phase);
 
@@ -1435,7 +1620,9 @@ void SceneContext::OnBuildPacketImpl(Daedalus::Renderer::FramePacket& packet)
 
         slot->mesh = object.mesh;
         slot->material = object.material;
-        slot->index_count = m_index_count;
+        // P4b：索引数来自物体自己（glTF primitive 可以不同），
+        // 不再是场景级的一个数。
+        slot->index_count = object.index_count;
         slot->world = ComputeWorldMatrix(object, m_simulated_time);
 
         // `sort_key`：`R2` 要用它把同材质的绘制聚到一起。

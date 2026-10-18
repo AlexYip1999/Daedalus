@@ -78,6 +78,8 @@ constexpr Check kChecks[] = {
     // ── 不需要 GPU ──────────────────────────────────────────────
     {"--contract", false, false},
     {"--thread-probe", false, false},
+    // P4 / D19：glTF 最小子集解析是纯 CPU 的，所以它属于这一组。
+    {"--content-probe", false, false},
 
     // ── 驱动与能力（一次性价值，但它同时是"后端可用"的判据）────
     {"--backend-probe", false, false},
@@ -98,6 +100,7 @@ constexpr Check kChecks[] = {
 
     // ── 端到端（四组合：两种模式 × 两个后端，由 --scene 自己覆盖）──
     {"--scene", true, true},
+    {"--scene-asset-probe", true, true},
 
     // 哨兵。**它标记表的结尾**，于是上面那个 `sizeof` 算出的长度里
     // 自动把它减掉。忘了保留它会撞上 `static_assert`（一条说清楚的

@@ -116,6 +116,8 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 | **P2c-M6b** | 16 材质实例 / 2 条材质 PSO（+depth prepass = 3 distinc）/ 8-8 分组：场景改为 16 个 `CreateMaterial`（0–7 管线 A 无 set2，8–15 管线 B 每实例独立 tint 常量）；`FrameStats.distinct_materials` + `GetEmittedPipelineOrder`；排序判据改按**管线**转移；PSO KPI 四指标进结果行（`pso_created/pso_cache_hits/pso_used_never/distinct`）；删掉源码里 4 处 `--dump-psos` 悬空注释 | 两后端结果行一致：`instances=16 pso_created=3 pso_cache_hits=0 pso_used_never=0 distinct=3`；像素**有意变更**（geometry 43699→43688，clear/hues 不变）并同步 baseline；注入"实例塌缩"→实例断言 exit=1；注入"PSO 去重少报一条"→distinct 断言 exit=1；恢复全绿 | 未提交（2026-10-17） |
 | **P3-M7a** | `renderer/render_graph.{hpp,cpp}`：纯 CPU 线性 RDG 计划器（声明 Resource→自动屏障、无写声明剔除）；`Renderer::PassDesc.resources[]`；`BeginPass` 改由计划器给屏障/剔除，执行侧只照计划发命令；场景结果行新增 `culled/mismatched` | `--contract` 新增 4 条 headless 检查（剔除/自动屏障/已就位不发/注入可观）；四组合签名与 `barriers=5 mismatched=0 culled=0` 不变；注入只读 pass → `culled=1` + exit=1；注入错误 before → D3D12 `transition REJECTED` + exit=1；边界公共层 29→31、contract 65→69 同步 | 未提交（2026-10-17） |
 | **P3-M7b** | 链式死输出剔除：`RenderGraph::ComputeLiveness`（倒序活跃性分析：写入被后续 pass 读，或为外部输出，否则死）；`RenderOnce` 在执行前对整帧求 live，跳过死 pass；`FrameStats.culled_dead_output_passes` + 结果行 `dead_output` 入 baseline | `--contract` +2 条 headless 检查（链式 live / 外部输出保活）→ **71**；正常帧 `dead_output=0`；注入"写深度但之后无人读"→ `dead_output=1` + exit=1、像素不变；M7a 只读注入仍 exit=1（改由 dead_output 断言捕获）；四组合与 acceptance 基线不变 | 未提交（2026-10-17） |
+| **P4a** | glTF 最小子集**加载器**（纯 CPU）：接线已有的 nlohmann/json（3rdparty 里此前未接）；`resource/gltf_loader.{hpp,cpp}` 支持 POSITION/NORMAL/COLOR_0（float 或 u8 normalized）、u16/u32 索引、bufferView/accessor、base64 data URI 与外部 buffer、节点 TRS/单 scene；节点 matrix/children/skins/多 scene 显式报错；新增 headless `--content-probe`（正/反/可复现三组判据，19 条 Step） | `--content-probe` 两后端无关、exit 0；坏 JSON/缺失文件被拒绝且错误非空；注入 `kInjectDropIndices` → 索引断言 FAIL + exit=1；probe 层 14→15、长选项 23→24/拼写 24→25、test-all 14/22→15/23、公共层 31→33 全部 baseline/docs 同步 | 未提交（2026-10-17） |
+| **P4b** | `--scene` 接入 glTF 实例列表：`SceneDesc.gltf_path`（nullptr = 默认硬编码）；`SceneObject` 增加 `index_count/persistent_id/TRS/use_static_transform`；`math.hpp` 新增 `MakeTRS`（四元数 TRS，行向量约定，旧路径逐位不变）；资产加载器错误显式传播；`--scene-gltf <path>` 手动入口 + `--scene-asset-probe` 独立 GPU 探针（资产模式断言：object 数=节点×primitive、draws=实例×passes、回读可见、aspect） | **抓到一个真实缺陷并修**：资产分支最初 `return CreateObjectsFromGltf` 提前返回，跳过了函数尾部"每帧常量 CB + set 0 bind group"创建 —— 统计全正常（draws=32/passes=2/distinct=3）但整屏只有清屏色（`view_proj` 是垃圾、几何被裁光）；改为两内容路径汇合到同一尾部初始化。修复后两后端 `scene-asset ok=1 objects=2 geometry=128272` 逐字节一致；默认 `--scene` 签名仍 `43688/877901/0/6`；注入 `kInjectSkipAssetNode` → 数量断言 FAIL + exit=1；缺文件 → `cannot open file` + exit=1；长选项 24→26/拼写 25→27、test-all 15/23→16/25 同步 | 未提交（2026-10-17） |
 
 > **T3 落地时发现两条设计文档没预料到的事**（都写进 `render-thread-design.md` §5.0f）：
 >
@@ -216,7 +218,11 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 > 像素有意变更并同步基线）✅。**P2 完成**。
 > **P3**：M7a（`RenderGraph` 纯 CPU 计划器：声明式屏障 + 无写 pass 剔除 +
 > headless contract 检查）✅；M7b（链式死输出剔除 + `dead_output` 计数）✅。
-> **P3 完成**。下一步 P4（glTF 最小子集 + D19：Scene 数据模型可加载）。
+> **P3 完成**。
+> **P4**：P4a（nlohmann/json 接线 + glTF 最小子集加载器 +
+> headless `--content-probe`）✅；P4b（`--scene` 接入 glTF 实例列表 +
+> `--scene-asset-probe`；默认仍硬编码）✅。**P4 完成**。
+> 下一步 P5（host/input：D16 甲）。
 
 1. **P1a Frame 层拆分**（`runtime/frame/` 与 `renderer/` 解耦）：
    `FrameQueue<Payload, MaxReady>` 模板 + 载荷移到 `renderer/frame_packet.hpp`；

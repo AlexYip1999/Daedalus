@@ -457,6 +457,28 @@ UE 的渲染框架**问题不在底层（RDG / RHI 都很好），而在 L3 场�
 > 判据进结果行：`dead_output=0`；注入"写深度但之后无人读"→
 > `dead_output=1` + exit 1，像素不变。`--contract` 另有 2 条 headless
 > liveness 检查（链式保活 / 外部输出保活），总数 **71**。
+>
+> **P4a（glTF 最小子集加载器）**：3rdparty 里的 nlohmann/json 此前**未接线**
+> （蓝图的 D19 记着这一点）；现在 `runtime/CMakeLists.txt` 只加它的头文件
+> 路径。`resource/gltf_loader.{hpp,cpp}` 是纯 CPU 加载器：POSITION/NORMAL/
+> COLOR_0、u16/u32 索引、bufferView/accessor、base64 data URI 与外部 buffer、
+> 节点 TRS + 单 scene。**不支持的东西显式报错**（matrix / children / skins /
+> 多 scene），因为静默忽略一层节点会让"模型少一半"看起来像渲染 bug。
+> 判据是新的 headless `--content-probe`（19 条 Step）：正向解析、坏 JSON 与
+> 缺失文件的反向拒绝、同文件重复加载的一致性；注入 `kInjectDropIndices`
+> 让"索引数"断言必红。
+>
+> **P4b（`--scene` 接入 glTF 实例列表，默认仍硬编码）**：
+> `SceneDesc.gltf_path` 非空时 `CreateObjectsFromGltf` 用节点 TRS +
+> primitive 生成物体；`SceneObject` 增加 `index_count`（每个 primitive
+> 可不同）、`persistent_id`（节点×32+primitive，跨帧稳定）、
+> `use_static_transform`（glTF 走 `MakeTRS`，旧路径一个浮点都不多）。
+> **抓到一个真实缺陷**：资产分支最初 `return` 提前退出，跳过了尾部
+> "每帧常量 CB + set 0 bind group"初始化 —— 统计全正常但整屏清屏色。
+> 修复方式不是补一句 `CreateBindGroup`，而是让**两条内容路径汇合**到
+> 同一段尾部初始化。判据：`--scene-asset-probe`（两后端
+> `objects=2 geometry=128272` 一致）；`--scene-gltf <path>` 手动入口；
+> 注入 `kInjectSkipAssetNode` → 数量断言红。
 
 ### 公共层 `rhi/`
 
@@ -499,7 +521,7 @@ UE 的渲染框架**问题不在底层（RDG / RHI 都很好），而在 L3 场�
 
 | 部分 | 状态 |
 |---|---|
-| `rhi/` 公共层 | ✅ 完整（边界检查 **31 个公共层文件 + 14 个探针文件 + 6 个验收代码文件**，后端类型零泄漏；层方向检查覆盖 86 个文件；含 `frame/`、`scene/`、`resource/` 与 `diagnostics.hpp`） |
+| `rhi/` 公共层 | ✅ 完整（边界检查 **33 个公共层文件 + 15 个探针文件 + 6 个验收代码文件**，后端类型零泄漏；层方向检查覆盖 92 个文件；含 `frame/`、`scene/`、`resource/` 与 `diagnostics.hpp`） |
 | `rhi/d3d12/` | ✅ 完整（14 个文件） |
 | `rhi/vulkan/` | ✅ 完整 —— **整套抽象设计的证伪点** |
 | `renderer/` 骨架 | ✅ `R1`：`Renderer` / `RenderObject` / `MeshPool` / `EngineRenderContext` |
@@ -595,7 +617,7 @@ build\bin\rhi_probe.exe --scene 8        :: 改成 8x8 = 64 物体
 `--help-probe` 会自检那张表与解析器一致）。这里是常用的几条：
 
 ```bat
-build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 23 个长选项 / 24 拼写，以 --help-probe 为准）
+build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 26 个长选项 / 27 拼写，以 --help-probe 为准）
 build\bin\rhi_probe.exe --contract             :: 抽象契约，不需要 GPU
 build\bin\rhi_probe.exe --thread-probe         :: core/thread，不需要 GPU
 build\bin\rhi_probe.exe --help-probe           :: 开关表自检，不需要 GPU

@@ -67,6 +67,11 @@ target_compile_definitions(rhi_probe PRIVATE
 # 报"文件不存在"，而那句报错不会说"你该用另一个目录"。
 target_compile_definitions(rhi_probe PRIVATE
     "Daedalus_SPIRV_OUTPUT_DIR=\"${CMAKE_BINARY_DIR}/shader_spv\"")
+# 测试资产目录（P4 / D19）：`--content-probe` 的 glTF 夹具。与着色器目录
+# 同理用绝对路径 —— 工作目录在「从 cmd 跑 / 从 VS 跑 / 从脚本跑」三种
+# 启动方式下不同，相对路径是"文件找不到"的常见假失败源。
+target_compile_definitions(rhi_probe PRIVATE
+    "Daedalus_ASSET_DIR=\"${ENGINE_ROOT_DIR}/test/assets\"")
 
 # ─────────────────────────────────────────────────────────────────────
 # rhi_clear —— M2 里程碑测试程序

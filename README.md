@@ -95,7 +95,7 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 
 | 程序 | 用途 |
 |---|---|
-| `rhi_probe.exe` | **验收总入口**。开关见 `--help`（2026-10-17 快照：**22 个长选项 / 23 个拼写**，以 `--help-probe` 输出为准）：抽象契约、线程原语、渲染探针、误用自检。前三个不需要 GPU |
+| `rhi_probe.exe` | **验收总入口**。开关见 `--help`（2026-10-17 快照：**26 个长选项 / 27 个拼写**，以 `--help-probe` 输出为准）：抽象契约、线程原语、渲染探针、误用自检。前三个不需要 GPU |
 | `rhi_clear.exe` | **M2 的交付物**：真实交换链上跑 1000 帧、清屏色随时间变化、干净退出 |
 | `glfwTest.exe` | 窗口系统 + 引擎主循环 |
 | `hwnd_probe.exe` | 窗口句柄验证（交换链接不上时第一个该排除的事） |
@@ -131,9 +131,10 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 ## 验证
 
 ```bat
-:: 不需要 GPU 的三条
+:: 不需要 GPU 的四条
 build\bin\rhi_probe.exe --contract             :: RHI 抽象契约（71 条 + api-budget）
 build\bin\rhi_probe.exe --thread-probe         :: core/thread 线程 id 原语
+build\bin\rhi_probe.exe --content-probe        :: P4/D19：glTF 最小子集解析（正/反向判据）
 build\bin\rhi_probe.exe --help-probe           :: 开关表与解析器一致性自检
 
 :: 渲染探针（默认 D3D12；加 --backend vulkan 就在另一个后端上跑同一个探针）
@@ -144,12 +145,14 @@ build\bin\rhi_probe.exe --texture-probe        :: M4：纹理上传与采样
 build\bin\rhi_probe.exe --scene                :: 16 物体真实负载（人看的）
 build\bin\rhi_probe.exe --scene --render-mode immediate   :: T2/T3：帧的执行策略
 build\bin\rhi_probe.exe --scene --render-mode threaded    :: 经双缓冲队列，像素必须相同
+build\bin\rhi_probe.exe --scene-asset-probe    :: P4b：glTF 实例列表场景（节点 TRS + primitive）
+build\bin\rhi_probe.exe --scene --scene-gltf <path>       :: 手动入口：用指定 .gltf 当场景内容
 build\bin\rhi_probe.exe --swapchain-probe      :: M2：交换链 + Present + resize
 build\bin\rhi_probe.exe --backend-probe        :: M5：两个后端逐字段对照
 build\bin\rhi_probe.exe --format-probe         :: 非 4 字节格式的字节数往返
 
 build\bin\rhi_probe.exe --selftest             :: 误用检测（含 Renderer 的 pass 未关闭）
-build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 23 个长选项 / 24 拼写；由一张表生成，以 --help-probe 为准）
+build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 26 个长选项 / 27 拼写；由一张表生成，以 --help-probe 为准）
 ```
 
 **自动化的两个脚本：**

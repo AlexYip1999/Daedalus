@@ -20,6 +20,7 @@
 //
 #include "runtime/engine.hpp"
 #include "runtime/render/probe/result_line.hpp"
+#include "runtime/render/resource/gltf_loader.hpp"
 #include "runtime/render/scene/scene_context.hpp"
 
 #include <cmath>
@@ -69,7 +70,11 @@ int RunScene(const char* shader_output_dir,
              const char* ps_entry,
              uint32_t resize_at_frame,
              uint32_t resize_to_width,
-             uint32_t resize_to_height)
+             uint32_t resize_to_height,
+             // P4b / D19：非空 = 从 glTF 实例列表创建场景；
+             // asset_probe=true 时只跑资产相关判据（不套硬编码场景的 KPI）。
+             const char* gltf_path,
+             bool asset_probe)
 {
     std::printf("=== rhi_scene: %ux%u grid, render mode = %s ===\n",
                 grid_size,
@@ -88,6 +93,7 @@ int RunScene(const char* shader_output_dir,
     desc.width = 1280;
     desc.height = 720;
     desc.render_mode = render_mode;
+    desc.gltf_path = gltf_path;
 
     if (!scene.InitializeScene(desc))
     {
@@ -244,6 +250,73 @@ int RunScene(const char* shader_output_dir,
                                 expected_aspect > 0.0f &&
                                     std::fabs(actual_aspect - expected_aspect) < 0.001f,
                                 "camera aspect matches the actual readback aspect");
+
+    // ── 【P4b / D19：资产场景的判据（不套硬编码场景的 KPI）】───────
+    //
+    // 资产场景的 KPI 与硬编码场景**不同**：物体数来自节点/primitive，
+    // 材质实例数不是 16，排序的"15 次转移压到 1"也不适用。所以它在
+    // 这里走独立分支，判据是：
+    //   ① 场景确实是资产模式；
+    //   ② 物体数 == 资产里"带 mesh 的节点 × primitive 数"（独立来源算）；
+    //   ③ 回读非空、有几何、没有全零像素；aspect 与回读尺寸一致；
+    //   ④ 绘制数 == 物体数 × passes（数据驱动拓扑仍然成立）。
+    if (asset_probe)
+    {
+        bool asset_ok = Step("scene-asset", scene.IsAssetScene(), "scene reports asset mode");
+        if (gltf_path == nullptr)
+        {
+            asset_ok = Step("scene-asset", false, "asset probe was given a null glTF path") && asset_ok;
+        }
+        else
+        {
+            Daedalus::Resource::GltfAsset expected_asset;
+            char asset_error[256] = {};
+            const bool loaded = Daedalus::Resource::LoadGltfFile(
+                gltf_path, expected_asset, asset_error, sizeof(asset_error));
+            uint32_t expected_instances = 0;
+            if (loaded)
+            {
+                for (const Daedalus::Resource::GltfNode& node : expected_asset.nodes)
+                {
+                    if (node.mesh != Daedalus::Resource::GltfNode::kNoMesh &&
+                        node.mesh < expected_asset.meshes.size())
+                    {
+                        expected_instances += expected_asset.meshes[node.mesh].primitive_count;
+                    }
+                }
+            }
+            asset_ok = Step("scene-asset",
+                            loaded && expected_instances > 0 &&
+                                scene.GetObjectCount() == expected_instances,
+                            "object count equals the asset's (node x primitive) count") &&
+                      asset_ok;
+
+            const Daedalus::Renderer::Renderer::FrameStats& asset_stats =
+                scene.GetRenderer()->GetLastFrameStats();
+            asset_ok = Step("scene-asset",
+                            asset_stats.draw_calls == expected_instances * asset_stats.passes,
+                            "draw calls == asset instances x passes") &&
+                      asset_ok;
+        }
+
+        asset_ok = Step("scene-asset",
+                        readback.valid && readback.geometry_pixels > 0 &&
+                            readback.all_zero_pixels == 0,
+                        "asset scene rendered visible geometry (readback is not blank)") &&
+                   asset_ok;
+        asset_ok = Step("scene-asset", aspect_ok, "asset scene aspect matches the readback") &&
+                   asset_ok;
+
+        Daedalus::Render::Probe::EmitResultLine("scene-asset",
+                                                asset_ok,
+                                                "objects=%u geometry=%u clear=%u all_zero=%u",
+                                                scene.GetObjectCount(),
+                                                readback.geometry_pixels,
+                                                readback.clear_pixels,
+                                                readback.all_zero_pixels);
+        engine.Shutdown();
+        return asset_ok ? 0 : 1;
+    }
 
     // 【四个数字现在是确定的，而且是有鉴别力的】
     //

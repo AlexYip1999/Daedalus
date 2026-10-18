@@ -118,6 +118,58 @@ inline Mat4 MakeTranslation(float x, float y, float z)
     return r;
 }
 
+// 行主序 + 行向量约定下的 TRS（P4b / D19）：
+//   v' = v * S * R * T
+// 旋转用 glTF 的四元数（xyzw，与 `GltfNode::rotation` 的存储顺序一致）。
+//
+// 【为什么单独一个函数，而不是三个矩阵乘出来】行向量约定下"先缩放再旋转
+// 再平移"的乘法次序很容易写反，而写反的症状是模型位置对、姿态错；
+// 一次写完并在这里注释死次序，比三处 Multiply 更可靠。
+// 【不改变任何既有路径】旧场景仍走 `MakeRotationY/MakeRotationX/MakeTranslation`
+// 的组合，本函数只被 glTF 实例使用 —— 四组合签名因此逐位不变。
+inline Mat4 MakeTRS(const float translation[3], const float rotation[4], const float scale[3])
+{
+    const float x = rotation[0];
+    const float y = rotation[1];
+    const float z = rotation[2];
+    const float w = rotation[3];
+    const float xx = x * x;
+    const float yy = y * y;
+    const float zz = z * z;
+    const float xy = x * y;
+    const float xz = x * z;
+    const float yz = y * z;
+    const float wx = w * x;
+    const float wy = w * y;
+    const float wz = w * z;
+
+    // 四元数 -> 旋转矩阵（行主序）。
+    const float r00 = 1.0f - 2.0f * (yy + zz);
+    const float r01 = 2.0f * (xy + wz);
+    const float r02 = 2.0f * (xz - wy);
+    const float r10 = 2.0f * (xy - wz);
+    const float r11 = 1.0f - 2.0f * (xx + zz);
+    const float r12 = 2.0f * (yz + wx);
+    const float r20 = 2.0f * (xz + wy);
+    const float r21 = 2.0f * (yz - wx);
+    const float r22 = 1.0f - 2.0f * (xx + yy);
+
+    Mat4 result = Identity();
+    result.m[0][0] = r00 * scale[0];
+    result.m[0][1] = r01 * scale[0];
+    result.m[0][2] = r02 * scale[0];
+    result.m[1][0] = r10 * scale[1];
+    result.m[1][1] = r11 * scale[1];
+    result.m[1][2] = r12 * scale[1];
+    result.m[2][0] = r20 * scale[2];
+    result.m[2][1] = r21 * scale[2];
+    result.m[2][2] = r22 * scale[2];
+    result.m[3][0] = translation[0];
+    result.m[3][1] = translation[1];
+    result.m[3][2] = translation[2];
+    return result;
+}
+
 // 透视投影，产出 D3D 约定的 NDC（z 落在 [0,1]）
 inline Mat4 MakePerspective(float fov_y_radians, float aspect, float near_z, float far_z)
 {

@@ -88,8 +88,8 @@ engine/source/runtime/
 ## 边界检查覆盖
 
 `engine/cmake/check_rhi_boundary.ps1` 把 `frame/` 纳入**公共层**检查
-（第 21 轮教训：提层后文件掉出检查范围 = 从未被检查）。公共层实测 **31 个文件**
-（含本层 1 个），探针层 14、验收代码层 6；另有 `scripts/check_layering.ps1`
+（第 21 轮教训：提层后文件掉出检查范围 = 从未被检查）。公共层实测 **33 个文件**
+（含本层 1 个），探针层 15、验收代码层 6；另有 `scripts/check_layering.ps1`
 检查层依赖方向。规则见 `engine/cmake/README.md`。
 
 ## 状态与演进（第 16–22 轮 → P1a）

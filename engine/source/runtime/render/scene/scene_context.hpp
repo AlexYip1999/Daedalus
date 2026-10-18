@@ -49,6 +49,17 @@ struct SceneDesc
     uint32_t width{1280};
     uint32_t height{720};
 
+    // ── 【P4b / D19：可选的 glTF 实例列表】─────────────────────────
+    //
+    // `nullptr` = 使用硬编码的 16 立方体场景（默认，D19 明确"默认仍硬编码"）。
+    // 非空 = 从该 `.gltf` 文件的节点列表生成实例（TRS + persistent_id），
+    // 网格来自文件的 primitives。
+    //
+    // 【为什么默认不变】硬编码场景是像素基线与四组合签名（43688/877901/0/6）
+    // 的载体；把它换成资产加载会让每一次内容改动都改变基线。glTF 是
+    // **可选路径**，它有自己的探针判据（`--scene-asset-probe`）。
+    const char* gltf_path{nullptr};
+
     // 帧的**执行策略**。它属于"怎么跑"，不属于"画什么" ——
     // 放进来只是因为它必须由驱动方传进去，而驱动方就是这里。
     // 默认 Immediate：默认值必须是"现在就该通过的东西"。
@@ -162,6 +173,12 @@ public:
     {
         return m_render.FenceTimeoutCount();
     }
+
+    // 本次场景是否来自 glTF 资产（P4b 的探针判据用）。
+    bool IsAssetScene() const
+    {
+        return m_asset_mode;
+    }
     uint64_t GetContextViolations() const
     {
         return m_render.ContextInvariantViolationCount();
@@ -233,6 +250,25 @@ private:
         // 绘制路径就不需要知道"网格是棋盘格排布的"这类内容知识。
         Daedalus::Renderer::MaterialHandle material{};
 
+        // 每个物体自己的索引数（P4b）。硬编码场景里所有物体都是 36，
+        // 但 glTF 的每个 primitive 可以不同 —— 把它放成单物体字段，
+        // 而不是场景级的一个数。
+        uint32_t index_count{0};
+
+        // ── 【P4b：场景数据模型的实例身份】───────────────────────
+        //
+        // `persistent_id` 是**跨帧稳定**的实例身份：硬编码场景用提交序号，
+        // glTF 用节点序号。它不参与渲染，但它是"同一物体在不同帧里是同一
+        // 物体"的唯一依据 —— 排序、缓存、将来的增量更新都要它。
+        uint32_t persistent_id{0};
+
+        // glTF 节点的 TRS。`use_static_transform == false` 时走硬编码
+        // 场景的动画矩阵（`phase`），保证旧路径逐位不变。
+        bool use_static_transform{false};
+        float translation[3]{0.0f, 0.0f, 0.0f};
+        float rotation[4]{0.0f, 0.0f, 0.0f, 1.0f};
+        float scale[3]{1.0f, 1.0f, 1.0f};
+
         float phase{0.0f};
         float layout_u{0.0f};
         float layout_v{0.0f};
@@ -241,6 +277,8 @@ private:
     bool CreateShaders(RHI::Device& device);
     bool CreatePipeline(RHI::Device& device);
     bool CreateObjects(RHI::Device& device);
+    // P4b：从 `SceneDesc::gltf_path` 生成实例（节点 TRS + persistent_id）。
+    bool CreateObjectsFromGltf(RHI::Device& device);
     bool CreateReadback(RHI::Device& device, RHI::SwapChainHandle swap_chain);
 
     // 内容创建回调（T4）。**静态**，理由与 `OnBuildPacket` 一样：
@@ -343,6 +381,11 @@ private:
     // 实测发现每个 mesh 本来就自带 IB，所以那份是**第 17 份** ——
     // 口子避免的重复根本不存在。现在一个网格 = 一份完整几何。
     uint32_t m_index_count{0};
+
+    // P4b：本次场景是否由 glTF 实例列表生成（决定探针走哪组判据）。
+    bool m_asset_mode{false};
+    // 加载器的错误文本（失败时原样进 `m_last_error` 的诊断）。
+    char m_asset_error[256]{};
 
     std::vector<SceneObject> m_objects;
 

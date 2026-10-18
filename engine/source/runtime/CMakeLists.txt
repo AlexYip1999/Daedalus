@@ -95,6 +95,14 @@ add_library(${TARGET_NAME} ${HEADER_FILES} ${SOURCE_FILES})
 
 target_include_directories(${TARGET_NAME} PUBLIC ${ENGINE_ROOT_DIR}/source)
 
+# ── nlohmann/json（header-only）──────────────────────────────────────
+# 【P4 之前它一直在 3rdparty 里但**没有接线**】蓝图 §7.3 的 D19 记着
+# "json 子模块未接入"。glTF 的最小加载需要 JSON 解析，而蓝图明确
+# "不自造 JSON" —— 所以这里把已有的 nlohmann 接进来（只加头文件路径，
+# 不建 target、不编源文件）。
+target_include_directories(${TARGET_NAME} PRIVATE
+    ${ENGINE_ROOT_DIR}/source/3rdparty/json/include)
+
 # glfw 必须是 PUBLIC 依赖：
 # 公共头 window/glfw_window.hpp 里 include 了 GLFW/glfw3.h，
 # 所以任何链接 DaedalusRuntime 的可执行文件都需要 glfw 的头文件路径与库符号。
@@ -422,7 +430,7 @@ if(PLATFORM_WINDOWS AND EXISTS "${Daedalus_BOUNDARY_SCRIPT}")
     add_custom_target(DaedalusRHIBoundaryCheck ALL
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
                 -File "${Daedalus_BOUNDARY_SCRIPT}" -RenderDir "${Daedalus_RENDER_DIR}"
-                -ExpectedPublicFiles 31
+                -ExpectedPublicFiles 33
         WORKING_DIRECTORY "${ENGINE_ROOT_DIR}"
         COMMENT "Checking RHI abstraction boundary (public layer must not leak backend types)"
         VERBATIM)
@@ -434,7 +442,7 @@ if(PLATFORM_WINDOWS AND EXISTS "${Daedalus_BOUNDARY_SCRIPT}")
     add_custom_target(DaedalusProbeBoundaryCheck ALL
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
                 -File "${Daedalus_BOUNDARY_SCRIPT}" -RenderDir "${Daedalus_RENDER_DIR}" -Layer probe
-                -ExpectedProbeFiles 14
+                -ExpectedProbeFiles 15
         WORKING_DIRECTORY "${ENGINE_ROOT_DIR}"
         COMMENT "Checking probe layer (no raw backend API calls)"
         VERBATIM)

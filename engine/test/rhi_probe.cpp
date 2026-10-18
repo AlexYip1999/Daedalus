@@ -119,7 +119,10 @@ int RunScene(const char* shader_output_dir,
              // 0 表示"不主动改尺寸"（默认，与加这两个参数之前逐字节一致）
              uint32_t resize_at_frame,
              uint32_t resize_to_width,
-             uint32_t resize_to_height);  // probe/scene.cpp
+             uint32_t resize_to_height,
+             // P4b：非空 = 从 glTF 实例列表创建场景；asset_probe=true 走资产判据
+             const char* gltf_path,
+             bool asset_probe);  // probe/scene.cpp
 int RunContractTest();  // probe/contract_test.cpp
 int RunRenderPassProbe(Daedalus::RHI::BackendApi api);  // probe/render_pass_probe.cpp
 int RunFormatProbe(Daedalus::RHI::BackendApi api);  // probe/format_probe.cpp
@@ -132,6 +135,8 @@ int RunTextureProbe(const char* shader_output_dir,
 int RunBackendProbe();  // probe/backend_probe.cpp
 int RunThreadProbe();  // probe/thread_probe.cpp
 int RunAffinityProbe(Daedalus::RHI::BackendApi api);  // probe/affinity_probe.cpp
+// P4 / D19：glTF 最小子集的 headless 解析判据（不需要 GPU）。
+int RunContentProbe(const char* asset_dir);  // probe/content_probe.cpp
 }
 
 namespace
@@ -886,6 +891,11 @@ struct ProbeOptions
     bool render_pass_probe{false};
     bool format_probe{false};
     bool scene{false};
+    bool content_probe{false};
+    bool scene_asset_probe{false};
+    // P4b：`--scene-gltf <path>` 的取值（nullptr = 硬编码场景）。
+    const char* scene_gltf_path{nullptr};
+    bool scene_gltf_given{false};
     bool swapchain_probe{false};
     bool backend_probe{false};
     bool contract{false};
@@ -948,6 +958,7 @@ enum class FlagId : uint8_t
     SceneResizeWidth,  // 必填像素宽
     SceneResizeHeight,  // 必填像素高
     SceneShaderExtension,  // 必填扩展名（P1c/C6 注入用）
+    SceneGltf,  // P4b：必填 .gltf 路径（实例列表代替硬编码场景）
 };
 
 struct FlagDoc
@@ -1053,6 +1064,32 @@ constexpr FlagDoc kFlagDocs[] = {    {"--contract",
      "render a grid of cubes and report stats",
      &ProbeOptions::scene,
      FlagId::Scene,
+     true},
+    // ── 【P4 / D19：glTF 最小子集的 headless 判据】────────────────
+    // 纯 CPU（不创建设备）：合法文件被正确解析、坏文件被拒绝且错误非空。
+    {"--content-probe",
+     nullptr,
+     nullptr,
+     "P4/D19: parse the bundled minimal .gltf with a headless CPU-only probe\n"
+     "(positive: counts/TRS/indices; negative: malformed + missing files are rejected)",
+     &ProbeOptions::content_probe,
+     FlagId::None,
+     true},
+    // ── 【P4b：场景从 glTF 实例列表生成（默认仍硬编码）】──────────
+    {"--scene-gltf",
+     nullptr,
+     " <path>",
+     "P4b/D19: build the scene from a .gltf instance list instead of the hardcoded grid\n"
+     "(TRS + persistent_id; the default scene stays hardcoded)",
+     &ProbeOptions::scene_gltf_given,
+     FlagId::SceneGltf},
+    {"--scene-asset-probe",
+     nullptr,
+     nullptr,
+     "P4b: render the bundled minimal .gltf and assert the asset-driven scene\n"
+     "(object count from nodes x primitives, draws == objects x passes, readback visible)",
+     &ProbeOptions::scene_asset_probe,
+     FlagId::None,
      true},
     // ── 主动改窗口尺寸（D15 的判据）──────────────────────────────
     //
@@ -1389,6 +1426,19 @@ bool ParseProbeArgs(
                 out.scene_shader_extension = argv[i + 1];
                 ++i;
                 break;
+
+            case FlagId::SceneGltf:
+                // P4b：路径是必填值。**不在这里校验文件是否存在** ——
+                // 那属于场景初始化的职责，而 `--scene` 的失败路径
+                // （加载器返回 false + 错误文本）才是被验证的判据。
+                if (i + 1 >= argc || argv[i + 1][0] == '-')
+                {
+                    std::snprintf(err, err_size, "--scene-gltf needs a path value");
+                    return false;
+                }
+                out.scene_gltf_path = argv[i + 1];
+                ++i;
+                break;
         }
     }
 
@@ -1497,6 +1547,11 @@ int RunHelpProbe()
             {
                 // 两个合法值都对：这里只验解析器接受它。
                 value = "spv";
+            }
+            else if (doc.id == FlagId::SceneGltf)
+            {
+                // 只验解析器接受一个路径值；文件是否存在不归解析器管。
+                value = "x.gltf";
             }
             else if (doc.id == FlagId::SceneResizeAt || doc.id == FlagId::SceneResizeWidth ||
                      doc.id == FlagId::SceneResizeHeight)
@@ -1841,6 +1896,14 @@ int main(int argc, char* argv[])
         return Daedalus::Render::RunBackendProbe();
     }
 
+    if (opts.content_probe)
+    {
+        // P4 / D19：纯 CPU 的 glTF 解析判据。资产目录由 CMake 定义，
+        // 理由与着色器目录相同：运行工作目录不稳定，相对路径是
+        // "文件找不到"这类假失败的常见来源。
+        return Daedalus::Render::RunContentProbe(Daedalus_ASSET_DIR);
+    }
+
     if (opts.scene)
     {
         // 【`--render-mode threaded` 在 T3 之后是**真的**了】
@@ -1870,7 +1933,36 @@ int main(int argc, char* argv[])
                                           use_vulkan ? "PSMain" : "main",
                                           opts.scene_resize_at,
                                           opts.scene_resize_width,
-                                          opts.scene_resize_height);
+                                          opts.scene_resize_height,
+                                          opts.scene_gltf_path,
+                                          // 【P4b：给了资产路径就走资产判据】
+                                          // `--scene --scene-gltf <path>` 是给人看的
+                                          // 手动检查入口；套硬编码场景的 KPI（16 实例 /
+                                          // 3 PSO / 排序压缩）只会得到一堆无意义的失败。
+                                          // 资产路径的判据由 `--scene-asset-probe`
+                                          // 与这条手动路径共用同一组断言。
+                                          opts.scene_gltf_path != nullptr);
+    }
+
+    if (opts.scene_asset_probe)
+    {
+        // P4b / D19：资产场景的**独立探针**。默认 `--scene` 不受影响
+        // （D19 的"默认仍硬编码"靠这一点成立）。
+        const bool use_vulkan = (opts.backend == Daedalus::RHI::BackendApi::Vulkan);
+        return Daedalus::Render::RunScene(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
+                                                     : Daedalus_SHADER_OUTPUT_DIR,
+                                          1,
+                                          false,
+                                          Daedalus::Renderer::RenderMode::Immediate,
+                                          opts.backend,
+                                          use_vulkan ? "spv" : "dxil",
+                                          use_vulkan ? "VSMain" : "main",
+                                          use_vulkan ? "PSMain" : "main",
+                                          0,
+                                          0,
+                                          0,
+                                          Daedalus_ASSET_DIR "/minimal.gltf",
+                                          true);
     }
 
     if (opts.cube_probe)
