@@ -11,7 +11,7 @@
 | Visual Studio 2022（含 C++ 桌面开发负载） | 17.14 + MSVC 19.44 ✅ |
 | CMake ≥ 3.10 | 3.27.3 ✅ |
 | Windows SDK（含 D3D12） | 10.0.26100.0 ✅ |
-| Vulkan SDK | `G:\ToolChain\vulkan` ✅（**M5 之前非必需**） |
+| Vulkan SDK | `G:\ToolChain\vulkan` ✅（**可选** —— 只有跑 `--backend vulkan` 或构建 Vulkan 着色器时才需要） |
 
 git 子模块（glfw / imgui / json）会由构建脚本自动拉取。
 
@@ -95,40 +95,75 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 
 | 程序 | 用途 |
 |---|---|
-| `rhi_probe.exe` | **里程碑验收程序**。枚举适配器、创建 D3D12 设备、打印能力、跑空帧循环验证 frame slot 轮转与 fence、测试未注册后端的干净失败 |
+| `rhi_probe.exe` | **验收总入口**。15 个开关（`--help` 看全部）：抽象契约、线程原语、11 个渲染探针、误用自检。前三个不需要 GPU |
+| `rhi_clear.exe` | **M2 的交付物**：真实交换链上跑 1000 帧、清屏色随时间变化、干净退出 |
 | `glfwTest.exe` | 窗口系统 + 引擎主循环 |
-| `Win32Test.exe` | 原生 Win32 窗口 |
+| `hwnd_probe.exe` | 窗口句柄验证（交换链接不上时第一个该排除的事） |
+| `Win32Test.exe` | 原生 Win32 窗口。**唯一一个 GUI 子系统**的程序，故意的 —— 见 `engine/test/CMakeLists.txt` |
 
 ## 文档
 
+> **先看 [`docs/roadmap.md`](docs/roadmap.md)** —— 它只回答一个问题：
+> **下一步做什么**。下面每份文档都有自己的一套步号（`M0–M7` / `R1–R4` /
+> `T0–T5` / `L1–L3`），`roadmap.md` 是唯一说清它们之间关系的地方。
+
 | 文档 | 内容 |
 |---|---|
-| [`docs/rendering-pipeline-design.md`](docs/rendering-pipeline-design.md) | **渲染管线架构设计与里程碑路线图**。先读这个。含 8 条关键设计决策、帧生命周期原则、接口草图、M0–M7 验收标准 |
-| [`docs/render-thread-design.md`](docs/render-thread-design.md) | **渲染线程设计**：UE 源码对照（含出处行号）+ 我们的形态（`FramePacket`、线程归属断言、fence）+ 四步落地。**它写明了我们与 UE 哪里不一样、为什么** |
-| [`docs/M2-getting-started.md`](docs/M2-getting-started.md) | **M2 开工指南**（当前里程碑）：要实现的函数清单、6 个必撞的坑、黑屏调试决策树、验收标准 |
-| [`docs/ue-critique-and-our-roadmap.md`](docs/ue-critique-and-our-roadmap.md) | UE 渲染框架的批评清单 → 我们的路线。从另一仓库的调研笔记搬运结论并映射到我们的状态 |
-| [`docs/renderer-layer-proposal.md`](docs/renderer-layer-proposal.md) | `renderer/` 层的接口提案与决策记录（§7 是多线程的预留设计，§9 是已定决策） |
+| [`docs/roadmap.md`](docs/roadmap.md) | ⭐ **排期与依赖的单一真源**。四条工作线的前缀约定、当前位置、依赖图、唯一的"下一步" |
+| [`docs/rendering-pipeline-design.md`](docs/rendering-pipeline-design.md) | **渲染管线架构设计与里程碑定义**。8 条关键设计决策、帧生命周期原则、接口草图、`M0–M7` 验收标准 |
+| [`docs/render-thread-design.md`](docs/render-thread-design.md) | **渲染线程设计**：UE 源码对照（含出处行号）+ 我们的形态（`FramePacket`、线程归属断言、fence）+ `T0–T5` 落地。**它写明了我们与 UE 哪里不一样、为什么** |
+| [`docs/renderer-layer-proposal.md`](docs/renderer-layer-proposal.md) | `renderer/` 层接口与决策记录（§7 是预留的多线程设计，§9 是已定决策）。`R1`/`R3` 已实现 |
+| [`docs/ue-critique-and-our-roadmap.md`](docs/ue-critique-and-our-roadmap.md) | UE 渲染框架的批评清单 → 我们的长期路线（`L1–L3`） |
+| [`docs/ue-and-modern-api-correspondence.md`](docs/ue-and-modern-api-correspondence.md) | UE 概念与现代图形 API 的对照。第八节是**实测出来的跨后端分歧表**（12 条） |
 | [`docs/ue-rhi-critique-and-mini-engine-design.md`](docs/ue-rhi-critique-and-mini-engine-design.md) | UE RHI 的具体缺陷（含 Epic 官方文档一手引用）+ WebGPU / Diligent / Godot / Flax / The-Forge / bgfx 的设计经验 + 15 条可落地建议 |
-| [`engine/source/runtime/function/render/README.md`](engine/source/runtime/function/render/README.md) | 渲染层阅读指南：分层、依赖方向、硬性规则、文件速查、进度 |
+| [`docs/rhi-backend-neutrality-audit.md`](docs/rhi-backend-neutrality-audit.md) | 后端中立性审计（1596 行）。**15 条缺陷逐条关闭**，每条带注入验证 |
+| [`docs/known-issue-*.md`](docs/) | 已解决的坑：DXGI 拆除崩溃、D3D12 resize、M4 回读为零。**含定位过程与元教训** |
+| [`docs/M2-getting-started.md`](docs/M2-getting-started.md) | ⚠️ **历史文档**。M2 开工指南，已完成；保留 §2–§3 的 D3D12 陷阱与 §5 黑屏决策树 |
+| [`engine/source/runtime/render/README.md`](engine/source/runtime/render/README.md) | 渲染层阅读指南：分层、依赖方向、硬性规则、文件速查、进度 |
 | [`engine/shader/README.md`](engine/shader/README.md) | 着色器：目录、构建、实测确认的三件事、**寄存器空间约定**（C++ 与 HLSL 唯一的契约） |
-| [`engine/cmake/README.md`](engine/cmake/README.md) | RHI 抽象边界检查的规则与实现（含两个踩过的坑） |
-| [`docs/research/`](docs/research/) | 调研原始证据清单，每条带 URL 与置信度标注。`ue-rhi-research-report.md` 里的 Epic 官方数据被设计文档多处引用 |
+| [`engine/cmake/README.md`](engine/cmake/README.md) | RHI 抽象边界检查的规则与实现（含踩过的坑） |
+| [`docs/research/`](docs/research/) | 调研原始证据清单，每条带 URL 与置信度标注 |
 
 ## 验证
 
 ```bat
-build\bin\rhi_probe.exe                                       :: M1 验收 + M3 前置（着色器链路）
-build\bin\rhi_probe.exe --shader-probe                        :: 只验证 HLSL -> DXIL 链路
-build\bin\rhi_probe.exe --selftest                            :: 触发误用，人工看诊断
-powershell -File engine\test\run_selftest.ps1 ^
-    -Probe build\bin\rhi_probe.exe                             :: 自动校验 10 项断言
+:: 不需要 GPU 的三条
+build\bin\rhi_probe.exe --contract             :: RHI 抽象契约（64 条）
+build\bin\rhi_probe.exe --thread-probe         :: core/thread 线程 id 原语
+build\bin\rhi_probe.exe --help-probe           :: 开关表与解析器一致性自检
+
+:: 渲染探针（默认 D3D12；加 --backend vulkan 就在另一个后端上跑同一个探针）
+build\bin\rhi_probe.exe --affinity-probe       :: T1：16 个录制操作从非所有者线程全部被拒
+build\bin\rhi_probe.exe --triangle-probe       :: M3：像素回读与逐通道颜色
+build\bin\rhi_probe.exe --cube-probe           :: M4：顶点/索引/常量缓冲/BindGroup/深度
+build\bin\rhi_probe.exe --texture-probe        :: M4：纹理上传与采样
+build\bin\rhi_probe.exe --scene                :: 16 物体真实负载（人看的）
+build\bin\rhi_probe.exe --scene --render-mode immediate   :: T2/T3：帧的执行策略
+build\bin\rhi_probe.exe --scene --render-mode threaded    :: 经双缓冲队列，像素必须相同
+build\bin\rhi_probe.exe --swapchain-probe      :: M2：交换链 + Present + resize
+build\bin\rhi_probe.exe --backend-probe        :: M5：两个后端逐字段对照
+build\bin\rhi_probe.exe --format-probe         :: 非 4 字节格式的字节数往返
+
+build\bin\rhi_probe.exe --selftest             :: 误用检测（含 Renderer 的 pass 未关闭）
+build\bin\rhi_probe.exe --help                 :: 全部 17 个开关（由一张表生成）
 ```
 
-`build_win.bat` 会在构建后自动跑上面全部内容。构建期还会自动跑 RHI 抽象边界检查
+**自动化的两个脚本：**
+
+```bat
+powershell -File engine\test\run_selftest.ps1 -Probe build\bin\rhi_probe.exe
+powershell -File engine\test\run_m2_acceptance.ps1 ^
+    -ClearExe build\bin\rhi_clear.exe -ProbeExe build\bin\rhi_probe.exe
+```
+
+`build_win.bat` 会在构建后自动跑**第一条**（外加默认探针路径）。第二条是
+**opt-in** 的，因为它要跑 1000 帧 × 两个后端 —— 省略 `-ProbeExe` 会**静默
+跳过 11 处探针检查**，所以务必带上。构建期还会自动跑 RHI 抽象边界检查
 （`DaedalusRHIBoundaryCheck` 目标）。
 
-**改动帧生命周期后一定要跑 `run_selftest.ps1`** —— 它包含 3 条负向断言，
-专门检测「错误处理路径把设备搞坏」这类只在误用后才暴露的问题。
+**改动帧生命周期后一定要跑 `run_selftest.ps1`** —— 它的负向断言专门检测
+「错误处理路径把设备搞坏」这类只在误用后才暴露的问题（现在共 12 条断言，
+其中 4 条是负向的）。
 
 ### 着色器
 
@@ -138,16 +173,33 @@ powershell -File engine\test\run_selftest.ps1 ^
 
 ## 当前进度
 
-| 里程碑 | 状态 | 验收依据 |
+> **这是一份摘要。** 权威只有两处：
+> **[`docs/roadmap.md`](docs/roadmap.md) §3**（排期与依赖）与
+> **[`docs/rendering-pipeline-design.md`](docs/rendering-pipeline-design.md) §4**（里程碑验收）。
+> 本表不含"下一步"—— 那只有 [`docs/roadmap.md`](docs/roadmap.md) §4.2 一处。
+
+| 里程碑 | 状态 | 验收依据（可复跑） |
 |---|---|---|
 | M0 工程基线 | ✅ | `cmake --build build --config Debug` 成功；边界检查生效 |
-| M1 RHI 公共接口 + D3D12 设备创建 | ✅ | `rhi_probe.exe` 选中 RTX 4080 SUPER、调试层开启、5 帧空循环无错、Vulkan 干净返回空 |
-| M2 命令提交 + 交换链 + N-buffering | 骨架就位 | 目标：屏幕出现随时间变化的清屏颜色 |
-| M3 着色器 + PSO + 三角形 | 待做 | 目标：屏幕出现三角形 |
-| M4 Buffer / Texture / 上传 / 深度 | 待做 | 目标：3D 立方体正确遮挡 |
-| M5 BarrierMerger + Vulkan 后端 | 待做 | 目标：同一份代码跑两个后端 |
-| M6 渲染器成型 | 待做 | 材质、多 pass、bindless |
-| M7 线性 Render Graph | 待做 | 自动屏障 |
+| M1 RHI 公共接口 + D3D12 设备创建 | ✅ | `--contract` 64/0；选中 RTX 4080 SUPER、调试层开启、5 帧空循环无错 |
+| M2 命令提交 + 交换链 + N-buffering | ✅ | `--swapchain-probe` 6 条断言 ok（含 resize 不泄漏）；`rhi_clear` 1000 帧清屏色随时间变化、**干净退出** |
+| M3 着色器 + PSO + 三角形 | ✅ | `--triangle-probe` 两后端 `clear=173952 triangle=52004` |
+| M4 资源系统：Buffer / Texture / 上传 | ✅ | `--cube-probe` 两后端 `clear=173756 geometry=56644`；`--texture-probe` 两后端采样同一纹素 |
+| M5 同步合并 + 第二个后端验证 | ✅ | `--backend-probe` 34 步 ok；**四个探针在两后端上逐字节相同** |
+| M6 渲染器成型 | 待做 | 材质 / 多 pass / PSO 数量 KPI / bindless / glTF。**与 `R4` 是同一件事** |
+| M7 线性 Render Graph | 待做 | 自动屏障、死代码剔除。前置是 M6 的多 pass |
+
+> **这张表里没有"下一步"。** 它此前在 M6 那一行写着「**下一步**」——
+> 而同一个仓库里另外还有六处文档各自那么写。"下一步"只有一处：
+> **[`docs/roadmap.md`](docs/roadmap.md) §4.2**。
+>
+> 那张图里还有本表看不到的两条工作线：**`R1–R4`**（`renderer/` 层落地，
+> 其中 `R1`/`R3` 已完成）与 **`T0–T5`**（渲染线程，`T0` 已完成）。它们与
+> M 编号不是同一套，对应关系见 `roadmap.md` §2。
+
+> **这张表以实测为准，不是"代码写完了"。** 每一条的验收依据都是可以直接
+> 复跑的命令，而"跑出来的数字"才算依据 —— 例如 M2 那条里"干净退出"曾经
+> 不可能（DXGI 拆除崩溃），修好之后才敢写上去。
 
 ## 设计要点速览
 

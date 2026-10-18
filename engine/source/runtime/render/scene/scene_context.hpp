@@ -1,0 +1,291 @@
+#pragma once
+//
+// scene/scene_context.hpp —— 一个真实的测试场景
+//
+// 【它替代了什么】
+// 原来 `probe/scene.cpp`（933 行）一边当探针一边当独立应用：自己开窗、
+// 自己跑主循环、自己拥有 device 与 swapchain。现在那些都归宿主
+// （`Engine` + `EngineRenderContext`）与游戏内容层（这个类）。
+//
+// 这个类只回答一件事：**这个场景里有什么、它们每帧长什么样。**
+//
+// 【它为什么放在 scene/ 而不是 probe/】
+// 因为它不是探针。探针的判据是"验证 RHI 的某一个性质"，
+// 而它是"引擎跑起来是什么样"。两者的生命周期不同：
+// 探针会被删掉，场景会被养大。
+//
+// `--scene` 这个命令行入口仍然留在探针程序里（见 probe/scene.cpp）——
+// 它现在只做三件事：建上下文、跑固定帧数、回读验证。
+//
+#include "runtime/context/engine_context.hpp"
+#include "runtime/render/renderer/camera.hpp"
+#include "runtime/render/renderer/engine_render_context.hpp"
+#include "runtime/render/renderer/mesh.hpp"
+#include "runtime/render/renderer/renderer.hpp"
+#include "runtime/render/renderer/scene_frame.hpp"
+#include "runtime/render/rhi/types.hpp"
+
+#include <cstdint>
+#include <vector>
+
+namespace Daedalus::Render
+{
+
+// 一个可配置的测试场景。
+//
+// 【为什么参数里没有"帧数"和"回读"】
+// 因为它们是**验证**的事，不是场景的事。场景只管画；
+// 跑多少帧、怎么把结果读回来看，由驱动它的程序决定。
+// 混在一起正是 scene.cpp 长到 933 行的原因之一。
+struct SceneDesc
+{
+    uint32_t grid_size{4};  // grid_size x grid_size 个立方体
+    RHI::BackendApi api{RHI::BackendApi::D3D12};
+    // 着色器产物扩展名：D3D12 用 "dxil"，Vulkan 用 "spv"。
+    const char* shader_extension{"dxil"};
+    const char* vs_entry{"VSMain"};
+    const char* ps_entry{"PSMain"};
+    const char* shader_output_dir{nullptr};
+    uint32_t width{1280};
+    uint32_t height{720};
+
+    // 帧的**执行策略**。它属于"怎么跑"，不属于"画什么" ——
+    // 放进来只是因为它必须由驱动方传进去，而驱动方就是这里。
+    // 默认 Immediate：默认值必须是"现在就该通过的东西"。
+    Daedalus::Renderer::RenderMode render_mode{Daedalus::Renderer::RenderMode::Immediate};
+};
+
+class SceneContext : public Daedalus::EngineRuntimeContext
+{
+public:
+    SceneContext() = default;
+    ~SceneContext() override;
+
+    bool InitializeScene(const SceneDesc& desc);
+
+    // ── EngineRuntimeContext ─────────────────────────────────────
+    void StartSystems() override;
+    void Update(float delta_time) override;
+    void Render() override;
+    void ShutdownSystems() override;
+
+    // ── 验证用 ───────────────────────────────────────────────────
+    //
+    // 【为什么把回读暴露出来】
+    // 因为"画了东西"与"画对了东西"是两件事，而后者只能靠回读判定。
+    // 场景自己不做断言 —— 它把结果交出去，由驱动它的程序判断。
+    struct ReadbackResult
+    {
+        bool valid{false};
+        uint32_t geometry_pixels{0};
+        uint32_t clear_pixels{0};
+        uint32_t all_zero_pixels{0};
+        uint32_t distinct_hues{0};
+        uint32_t width{0};
+        uint32_t height{0};
+    };
+
+    // 等待 GPU 空下来并统计最后一帧的画面。只能在 Render 之后调用。
+    ReadbackResult ReadBackLastFrame();
+
+    uint32_t GetObjectCount() const
+    {
+        return static_cast<uint32_t>(m_objects.size());
+    }
+
+    // 本场景每个物体用的材质，**按提交顺序**。
+    //
+    // 【为什么把材质单独暴露出来，而不是让探针读 `m_objects`】
+    // 因为探针要验的那条性质是"渲染器绑定的次数 == 场景提交的材质变化次数"。
+    // 两个数字必须**来自独立的来源**才有鉴别力：
+    //   * 这个序列来自场景（内容侧）
+    //   * `FrameStats::pipeline_switches` 来自渲染器（绑定侧）
+    // 如果探针自己去手算棋盘格的期望值（"4×4 应该切 15 次"），
+    // 那验的是**探针作者的算术**，而不是渲染器的行为 ——
+    // 本轮就在这里错过一次：我手算 15，实际 13，而 13 才是对的
+    // （棋盘格在 4×4 上有 3 处相邻同材质）。
+    const std::vector<Daedalus::Renderer::MaterialHandle>& GetMaterialSequence() const
+    {
+        return m_material_sequence;
+    }
+
+    // 帧队列的统计（验收用）。
+    //
+    // 【为什么把内部结构透出来】因为"双缓冲到底有没有换块"**像素验不出来**
+    // —— 生产者与消费者同线程时，"永远用同一块"也能画出正确的画面。
+    // 见 frame_packet.hpp 里 GetSlotAlternations 的说明。
+    const Daedalus::Renderer::FramePacketQueue& GetPacketQueue() const
+    {
+        return m_render.GetPacketQueue();
+    }
+
+    // 渲染器本身（验收用）。**只读** —— 返回 const 指针，
+    // 因为探针要读的是 `FrameStats`，而不是去驱动渲染。
+    //
+    // 【为什么需要它而不是把统计再转发一层】`pipeline_switches` 是
+    // 渲染器的性质（"这一帧实际切了几次 PSO"），不是场景的性质。
+    // 在场景上再包一个同名方法会造出第二个真相 ——
+    // 而本项目的纪律是"统计只在其产生的那一层暴露"。
+    const Daedalus::Renderer::Renderer* GetRenderer() const
+    {
+        return m_render.GetRenderer();
+    }
+
+    const char* GetLastError() const
+    {
+        return m_last_error;
+    }
+
+private:
+    struct SceneObject
+    {
+        Daedalus::Renderer::MeshHandle mesh{};
+
+        // 这个物体用哪种材质（R4c）。
+        //
+        // 【为什么记在物体上，而不是"按索引算出来"】
+        // 因为"哪个物体用哪种材质"是**场景内容**的决定，而
+        // `EndPass` 只看 `RenderObject::material`。让场景在这一处决定，
+        // 绘制路径就不需要知道"网格是棋盘格排布的"这类内容知识。
+        Daedalus::Renderer::MaterialHandle material{};
+
+        float phase{0.0f};
+        float layout_u{0.0f};
+        float layout_v{0.0f};
+    };
+
+    bool CreateShaders(RHI::Device& device);
+    bool CreatePipeline(RHI::Device& device);
+    bool CreateObjects(RHI::Device& device);
+    bool CreateReadback(RHI::Device& device, RHI::SwapChainHandle swap_chain);
+
+    // 内容创建回调（T4）。**静态**，理由与 `OnBuildPacket` 一样：
+    // `EngineRenderContext` 不能持有场景的类型，只能持函数指针 + void*。
+    //
+    // 【它跑在 `EngineRenderContext::Initialize` 内部】也就是"设备、交换链、
+    // 渲染器都就绪、而帧循环还没开始"那一刻，并且**在设备的持有者线程上** ——
+    // T5 之后那就是渲染线程。资源创建与"谁拥有设备"于是天然同线程。
+    static bool OnSetupContent(const Daedalus::Renderer::EngineRenderContext::SetupContext& setup,
+                               void* user);
+    bool OnSetupContentImpl(const Daedalus::Renderer::EngineRenderContext::SetupContext& setup);
+
+    // 物体的世界矩阵。**纯数学，不碰设备** ——
+    // 它能待在生产侧，正是因为这一点。它经由 `RenderObject::world`
+    // 走 push constant 到 GPU（见 `scene_frame.hpp` 的 `DrawConstants`）。
+    Daedalus::Renderer::Mat4 ComputeWorldMatrix(const SceneObject& object, float time) const;
+
+    // 静态回调：**生产侧**。把"这一帧画什么"写进 packet。
+    static void OnBuildPacket(Daedalus::Renderer::FramePacket& packet, void* user);
+    void OnBuildPacketImpl(Daedalus::Renderer::FramePacket& packet);
+
+    // 静态回调：**消费侧**。它需要设备。
+    static void OnAfterPass(const Daedalus::Renderer::FrameContext& frame, void* user);
+    void OnAfterPassImpl(const Daedalus::Renderer::FrameContext& frame);
+
+    SceneDesc m_desc{};
+    Daedalus::Renderer::EngineRenderContext m_render;
+
+    // 相机。
+    //
+    // 【它为什么在场景侧而不是渲染宿主侧】
+    // 因为"看哪里"是**游戏内容**的决定，不是帧结构的决定。
+    // `EngineRenderContext` 只管帧怎么开关、后备缓冲怎么轮转 ——
+    // 它不该知道这一帧是从哪个角度看的。将来多个场景共用一份帧结构时，
+    // 每个场景有自己的相机，而是共用一个宿主。
+    Daedalus::Renderer::Camera m_camera;
+
+    // 与尺寸无关的资源：着色器、管线布局、PSO、材质、网格。
+    //
+    // 【R4c：两条 PSO，一条布局】
+    // 这是**真实的材质系统形状**：绑定布局描述的是"set 0/1/2/3 各有什么"，
+    // 它由一批共享同一套参数的材质共用；而 PSO（着色器 + 固定功能状态）
+    // 每个材质可以不同。所以两个材质**共用 `m_layout`、各有自己的 PSO**。
+    //
+    // 【为什么刻意让它们共用布局】如果 R4c 给每个材质各建一条布局，
+    // 那么"切 PSO 时布局是对齐的"会**掩盖**错配的可能 —— 而那正是
+    // 这套设计里最容易写错、且 D3D12 release 下不报错的一类错误。
+    // 共用布局才是压力更大的那个形状。
+    RHI::ShaderHandle m_vs{};
+    RHI::ShaderHandle m_ps{};
+    RHI::ShaderHandle m_ps_tinted{};
+    RHI::PipelineLayoutHandle m_layout{};
+    RHI::PipelineHandle m_pipeline{};
+    RHI::PipelineHandle m_pipeline_tinted{};
+
+    // 材质：把 PSO + 布局 + set 2 的参数绑成一个身份。
+    // 一次绘制引用的是它，而不是分别引用管线与布局。见 material.hpp。
+    Daedalus::Renderer::MaterialHandle m_material{};
+    Daedalus::Renderer::MaterialHandle m_material_tinted{};
+
+    // 【共享的索引缓冲与它的口子都已删除（R4b）】
+    // 原来这里有一份额外的 IB 配 `RenderObject::index_buffer_override`。
+    // 实测发现每个 mesh 本来就自带 IB，所以那份是**第 17 份** ——
+    // 口子避免的重复根本不存在。现在一个网格 = 一份完整几何。
+    uint32_t m_index_count{0};
+
+    std::vector<SceneObject> m_objects;
+
+    // 提交顺序下的材质序列（见 `GetMaterialSequence` 的说明）。
+    // 在 `CreateObjects` 里与 `m_objects` 一起填好，之后只读。
+    std::vector<Daedalus::Renderer::MaterialHandle> m_material_sequence;
+
+    // 每帧常量：一个 frame slot 一份，**全场景共用**。
+    // 见 CreateObjects 里"从每物体一份变成每帧一份"那段说明。
+    RHI::BufferHandle m_frame_constant_buffers[Daedalus::Renderer::FramePacket::kMaxFrameSlots]{};
+    RHI::BindGroupHandle m_frame_bind_groups[Daedalus::Renderer::FramePacket::kMaxFrameSlots]{};
+
+    // 每**材质**常量：一个材质一份，**不按 frame slot 分**。
+    //
+    // 【为什么它和上面的每帧常量不一样，不需要分槽】
+    // 分槽的理由是"CPU 可以领先 GPU 一帧，写第 N 帧时 GPU 还在读第 N-1 帧
+    // 用过的同一块内存"。而每材质的 tint 在场景的整个生命周期里**不变** ——
+    // 它在创建时写一次，之后只读。所以没有"正在被写"的时刻，
+    // 也就没有分槽的必要。
+    //
+    // 【将来它变了怎么办】那时会多出"每帧更新材质参数"这条路径，
+    // 分槽的问题就回来了 —— 而正确的解法是**每帧每 slot 一份环形缓冲**，
+    // 不是在这里给材质常量分槽（`RHI::SamplerDesc` 那一带的
+    // "每帧常量环形缓冲"条目记着这件事）。
+    RHI::BufferHandle m_material_constant_buffers[2]{};
+    RHI::BindGroupHandle m_material_bind_groups[2]{};
+
+    // ── 每物体常量更新的状态 ─────────────────────────────────────
+    //
+    // 【为什么需要这些字段】Renderer 的 PreRecordCallback 无法捕获，
+    // 所以"本帧的时间"必须由调用方在发命令之前落到一个生命周期
+    // 足够长的结构里。见 renderer.hpp 里 SetPreRecordCallback 的说明。
+    float m_simulated_time{0.0f};
+    uint64_t m_frame_index{0};
+
+    // 【驱动动画的时间必须由帧号决定，不能用 delta_time】
+    //
+    // 这一条是本项目实测撞出来的：加跨后端逐像素比较时，场景的数字
+    // 对不上（D3D12 28450 vs Vulkan 28503）。做了对照实验才发现问题
+    // 在探针而不是后端 —— 同一个后端连跑三次是 28337/28414/28394，
+    // 也就是说**每次运行渲染的图像都不一样**，那个"53 像素的差异"
+    // 其实是在比两张不同角度的图。
+    //
+    // 后果不是"看起来有点抖"，而是**这个场景不可复现**：
+    // 两个后端没法逐像素比较，出现回归也测不出来。
+    //
+    // 所以 Update() 只推进帧号，时间由帧号乘这个步长算出来。
+    // 用 delta_time 会让 `--scene` 的验收数字随机器负载漂移。
+    //
+    // 【为什么是 1/200 而不是 1/60】
+    // 回读发生在固定帧数之后，所以步长直接决定"读回来的是动画的哪一刻"：
+    //     1/60  -> t = 10.0 s，只有 4 种颜色可见（断言阈值恰好也是 4，零余量）
+    //     1/200 -> t =  3.0 s，6 种颜色都可见（阈值 4，留有余量）
+    // 这一条是量出来的，不是调的：断言在值恰好等于阈值时**没有任何余量**，
+    // 动画稍微一改就会翻红 —— 而那种翻红指向的是阈值，不是被测的东西。
+    static constexpr double kSimulatedFrameSeconds = 1.0 / 200.0;
+
+    // 回读用的资源。
+    RHI::BufferHandle m_readback_buffer{};
+    RHI::TextureCopy m_readback_region{};
+    bool m_readback_ready{false};
+
+    const char* m_last_error{"none"};
+    bool m_scene_ready{false};
+};
+
+}  // namespace Daedalus::Render

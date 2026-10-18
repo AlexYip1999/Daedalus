@@ -9,10 +9,17 @@ engine/shader/
     ├── triangle.vert.hlsl     M3：用 SV_VertexID 生成三角形，不依赖任何 Buffer
     ├── triangle.frag.hlsl
     ├── cube.vert.hlsl         M4：读顶点缓冲 + 常量缓冲
-    ├── cube.frag.hlsl
+    ├── cube.frag.hlsl         顶点色直接输出（材质 0 用它，set 2 为空）
+    ├── cube_tint.frag.hlsl    R4c：读 set 2 的 `MaterialConstants::tint`
     ├── texture.vert.hlsl      M4 末：全屏四边形 + Texture2D.Sample
     └── texture.frag.hlsl
 ```
+
+> **`cube_tint.frag.hlsl` 存在的理由是"让 set 2 的失效看得见"。**
+> `cube.frag.hlsl` 没有任何输入参数，所以两个材质共用它时，
+> "切了 PSO / 重绑了 set 2"与"什么都没做"画出的东西**完全一样** ——
+> 于是切换逻辑写错了也验不出来。从 set 2 读一个颜色乘上去之后，
+> 漏绑 set 2 会直接体现在像素上（实测：几何 43699→25295、色相 6→5）。
 
 > **`glsl/` 已于 2026-09 删除。** 它是 M3 之前的学习代码，含一个 4.65 MB 的
 > `glslc.exe`。删除依据：**没有任何 CMake 目标引用它**（唯一调用者是它自带的
@@ -68,7 +75,13 @@ Daedalus_compile_shader("${Daedalus_SHADER_DIR}/mything.vert.hlsl" vs_6_0 VSMain
 
 `build/shader/*.dxil` 是 **DXC 容器**格式：magic 为 `DXBC`（不是 `DXIL`），
 偏移 24 处是 4 字节容器长度。不加调试信息时可能产出裸 DXIL（magic `DXIL`）。
-`shader_probe.cpp` 两种都识别 —— 依赖单一格式是没必要的脆弱性。
+探针两种都识别 —— 依赖单一格式是没必要的脆弱性。
+
+> 探针的实现是 `rhi/d3d12/create_shader_test.cpp`（函数名仍是 `RunShaderProbe`，
+> 开关仍是 `--shader-probe`）。**它此前叫 `shader_probe.cpp`** ——
+> 那份文件本来在 `runtime/function/shader/` 下，而那个位置**不在任何边界
+> 检查的覆盖范围内**，于是一个违反"探针不得直接调后端 API"的文件从来没被
+> 检查过。2026-09 的目录整理把它移到了允许裸调用的目录里。
 
 ## 寄存器空间约定（最重要的一节）
 

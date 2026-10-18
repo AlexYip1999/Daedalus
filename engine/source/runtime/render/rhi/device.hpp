@@ -1,0 +1,279 @@
+#pragma once
+//
+// Device —— 抽象层的唯一入口
+//
+// 【抽象机制到此为止】
+// 上层通过 Device* 基类指针调用，多态不再往下传染成 IRHIBuffer / IRHITexture 一族。
+// 资源是句柄 + 结构体，不是多态对象。这是本设计与 UE 的重要区别：
+// UE 的机制先行（60 个 FRHICommand* + 全套 FRHI* 资源类）恰恰漏掉了
+// 绑定模型这种真正重要的事。
+//
+// 见设计文档第 0 节：抽象边界现在定死，抽象机制最后再定。
+//
+#include "runtime/core/thread/thread_id.hpp"
+#include "runtime/render/rhi/types.hpp"
+#include "runtime/render/rhi/descriptors.hpp"
+#include "runtime/render/rhi/readback.hpp"
+
+namespace Daedalus::RHI
+{
+
+class CommandList;
+
+class Device
+{
+public:
+    virtual ~Device() = default;
+
+    // ── 后端注册表（见决策 8）────────────────────────────────────
+    // 后端通过静态自注册进入这里，而不是像 UE 那样用「每平台一个
+    // PlatformDynamicRHI.cpp + 条件编译」选入。
+    // 这样「有哪些后端」是运行时数据结构，不是构建配置。
+    using BackendFactory = Device* (*)(const DeviceDesc&);
+
+    static void RegisterBackend(BackendApi api, const char* name, BackendFactory factory);
+
+    // 成功返回非空。请求的后端未注册时返回 nullptr（不抛异常）。
+    static Device* Create(const DeviceDesc& desc);
+
+    // 销毁必须走这里而不是 delete：后端在析构前需要等待 GPU 空闲
+    static void Destroy(Device* device);
+
+    // 已注册后端的名字，用于启动日志 / --list-backends
+    static void LogRegisteredBackends();
+
+    // ── 基本信息 ────────────────────────────────────────────────
+    virtual BackendApi GetBackendApi() const = 0;
+    virtual const DeviceCaps& GetCaps() const = 0;
+
+    // 拥有这个设备的那条线程（T1 的"设备由谁创建就归谁"）。
+    //
+    // 【T4 之前它只在两个后端内部可用】两个后端各自有一个非虚的
+    // `GetRenderOwner()`，而 `Device` 接口上没有它 —— 于是**上层拿不到**，
+    // 只有后端自己的断言能用。T4 需要它做一件不同的事：让内容创建
+    // 回调**自己证明**它跑在正确的线程上（见 scene_context.cpp）。
+    //
+    // 【为什么这个区别重要】"后端内部能用"只够维持断言；而
+    // "上层能用"才让**安排回调的人**能就地检查自己的安排对不对 ——
+    // 否则报错会出现在 RHI 层的某个 `CreateBuffer` 上，
+    // 指向症状而不是原因。
+    virtual ThreadId GetRenderOwner() const = 0;
+
+    // ── 帧生命周期（顺序固定，不要打乱）──────────────────────────
+    //
+    //   BeginFrame()  等待当前 frame slot 的上一帧完成 -> 重置该 slot 的
+    //                 命令列表与分配器 -> 开放录制
+    //   （录制：GetCommandList() -> Begin/.../End）
+    //   EndFrame()    提交命令 -> Present -> Signal fence -> 推进 frame slot
+    //                 -> 收割已过期 slot 的退役队列
+    //
+    // 退役队列的判据就是 frame slot 的 fence：第 N 帧请求销毁的资源，
+    // 在第 N + frames_in_flight 帧的 fence 通过后真正释放。
+    // 不建全局 MPMC 收尸队列（UE 那条路实测每帧 >5ms）——见决策 1、2。
+    virtual void BeginFrame() = 0;
+    virtual void EndFrame() = 0;
+    virtual uint32_t GetFrameIndex() const = 0;  // [0, frames_in_flight)
+
+    // 阻塞直到 GPU 空闲。仅用于：初始化、resize、截图、退出。
+    // 绝不要每帧调用它 —— 那等于放弃 CPU/GPU 重叠。
+    virtual void WaitIdle() = 0;
+
+    // ── 交换链 ──────────────────────────────────────────────────
+    virtual SwapChainHandle CreateSwapChain(const SwapChainDesc& desc) = 0;
+    virtual void DestroySwapChain(SwapChainHandle handle) = 0;
+    virtual void ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height) = 0;
+
+    // 当前帧应该渲染到哪张后备缓冲。BeginFrame 之后调用有效。
+    virtual TextureHandle GetCurrentBackBuffer(SwapChainHandle handle) = 0;
+
+    // ── 资源创建 ────────────────────────────────────────────────
+    // 这里允许调用 Create*。CommandList 上不允许 —— 见 command_list.hpp 顶部说明。
+    virtual BufferHandle CreateBuffer(const BufferDesc& desc) = 0;
+    virtual TextureHandle CreateTexture(const TextureDesc& desc) = 0;
+    virtual SamplerHandle CreateSampler(const SamplerDesc& desc) = 0;
+    virtual ShaderHandle CreateShader(const ShaderDesc& desc) = 0;
+    virtual PipelineLayoutHandle CreatePipelineLayout(const PipelineLayoutDesc& desc) = 0;
+    virtual PipelineHandle CreateRenderPipeline(const RenderPipelineDesc& desc) = 0;
+    virtual BindGroupHandle CreateBindGroup(const BindGroupDesc& desc) = 0;
+    virtual FenceHandle CreateFence(uint64_t initial_value = 0) = 0;
+
+    // ── 资源查询 ────────────────────────────────────────────────
+    //
+    // 【current_state 是缺陷 6 的修正，它的作用不是"多一个可用字段"】
+    //
+    // 在此之前，资源处在什么状态只有**后端内部**知道（D3D12Device 的
+    // 影子状态表），上层看不见。于是产生了两个后果：
+    //   1) 调用方只能靠记忆写 Transition 的 before，写错了无从核对
+    //   2) 排查"屏障发错"这类问题时，没有权威来源可以对照
+    //
+    // 更关键的是它与校验的关系：Transition 的 before 参数原本只是
+    // "调用者的声明"，后端发现不符时只打印一行警告然后照样发屏障 ——
+    // 那是"检查了但不拦"，价值接近于零。现在 current_state 是可查询的
+    // 权威值，before 不符就升级为硬错误（见 d3d12_command_list.cpp）。
+    //
+    // 这与 UE 的做法**方向相反**，值得对照着看：UE 的 RHI 用隐式状态跟踪
+    // 自己算出 before 并自动插入转换，调用方不必声明、也无从写错。
+    // 代价是上层彻底失去对同步的认知 —— 写错了会被自动纠正，
+    // 于是永远不会真正理解屏障。我们宁可让错误暴露。
+    //
+    // 边界要说清楚：这个字段是**诊断与校验**用的，不是"读出来自己
+    // 拼屏障"用的。状态转换的唯一入口仍然是 CommandList::Transition。
+    struct BufferInfo
+    {
+        uint64_t size{0};
+        BufferUsage usage{BufferUsage::None};
+        ResourceState current_state{ResourceState::Undefined};
+        bool is_valid{false};
+    };
+    struct TextureInfo
+    {
+        uint32_t width{0}, height{0}, depth{0};
+        uint16_t mip_levels{0}, array_size{0};
+        TextureFormat format{TextureFormat::Unknown};
+        ResourceState current_state{ResourceState::Undefined};
+        bool is_valid{false};
+    };
+    virtual BufferInfo GetBufferInfo(BufferHandle handle) const = 0;
+    virtual TextureInfo GetTextureInfo(TextureHandle handle) const = 0;
+
+    // 把资源留在某个状态。用于跨帧的初始状态设定，不要在帧中间随意调用。
+    virtual void SetResourceState(TextureHandle handle, ResourceState state) = 0;
+
+    // ── 回读所需大小的查询 ──────────────────────────────────────
+    //
+    // 调用方在建回读缓冲之前就得知道该建多大，而大小 = 后端决定的行距 × 行数。
+    //
+    // 【为什么在 Device 而不是 CommandList】
+    // 它是一次纯查询：不录制任何东西、不依赖命令列表状态。放在 CommandList 上
+    // 会迫使调用方在 BeginFrame 之前调 GetCommandList()，而那个调用会创建
+    // 命令列表并关联到分配器 —— 随后 BeginFrame 重置分配器就失败了。
+    // 症状是 `CommandAllocator::Reset failed`，与"查询尺寸"看起来毫无关系。
+    //
+    // 通用规则：**属于帧生命周期的东西才放在 CommandList 上。**
+    // （TextureCopy 与 TextureCopyRequirements 定义在 readback.hpp ——
+    //   Device 与 CommandList 双方都要用，放任一方都会循环包含）
+    virtual TextureCopyRequirements
+    QueryTextureCopyRequirements(const TextureCopy& region) const = 0;
+
+    // ── 回读用的映射 ────────────────────────────────────────────
+    //
+    // 【为什么映射属于 Device，而不是 CommandList】
+    // 映射必须发生在**录制期之外**：GPU 还在写一块缓冲时映射它会读到垃圾，
+    // 而录制期恰恰是"命令已经排好队但还没执行"的状态。
+    // 所以它不是命令，是命令之外的 CPU 操作 —— 归 Device。
+    //
+    // 【硬性调用约束】两条都必须满足，否则拿到的是垃圾数据且不报错：
+    //   1) 只对该缓冲 usage 含 CpuWritable 的有效
+    //      （D3D12 上：UPLOAD 或 READBACK 堆）
+    //   2) 调用前必须确保 GPU 已完成对它最后写入的那一批命令
+    //      （WaitIdle，或等对应的 fence）
+    struct MappedBuffer
+    {
+        void* data{nullptr};
+        uint64_t size{0};
+        // 【这个字段在修正缺陷 1 之后才有真值】
+        // 它由**后端的回读路径**设置（见 CommandList::CopyTextureToBuffer），
+        // 因为行距是后端决定的布局细节。
+        //
+        // 曾经它永远是 0 —— 而一个永远为 0 的字段比没有这个字段更糟：
+        // 调用方会读它、按 0 跨行、然后解码出一堆垃圾。
+        // 这与"调用方自己记住传进去的 row_pitch"是同一个问题的两面。
+        uint32_t row_pitch{0};
+        bool is_valid{false};
+    };
+    virtual MappedBuffer MapBuffer(BufferHandle handle) = 0;
+    virtual void UnmapBuffer(BufferHandle handle) = 0;
+
+    // ── 销毁（进退役队列，不是立即释放）──────────────────────────
+    virtual void Destroy(BufferHandle handle) = 0;
+    virtual void Destroy(TextureHandle handle) = 0;
+    virtual void Destroy(SamplerHandle handle) = 0;
+    virtual void Destroy(ShaderHandle handle) = 0;
+    virtual void Destroy(PipelineHandle handle) = 0;
+    virtual void Destroy(PipelineLayoutHandle handle) = 0;
+    virtual void Destroy(BindGroupHandle handle) = 0;
+    virtual void Destroy(FenceHandle handle) = 0;
+
+    // ── 命令录制 ────────────────────────────────────────────────
+    // 单队列阶段三类 queue 返回同一个列表；等到真正引入多队列时接口不变。
+    virtual CommandList* GetCommandList(QueueType type = QueueType::Graphics) = 0;
+
+    // ── 描述符与内存现状（用于 --dump-caps / 泄漏排查）────────────
+    struct MemoryStats
+    {
+        uint64_t total_allocated_bytes{0};
+
+        // 【M4 之前这两个恒为 0】
+        // 为什么现在不"先填个有效值"：真正权威的存活对象统计来自 M4 的
+        // 句柄池（ResourcePool<T>），在它存在之前，这两个字段只能是假的。
+        // 填一个看起来合理的数字比返回 0 更糟 —— 它会让泄漏检测
+        // 在不知不觉中失效，而"泄漏检测失效"比"暂时没有泄漏检测"危险得多。
+        uint64_t live_buffer_count{0};
+        uint64_t live_texture_count{0};
+
+        // pending_retire_count 现在就是真实的：退役队列已经工作
+        // （RetireObject / CollectRetiredObjects）。
+        uint64_t pending_retire_count{0};
+
+        // ── 采样器 ───────────────────────────────────────────────
+        //
+        // 【为什么采样器要单独一个字段】
+        // 因为它是最早能在**两个后端**上都跑通的资源类型：
+        //   D3D12：采样器只是 desc 登记（描述符在 BindGroup 时写入）
+        //   Vulkan：VkSampler 是独立对象，但创建路径同样不需要管线与描述符集
+        //
+        // 于是它成了"同一份 ResourcePool 在两个后端上行为是否一致"的
+        // 唯一可对照对象。把这个数暴露出来，跨后端探针就能用**返回值**
+        // 而不是解析日志来验证资源生命周期 ——
+        // 前者是可证伪的判据，后者只是"看起来对"。
+        uint64_t live_sampler_count{0};
+    };
+    virtual MemoryStats GetMemoryStats() const = 0;
+
+    virtual PipelineStats GetPipelineStats() const = 0;
+
+    // ── 资源状态转换的自检计数 ──────────────────────────────────
+    //
+    // 与 PipelineStats 同一个理由：把「后端发现了调用者的错误」变成
+    // 返回值，而不是让人去读日志。见 descriptors.hpp 里 TransitionStats
+    // 的说明。
+    virtual TransitionStats GetTransitionStats() const = 0;
+
+    // ── 调试标记 ────────────────────────────────────────────────
+    virtual void SetObjectName(BufferHandle handle, const char* name) = 0;
+    virtual void SetObjectName(TextureHandle handle, const char* name) = 0;
+    virtual void SetObjectName(PipelineHandle handle, const char* name) = 0;
+};
+
+// ─────────────────────────────────────────────────────────────────────
+// 后端注册入口
+//
+// 每个后端 .cpp 内部提供 Register*()，由 rhi.cpp 的 InitializeRHI() 统一调用。
+// Device::Create() 内部会保证它至少被执行过一次，所以上层不调用也不会出错；
+// 但建议在 main() 开头显式调用，这样启动日志里「有哪些后端」排在最前面。
+//
+// 之所以不用「静态对象构造期自注册」，是因为静态初始化顺序不确定，
+// 且链接器可能把「看起来没被引用」的目标文件整个丢掉（/OPT:REF）——
+// 表现是「后端莫名没注册上」，极难排查。
+// ─────────────────────────────────────────────────────────────────────
+void InitializeRHI();
+
+namespace Backend
+{
+#if PLATFORM_WINDOWS
+void RegisterD3D12();  // d3d12/d3d12_device.cpp
+#endif
+// 【Vulkan 没有摆在 #if PLATFORM_WINDOWS 里面】
+// 它不像 D3D12 那样只在 Windows 上存在 —— Vulkan 是跨平台的，
+// 所以声明无条件存在。真正的"这个后端有没有被编进来"由 CMake 的
+// Daedalus_RHI_HAS_VULKAN 决定，而那是**构建配置**，与平台是两个维度。
+//
+// 把这两个维度混在一起（例如用 #if PLATFORM_WINDOWS 保护 Vulkan）
+// 会在往 Linux 移植时立刻出问题：声明没了，而实现还在。
+void RegisterVulkan();  // vulkan/vulkan_device.cpp
+
+// 打印可枚举的适配器。用于 --probe 与排查「选错显卡」。
+void EnumerateD3D12Adapters();
+}
+
+}  // namespace Daedalus::RHI

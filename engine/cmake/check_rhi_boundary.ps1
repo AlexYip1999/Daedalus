@@ -3,12 +3,12 @@
 # Two layers, two different rules:
 #
 #   LAYER "renderer" (default)
-#     Files under function/render/rhi/ that are NOT in the d3d12/ or vulkan/
-#     subdirectories, plus every file under function/render/renderer/.
+#     Files under render/rhi/ that are NOT in the d3d12/ or vulkan/
+#     subdirectories, plus every file under render/renderer/.
 #     Rule: NO backend type at all, and no backend headers.
 #
 #   LAYER "probe"  (-Layer probe)
-#     Files under function/render/probe/.
+#     Files under render/probe/.
 #     Rule: backend CONTAINER types may be named (ID3D12Device,
 #     ID3D12GraphicsCommandList, IDXGIAdapter, ...) because probes exist to
 #     interrogate the driver directly -- but RAW BACKEND API CALLS are
@@ -19,6 +19,11 @@
 #     Why the weaker rule is still worth enforcing: a probe that calls the
 #     raw API stops testing the RHI and starts testing D3D12. It would pass
 #     while the RHI itself is broken -- a check that cannot fail usefully.
+#
+# NOTE ON PATHS: these were written as function/render/... before the
+# directory reorganisation that removed the function/ level. They are kept
+# current because a stale path here would make the check scan NOTHING --
+# which is exactly the failure mode this whole file exists to prevent.
 #
 # Why this check exists:
 #   The strategy "fix the abstraction boundary now, decide the abstraction
@@ -43,9 +48,23 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# ---------------------------------------------------------------------------
+# A missing directory is a FAILURE, not a silent pass.
+#
+# This used to `exit 0` after printing one line. That turned a stale path --
+# exactly what the directory reorganisation produced -- into a check that
+# scanned nothing while reporting success. It is mounted on an ALL target, so
+# the build went green and the boundary was unguarded.
+#
+# The rule: a check that cannot fail is not a check. "I could not find what I
+# was told to check" is the loudest possible failure, so it must be loud.
+# ---------------------------------------------------------------------------
 if (-not (Test-Path $RenderDir)) {
-    Write-Host "[boundary] render dir not found: $RenderDir"
-    exit 0
+    Write-Host "[boundary] FAILED: render dir not found: $RenderDir"
+    Write-Host "[boundary] A missing directory means this check would verify NOTHING."
+    Write-Host "[boundary] If the layout moved, update Daedalus_RENDER_DIR in"
+    Write-Host "[boundary] engine/source/runtime/CMakeLists.txt."
+    exit 1
 }
 
 if ($Layer -eq 'probe') {

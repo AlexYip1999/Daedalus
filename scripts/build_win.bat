@@ -116,9 +116,13 @@ if errorlevel 1 (
 )
 
 for %%F in (build\probe_stderr.txt) do if %%~zF GTR 0 (
-    echo [verify] NOTE: rhi_probe wrote to stderr - both lines are expected:
-    echo          - one line about the intentionally unregistered Vulkan backend
-    echo          - one dxc warning about the missing DXIL signing library
+    echo [verify] NOTE: rhi_probe wrote to stderr. The two lines are expected:
+    echo          - "[RHI][D3D12] highest shader model: 6.0" - an informational probe
+    echo          - "[RHI] no backend registered for api=Unknown" - the deliberate
+    echo            negative test, which asks for a backend id that does not exist
+    echo          Both were checked against an actual run; the earlier version of
+    echo          this note described a "Vulkan" line and a dxc signing warning,
+    echo          neither of which appears any more.
 )
 
 echo [verify] running misuse self test...
@@ -131,12 +135,18 @@ if errorlevel 1 (
 :done
 echo [build] all done.
 echo.
-echo [build] NOTE: the M2 deliverable is checked SEPARATELY, on purpose.
-echo [build]       rhi_clear currently runs 1000 frames WITHOUT rendering
-echo [build]       anything, so treating that as a pass would be a check
-echo [build]       that cannot fail. Once the swapchain is implemented, run:
+echo [build] NOTE: the M2-M5 acceptance run is opt-in, and the reason has changed.
+echo [build]       It used to be: "rhi_clear runs 1000 frames WITHOUT rendering,
+echo [build]       so wiring it in would be a check that cannot fail."
+echo [build]       That is no longer true - rhi_clear now renders through a real
+echo [build]       swap chain, and the script asserts the clear colour varies.
+echo [build]       It stays out of the default path only because it is slow
+echo [build]       (1000 frames, plus every probe on both backends).
 echo.
-echo [build]   powershell -File engine\test\run_m2_acceptance.ps1 -ClearExe build\bin\rhi_clear.exe
+echo [build]   powershell -File engine\test\run_m2_acceptance.ps1 -ClearExe build\bin\rhi_clear.exe -ProbeExe build\bin\rhi_probe.exe
+echo.
+echo [build]       -ProbeExe is optional in the script, but omitting it silently
+echo [build]       skips every probe-based check - so pass it.
 echo.
 
 REM Pairs with the pushd at the top. It only matters when this script is

@@ -1,6 +1,6 @@
 #include "runtime/engine.hpp"
-#include "runtime/function/context/engine_context.hpp"
-#include "runtime/function/window/win32_window.hpp"
+#include "runtime/context/engine_context.hpp"
+#include "runtime/window/win32_window.hpp"
 
 #include <cstdio>
 #include <windows.h>

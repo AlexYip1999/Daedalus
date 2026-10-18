@@ -13,7 +13,7 @@ add_library(${TARGET_NAME} ${HEADER_FILES} ${SOURCE_FILES})
 target_include_directories(${TARGET_NAME} PUBLIC ${ENGINE_ROOT_DIR}/source)
 
 # glfw 必须是 PUBLIC 依赖：
-# 公共头 function/window/glfw_window.hpp 里 include 了 GLFW/glfw3.h，
+# 公共头 window/glfw_window.hpp 里 include 了 GLFW/glfw3.h，
 # 所以任何链接 DaedalusRuntime 的可执行文件都需要 glfw 的头文件路径与库符号。
 # 原来写成 PRIVATE，导致所有测试可执行文件链接期报 glfwInit 等未解析符号。
 target_link_libraries(${TARGET_NAME} PUBLIC glfw)
@@ -223,6 +223,8 @@ if(PLATFORM_WINDOWS)
         # M4：读顶点缓冲 + 常量缓冲的着色器
         Daedalus_compile_shader("${Daedalus_SHADER_DIR}/cube.vert.hlsl"     vs_6_0 VSMain)
         Daedalus_compile_shader("${Daedalus_SHADER_DIR}/cube.frag.hlsl"     ps_6_0 PSMain)
+        # R4c：读 set 2 材质常量的像素着色器（第二种材质）
+        Daedalus_compile_shader("${Daedalus_SHADER_DIR}/cube_tint.frag.hlsl" ps_6_0 PSMain)
 
         # M4 末：纹理采样（全屏四边形 + Texture2D.Sample）
         Daedalus_compile_shader("${Daedalus_SHADER_DIR}/texture.vert.hlsl"  vs_6_0 VSMain)
@@ -262,6 +264,7 @@ if(PLATFORM_WINDOWS)
             Daedalus_compile_spirv("${Daedalus_SHADER_DIR}/triangle.frag.hlsl" ps_6_0 PSMain)
             Daedalus_compile_spirv("${Daedalus_SHADER_DIR}/cube.vert.hlsl"     vs_6_0 VSMain)
             Daedalus_compile_spirv("${Daedalus_SHADER_DIR}/cube.frag.hlsl"     ps_6_0 PSMain)
+            Daedalus_compile_spirv("${Daedalus_SHADER_DIR}/cube_tint.frag.hlsl" ps_6_0 PSMain)
             Daedalus_compile_spirv("${Daedalus_SHADER_DIR}/texture.vert.hlsl"  vs_6_0 VSMain)
             Daedalus_compile_spirv("${Daedalus_SHADER_DIR}/texture.frag.hlsl"  ps_6_0 PSMain)
 
@@ -287,7 +290,7 @@ endif()
 # 早期版本用 find_program 找 rg/grep，本机两个都没有，检查静默不生效；
 # 一条不会失败的检查等于没有检查。
 # ─────────────────────────────────────────────────────────────────────
-set(Daedalus_RENDER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/function/render")
+set(Daedalus_RENDER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/render")
 set(Daedalus_BOUNDARY_SCRIPT "${ENGINE_ROOT_DIR}/cmake/check_rhi_boundary.ps1")
 
 if(PLATFORM_WINDOWS AND EXISTS "${Daedalus_BOUNDARY_SCRIPT}")

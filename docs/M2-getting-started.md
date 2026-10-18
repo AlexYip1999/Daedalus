@@ -1,8 +1,19 @@
 # M2 开工指南：命令提交 + 交换链 + N-buffering
 
-## 当前状态（重要）
+> ## ⚠️ 这是一份**历史文档**（2026-09 标注）
+>
+> **M2 早已完成，本文的"开工"部分（§1「你要实现的东西」、§4 验收标准）
+> 已经执行完毕，不再是待办。**
+>
+> 保留它的理由是 §2（六个必撞的坑）、§3（分配器与命令列表的生命周期）、
+> §5（黑屏调试决策树）—— 那几节讲的是 **D3D12 本身的性质**，不会因为
+> 里程碑做完而失效。
+>
+> **"下一步做什么"见 `docs/roadmap.md`。**
+>
+> 下面这段状态表此前列着两处"❌ 崩溃"，两处都已修（见下面的更正）。
 
-**M2 的渲染路径已经实现并验证通过**，拆除路径有一个已记录的未解决问题。
+## 当前状态（已更新）
 
 | 能力 | 状态 |
 |---|---|
@@ -10,16 +21,23 @@
 | `Transition` / `SetRenderTargets` / `ClearRenderTarget` | ✅ |
 | `Present`（含 `DEVICE_REMOVED` / `OCCLUDED` 分类处理） | ✅ |
 | 长时间运行：**1000 帧 @120 FPS，清屏色随时间变化** | ✅ |
-| 交换链重建（resize） | ❌ 崩溃，见 [`known-issue-dxgi-teardown.md`](known-issue-dxgi-teardown.md) |
-| 干净退出（销毁交换链后关设备） | ❌ 崩溃，同上 |
+| 交换链重建（resize） | ✅ **已修** —— 而且现在**默认就跑**，不在开关后面 |
+| 干净退出（销毁交换链后关设备） | ✅ **已修**（此前退出码恒为 `2173`） |
+
+> **那两处崩溃的根因与本文原先的猜测不同。** 症状出现在拆除路径，
+> 原因却在**帧的收尾**：`EndFrame` 在 Present **之前** Signal fence，
+> 于是 `WaitIdle()` 从来没有覆盖 Present —— 而 Present 同样引用后备缓冲。
+> 修法是 `D3D12Device::DrainQueue()`（Present 之后再 Signal 一次，
+> 利用 Signal 的队列有序性）。
+>
+> 完整记录在 [`known-issue-dxgi-teardown.md`](known-issue-dxgi-teardown.md)
+> —— 标题已从"未解决"改为"已解决"。**那条元教训值得单独读**：
+> 当年那份"下一步候选"里，第 4 条的"Signal + wait"正是答案，
+> 而它的措辞"A **或** B"让 A 在 B 失败时被一起丢掉了。
 
 **先做这一件事：肉眼看一次 `build\bin\rhi_clear.exe`。** 它应该弹出一个窗口，
-里面的颜色平滑变化，跑满 1000 帧后关闭。这验证的是 M2 唯一无法自动化的那部分 ——
-而自动化部分（`--swapchain-probe`）已经通过。
-
-崩溃只发生在拆除路径，**不影响渲染能力**，但会影响"拖窗口"和"可靠退出"。
-排查记录（含已排除的 9 个假设、转储栈、建议的下一步）都在那个文档里，
-**别重复劳动**。
+里面的颜色平滑变化，跑满 1000 帧后关闭。这验证的是 M2 唯一无法自动化的那部分。
+自动化部分跑 `run_m2_acceptance.ps1`（见 §0）。
 
 实现代码在：
 * `rhi/d3d12/d3d12_swapchain.cpp` —— 交换链生命周期与句柄解析（新增）
@@ -36,8 +54,10 @@ build\bin\rhi_probe.exe --swapchain-probe
 powershell -File engine\test\run_m2_acceptance.ps1 -ClearExe build\bin\rhi_clear.exe -ProbeExe build\bin\rhi_probe.exe
 ```
 
-`run_m2_acceptance.ps1` 会把已记录的拆除崩溃标成 `[KNOWN]` 而不是失败 ——
-但它仍然要求"渲染路径全部通过"，所以不是放水。
+`run_m2_acceptance.ps1` **曾经**把已记录的拆除崩溃标成 `[KNOWN]` 而不是失败。
+**那条容忍已经撤销**：现在崩溃会让脚本 FAIL 并打印
+`the DXGI teardown crash is BACK`。同时"退到 900 帧也算过"那条兜底也删了 ——
+两者都是"不会失败的检查"，而它们要盖住的那个故障已经不存在。
 
 ### M3 的前置条件已经就绪
 

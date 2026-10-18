@@ -19,8 +19,8 @@
 
 ### 规则
 
-`function/render/rhi/` 下的公共文件（**不含** `d3d12/` 与 `vulkan/` 子目录）
-以及 `function/render/renderer/` 下的任何文件，必须满足：
+`render/rhi/` 下的公共文件（**不含** `d3d12/` 与 `vulkan/` 子目录）
+以及 `render/renderer/` 下的任何文件，必须满足：
 
 * 不出现 `ID3D12*` / `D3D12_*` / `IDXGI*` / `DXGI_*`
 * 不出现 `Vk*` / `VK_*`
@@ -43,7 +43,7 @@
 
 ### 规则
 
-`function/render/probe/` 下的文件**可以**命名后端容器类型
+`render/probe/` 下的文件**可以**命名后端容器类型
 （`ID3D12Device`、`IDXGIAdapter`…），因为探针的职责就是直接询问驱动能力；
 但**不得直接调用原始后端 API**。对资源的一切操作必须走 RHI。
 
@@ -111,8 +111,8 @@ swapchain_probe.cpp(101) [raw call on 'raw' (backend handle declared at line 100
 
 | 检查 | 正常状态 | 注入违规后 |
 |---|---|---|
-| 公共层 | `[boundary] OK: 7 public-layer file(s) checked`，退出码 0 | 在 `rhi/rhi.cpp` 插入 `static ID3D12Device* g_x` → `FAILED` + 行号，退出码 1，构建中断 |
-| 探针层 | `[boundary] OK (probe layer): 7 file(s) checked`，退出码 0 | 在 `probe/swapchain_probe.cpp` 插入 `ID3D12Device* raw; raw->CreateCommittedResource(...)` → `FAILED` + 指出变量声明行，退出码 1，构建中断 |
+| 公共层 | `[boundary] OK: N public-layer file(s) checked`，退出码 0（**N 是当时的快照**：写这行时 7，现在 23） | 在 `rhi/rhi.cpp` 插入 `static ID3D12Device* g_x` → `FAILED` + 行号，退出码 1，构建中断 |
+| 探针层 | `[boundary] OK (probe layer): N file(s) checked`，退出码 0（同上：写这行时 7，现在 11） | 在 `probe/swapchain_probe.cpp` 插入 `ID3D12Device* raw; raw->CreateCommittedResource(...)` → `FAILED` + 指出变量声明行，退出码 1，构建中断 |
 | load/store 语义 | `readback 9/9 samples match`，退出码 0 | 注释掉 `SetRenderTargets` 里的 `ClearRenderTargetView` → `readback 0/9 samples match` + 读到全零，退出码 1；**同时 triangle 与 cube 探针也一起失败** |
 | pass 约束 | 3 条拒绝信息（清屏 / 清深度 / 拷贝） | 去掉任一守卫 → 该条拒绝信息消失，验收脚本计数检查失败 |
 | `before` 状态校验 | `transition REJECTED ... caller says before=CopyDst` | 改回「警告后照样发屏障」→ 探针后续的 `current_state` 断言失败（状态被错误地改成了 `ShaderResource`） |
@@ -123,7 +123,7 @@ swapchain_probe.cpp(101) [raw call on 'raw' (backend handle declared at line 100
 | 调试标记配对（两个后端） | 误用报错**恰好 1 条**、未关闭报错**恰好 1 条**，退出码 0 | 去掉 Vulkan `BeginEvent` 里的 `++m_debug_label_depth` → `expected exactly 1 stray-EndEvent report, saw 3` **且** `expected exactly 1 unclosed-label report, saw 0`。**同一个注入让两个方向各错一边，这正是"记账差一"的指纹** |
 | 能力说明与代码一致 | `the capability NOTE agrees with the code (1 unimplemented entry point(s))` | 把 `1 item` 改成 `3 items` → `the capability NOTE claims 3 unimplemented item(s); the code has 1 NotImplemented call site(s)`，退出码 1 |
 | 每像素字节数（非 4 字节格式） | `--format-probe` 三个格式全部 `mismatched=0`，两边退出码 0 | 把下面**五处**中任意一处改回 `bytes_per_pixel = 4`，全部 exit 1：`vulkan_command_list` → 三个格式全错位；`d3d12_device` → R8/R16 错位；`vulkan_upload` → RGBA32F `row 2 byte 0: got 0 want 77`；`d3d12_command_list` → **逐字节比较通过，只有行距上界抓到**；`vulkan_buffer` → 行距越界且 12240/16384 错位 |
-| 录制状态守卫覆盖度 | 两个后端各 16 个 `RequireRecording("<操作名>")`，`grep` 出的集合完全相同 | 删掉任意一处 → 两边的操作名集合不再相同。（这一条目前是**源码级**核对，不是探针 —— 探针版本尚未写，记在这里免得被误以为已覆盖） |
+| 录制状态守卫覆盖度 | 两个后端各 16 个 `RequireRecording("<操作名>")`，`grep` 出的集合完全相同 | 删掉任意一处 → 两边的操作名集合不再相同。**探针版本已经写了**：`--affinity-probe` 从非所有者线程对着同一批 16 个调用点各调一次，断言拒绝计数**恰好等于 16**。把某一处的归属检查改成 `Any` → `15 of 16` 且**只有那一条断言失败**（T1，见 `docs/render-thread-design.md` §3.4c） |
 
 **这几条「注入违规验证」不是走过场。** 探针层的第一次实现就是在这步被抓出无效的 ——
 它当时会永远报 OK。**一条没被验证过会失败的检查，不能算检查。**

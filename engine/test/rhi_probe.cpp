@@ -25,41 +25,50 @@
 // 它的存在价值是：不做的话，这条最重要的防御路径只会在用户忘记调 End 时
 // 才被执行 —— 而那正是你最不希望它也有 bug 的时刻。
 //
-#include "runtime/function/render/rhi/device.hpp"
-#include "runtime/function/render/rhi/command_list.hpp"
-#include "runtime/function/window/glfw_window.hpp"
+// 用例 5 把同一条纪律用到了 **Renderer 层**：`Renderer::EndFrame` 与
+// `Renderer::Shutdown` 各有一条「pass 还开着」的检查，写完之后从来没有
+// 被触发过。它们同样是纯防御代码 —— 只在调用方忘记 EndPass 时才第一次执行。
+//
+#include "runtime/core/thread/thread.hpp"
+#include "runtime/core/thread/thread_affinity.hpp"
+#include "runtime/render/renderer/render_mode.hpp"
+#include "runtime/render/renderer/renderer.hpp"
+#include "runtime/render/rhi/device.hpp"
+#include "runtime/render/rhi/command_list.hpp"
+#include "runtime/window/glfw_window.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 
-// 探针（M2 / M3 前置验证）。实现在 runtime/function/ 下对应的 probe 目录里 ——
+// 探针（M2 / M3 前置验证）。实现在 runtime/ 下对应的 probe 目录里 ——
 // 它们用了 D3D12 类型，所以刻意不放在 rhi/ 公共层里。
 namespace Daedalus::Shader
 {
-int RunShaderProbe(const char* shader_output_dir);  // function/shader/
+int RunShaderProbe(const char* shader_output_dir);  // render/rhi/d3d12/create_shader_test.cpp
 }
 
 namespace Daedalus::Render
 {
 int RunSwapChainProbe(uint32_t frames_to_render,
-                      Daedalus::RHI::BackendApi api);  // function/render/probe/
+                      Daedalus::RHI::BackendApi api);  // render/probe/
 int RunTriangleProbe(const char* shader_output_dir,
                      uint32_t frames,
                      Daedalus::RHI::BackendApi api,
                      const char* shader_extension,
                      const char* vs_entry,
-                     const char* ps_entry);  // function/render/probe/
+                     const char* ps_entry);  // render/probe/
 int RunCubeProbe(const char* shader_output_dir,
                  uint32_t frames,
                  Daedalus::RHI::BackendApi api,
                  const char* shader_extension,
                  const char* vs_entry,
-                 const char* ps_entry);  // function/render/probe/
+                 const char* ps_entry);  // render/probe/
 int RunScene(const char* shader_output_dir,
              uint32_t grid,
              bool unbounded,
+             Daedalus::Renderer::RenderMode render_mode,
              Daedalus::RHI::BackendApi api,
              const char* shader_extension,
              const char* vs_entry,
@@ -74,6 +83,8 @@ int RunTextureProbe(const char* shader_output_dir,
                     const char* vs_entry,
                     const char* ps_entry);  // probe/texture_probe.cpp
 int RunBackendProbe();  // probe/backend_probe.cpp
+int RunThreadProbe();  // probe/thread_probe.cpp
+int RunAffinityProbe(Daedalus::RHI::BackendApi api);  // probe/affinity_probe.cpp
 }
 
 namespace
@@ -102,6 +113,20 @@ void PrintHeader(const char* title)
 {
     std::printf("\n=== %s ===\n", title);
 }
+
+// ─────────────────────────────────────────────────────────────────────
+// 16 个"会产生命令"的操作，各发一次
+// ─────────────────────────────────────────────────────────────────────
+//
+// 【这份清单现在住在 probe/affinity_probe.cpp —— 这里不再是它的家】
+//
+// 它原来在这里，由 `--selftest` 用例 6 使用（D3D12 专属）。
+// 但归属检查收在**两个后端**的录制守卫里，只验 D3D12 会留下一个真实的缺口：
+// Vulkan 忘了记所有者的话，检查永远放行，而所有探针仍然全绿。
+//
+// 所以那份扫描搬去了 `--affinity-probe`，在那里对两个后端跑同一段代码。
+// **删掉这里的副本，而不是留两份** —— 两份清单会在下一次加操作时分叉，
+// 而这个项目已经为"两份真相"付过好几次代价了。
 
 // ─────────────────────────────────────────────────────────────────────
 // M1 主验收：设备创建 + 能力 + 空帧循环 + 负向测试
@@ -215,8 +240,7 @@ int RunMilestoneCheck()
         Daedalus::RHI::Device* bogus = Daedalus::RHI::Device::Create(bogus_desc);
         if (bogus != nullptr)
         {
-            std::fprintf(stderr,
-                         "[probe] UNEXPECTED: an unregistered backend returned a device\n");
+            std::fprintf(stderr, "[probe] UNEXPECTED: an unregistered backend returned a device\n");
             Daedalus::RHI::Device::Destroy(bogus);
             Daedalus::RHI::Device::Destroy(device);
             window->ShutdownSystem();
@@ -249,7 +273,7 @@ int RunMilestoneCheck()
 // ─────────────────────────────────────────────────────────────────────
 int RunSelfTest()
 {
-    PrintHeader("self test: command list misuse detection");
+    PrintHeader("self test: misuse detection (RHI command list + Renderer frame structure)");
 
     Daedalus::RHI::DeviceDesc desc;
     desc.api = Daedalus::RHI::BackendApi::D3D12;
@@ -269,6 +293,23 @@ int RunSelfTest()
     uint32_t frame_no = 0;
 #define SELFTEST_FRAME(tag) \
     std::fprintf(stderr, "[selftest] --- frame %u: %s ---\n", frame_no++, tag)
+
+    // ── 断言失败计数 —— 与"误用被报出来"是**两件事** ─────────────
+    //
+    // 【为什么必须有它，而且是独立的一个计数器】
+    // 用例 1–5 验的是"误用会被检测并**报告**"。报告是**期望的结果**，
+    // 所以那些用例不该影响退出码 —— `run_selftest.ps1` 断言的正是
+    // "probe exit code 0 (misuse is reported, not fatal)"。
+    //
+    // 但用例 6 验的是别的东西：**我们自己的一个断言对不对**。
+    // 它 FAILED 的时候必须计入退出码，否则一条印着 FAILED 却退 0 的
+    // 断言在自动化里等于不存在 —— 本项目在 `--scene` 那边已经踩过这条，
+    // 这里差点重演（注入"`IsMeshValid` 恒为真"时：FAILED 打印了，
+    // 退出码 0）。
+    //
+    // 两个计数器分开，是因为它们的**语义**不同：混成一个会让
+    // "误用被报出来"把退出码顶成非 0，而那会直接违反本文件对外的契约。
+    uint32_t assertion_failures = 0;
 
     // ─────────────────────────────────────────────────────────────
     // 用例顺序是刻意安排的：先跑**干净帧**，再跑误用帧。
@@ -328,143 +369,655 @@ int RunSelfTest()
         device->EndFrame();
     }
 
+    // 用例 5：BeginPass() 没配对 EndPass()
+    //
+    // 【为什么这条必须做，而不是"代码写了就算"】
+    // `Renderer::EndFrame` 与 `Renderer::Shutdown` 各有一条「pass 还开着」
+    // 的检查，但**从来没有被触发过** —— 全是纯防御代码。一条从没失败过的
+    // 检查不能算检查（本文件开头那段说明讲的就是这件事），所以这里主动
+    // 把它踩响，并让 run_selftest.ps1 断言那两条文本真的出现。
+    //
+    // 【形状照抄 engine_render_context.cpp 的真实帧】
+    // 录制由**调用方**开始（`cmd->Begin()`），不是 `Renderer::BeginFrame`
+    // 做的 —— 第一次写这个用例时漏了它，于是顺带触发了 BeginPass 里
+    // 另一条"no recording command list"告警。那会让这次注入的指纹变成
+    // 两条不相干的报错，而**一次注入只该有一个指纹**。
+    // 所以这里把 `cmd->Begin()/End()` 补齐，唯一的不平衡点就只剩 EndPass。
+    //
+    // 【为什么用 color_count = 0】
+    // 这两条检查只依赖 `m_in_pass`，与附着点无关；而 selftest 没有交换链，
+    // 本来就绑不了真的附着点。零附着点在 D3D12 上是合法的
+    // （`OMSetRenderTargets(0, ...)`），viewport 退化到 1x1 且不报错 ——
+    // 于是这个用例的 stderr 里只会有我们想验证的那两条。
+    {
+        std::printf("[selftest] case 5: BeginPass() without EndPass() -> expect a report\n");
+        SELFTEST_FRAME("BeginPass() without EndPass()");
+
+        Daedalus::Renderer::Renderer renderer;
+        Daedalus::Renderer::RendererDesc renderer_desc;
+        renderer_desc.device = device;
+        renderer_desc.debug_name = "renderer-misuse";
+        renderer.Initialize(renderer_desc);
+
+        renderer.BeginFrame();
+
+        Daedalus::RHI::CommandList* cmd = device->GetCommandList();
+        cmd->Begin();
+
+        Daedalus::Renderer::Renderer::PassDesc pass;
+        pass.debug_name = "unclosed";
+        renderer.BeginPass(pass);
+        // 故意不调用 renderer.EndPass()
+
+        cmd->End();
+        renderer.EndFrame();  // -> EndFrame 报告「pass 还开着」
+
+        // Shutdown 也有一条同样的检查，而且 `m_in_pass` 仍为 true
+        // （EndFrame 刻意**不**自动收尾），所以这一条也应当报出来 ——
+        // 同一个注入让两条检查各报一次，这正是"两条都活着"的指纹。
+        renderer.Shutdown();
+    }
+
+    // 用例 6（线程归属的 16 操作扫描）**已经搬走**。
+    //
+    // 它曾在 751a574 里作为这里的用例 6 存在，只跑 D3D12。搬走的理由是
+    // 归属检查收在**两个后端**的录制守卫里，而只验一边会留下一个真实缺口：
+    // Vulkan 忘了记所有者的话检查永远放行，而所有探针仍然全绿。
+    //
+    // 新家：`--affinity-probe`（probe/affinity_probe.cpp），
+    // 对两个后端跑同一段代码，并且多一条反向断言（所有者线程**不该**被拒）。
+
+    // ── 用例 6：`IsMeshValid` 必须真的会变 false ─────────────────
+    //
+    // 【为什么这一条必须存在】
+    // `Renderer::IsMeshValid` 取代了 `const Mesh* GetMesh(handle)` ——
+    // 后者把 `Mesh`（带着两个 `RHI::BufferHandle`）递给了应用层，
+    // 而那不该是应用层可达的 API。收窄之后应用层唯一能问的是
+    // "这个句柄还有效吗"。
+    //
+    // 而一个**恒为 true** 的 `IsMeshValid` 与一个正确的实现看起来一样 ——
+    // 本文件开头那段说明讲的就是这件事。所以这里让它**必须翻面**：
+    // 建一个网格 → 有效；销毁它 → 必须无效。
+    //
+    // 【它顺带验的是什么】`ResourcePool` 的**世代计数**。槽位被回收后
+    // `generation` 递增，于是旧句柄不再匹配 —— "悬垂句柄可检测"那条设计
+    // 在**渲染器这一层**的可观测后果，就是这个 bool 从 true 变 false。
+    // （池自身的行为在 `--contract` 里有 0 依赖的用例；这条验的是
+    //   它经过 MeshPool -> Renderer 两层转发之后仍然成立。）
+    {
+        std::printf("[selftest] case 6: IsMeshValid must flip to false after DestroyMesh\n");
+        SELFTEST_FRAME("IsMeshValid lifetime");
+
+        Daedalus::Renderer::Renderer renderer;
+        Daedalus::Renderer::RendererDesc renderer_desc;
+        renderer_desc.device = device;
+        renderer_desc.debug_name = "renderer-meshvalid";
+        renderer.Initialize(renderer_desc);
+
+        // 空句柄必须无效 —— 否则"从未创建"与"创建成功"无法区分。
+        const bool empty_invalid = !renderer.IsMeshValid(Daedalus::Renderer::MeshHandle{});
+
+        // 一份最小几何：一个三角形。用 `StandardVertex` 与 renderer 层
+        // 那唯一的布局，本文件不手写 location/offset/format。
+        const Daedalus::Renderer::StandardVertex verts[3] = {
+            {{0.0f, 0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}},
+            {{0.5f, -0.5f, 0.0f}, {0.0f, 1.0f, 0.0f}},
+            {{-0.5f, -0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}},
+        };
+        const uint32_t indices[3] = {0, 1, 2};
+
+        Daedalus::Renderer::MeshDesc mesh_desc;
+        mesh_desc.vertices = verts;
+        mesh_desc.vertex_bytes = sizeof(verts);
+        mesh_desc.layout = Daedalus::Renderer::MakeStandardVertexLayout();
+        mesh_desc.indices = indices;
+        mesh_desc.index_count = 3;
+        mesh_desc.debug_name = "LifetimeTri";
+
+        const Daedalus::Renderer::MeshHandle h = renderer.CreateMesh(*device, mesh_desc);
+        const bool valid_after_create = renderer.IsMeshValid(h);
+
+        renderer.DestroyMesh(*device, h);
+        const bool invalid_after_destroy = !renderer.IsMeshValid(h);
+
+        renderer.Shutdown();
+
+        // 【为什么打出这一行而不是只 printf 一段说明】
+        // `run_selftest.ps1` 逐条校验的是**文本**。把三个结果打进一行，
+        // 那条断言就只需要匹配这一行 —— 与用例 5 靠 stderr 文本断言
+        // 是同一个手法（那里断的是两条报错，这里断的是一个结论）。
+        //
+        // 【但文本只是一个指纹，退出码才是判据】注入"`IsMeshValid` 恒为真"
+        // 时这一行会变成 `empty=0 created=1 destroyed=0 -> FAILED` ——
+        // 而一开始它**照样退 0**。所以下面把它计入 `assertion_failures`。
+        const bool lifetime_ok = empty_invalid && valid_after_create && invalid_after_destroy;
+        if (!lifetime_ok)
+        {
+            ++assertion_failures;
+        }
+        std::fprintf(stderr,
+                     "[selftest] IsMeshValid: empty=%d created=%d destroyed=%d -> %s\n",
+                     empty_invalid ? 1 : 0,
+                     valid_after_create ? 1 : 0,
+                     invalid_after_destroy ? 1 : 0,
+                     lifetime_ok ? "OK" : "FAILED");
+    }
+
 #undef SELFTEST_FRAME
 
     Daedalus::RHI::Device::Destroy(device);
     std::printf("\n[selftest] self test finished (see stderr for the expected diagnostics)\n");
+
+    // 【两个不同的东西，两个不同的退出码】
+    //   误用被如期报出来   → 那是**通过**，退 0（`run_selftest.ps1` 断言这一条）
+    //   我们自己的断言失败 → 退 1（否则那条断言在自动化里不存在）
+    if (assertion_failures != 0)
+    {
+        std::fprintf(stderr,
+                     "[selftest] FAILED: %u of this probe's own assertion(s) failed\n",
+                     assertion_failures);
+        return 1;
+    }
     return 0;
 }
 
 }  // namespace
 
-int main(int argc, char* argv[])
-{
-    bool self_test = false;
-    bool shader_probe = false;
-    bool swapchain_probe = false;
-    bool triangle_probe = false;
-    bool cube_probe = false;
-    bool scene_mode = false;
-    bool contract_mode = false;
-    bool render_pass_probe = false;
-    bool format_probe = false;
-    bool texture_probe = false;
-    bool backend_probe = false;
+// ═════════════════════════════════════════════════════════════════════
+// 开关表：`--help` 与参数识别**唯一**的真源
+// ═════════════════════════════════════════════════════════════════════
+//
+// 【为什么把这一段从 if-else 链改成表】
+//
+// 原来 `--help` 是一段手写字符串，与那条 if-else 链各自演化。结果是
+// 四个开关**实现并测试了、却从未出现在帮助里**：
+//
+//     --triangle-probe   （M3 的验收项）
+//     --texture-probe    （M4 的验收项）
+//     --backend-probe    （M5 的验收项）
+//     --backend <api>    （上面三条都要靠它跑双后端）
+//
+// 所以这不是一次笔误，是**两份真相**：能识别什么、写了什么文档，各记各的。
+// 补字符串只修掉这一次；把两者收到一张表上，才让"漏写帮助"从一个
+// 可以犯的错误变成**表达不出来的状态**。
+//
+// 这张表同时决定三件事：
+//   ① 哪些开关被识别 —— 识别就是查表，没进表就是 unknown argument
+//   ② 帮助文本印什么 —— 逐行由表生成
+//   ③ `--help-probe` 拿什么自检 —— 遍历表，逐个喂回解析器
+//
+// 【为什么 15 个开关只需要一个 bool 成员指针就能驱动】
+// 因为它们最终都只是"置一个标志位"。带值的两个（`--backend` / `--scene`）
+// 在置位之外还要解析参数，那部分走 `FlagId` 分支 —— 于是 switch 只有
+// 4 个 case + default，**不存在"加了开关忘了写分支"而静默失效的位置**。
+// 置位这件事是数据驱动的，不是代码驱动的。
+// ═════════════════════════════════════════════════════════════════════
 
-    // 探针用哪个后端。默认 D3D12 —— 它是主线，而**默认值必须是
-    // "当前该通过的东西"**（这条纪律在 swapchain 探针的注释里写过）。
-    Daedalus::RHI::BackendApi probe_backend = Daedalus::RHI::BackendApi::D3D12;
-    uint32_t scene_grid = 4;
+struct ProbeOptions
+{
+    // 纯布尔开关
+    bool selftest{false};
+    bool shader_probe{false};
+    bool triangle_probe{false};
+    bool cube_probe{false};
+    bool texture_probe{false};
+    bool render_pass_probe{false};
+    bool format_probe{false};
+    bool scene{false};
+    bool swapchain_probe{false};
+    bool backend_probe{false};
+    bool contract{false};
+    bool thread_probe{false};
+    bool affinity_probe{false};
+    bool help_probe{false};
+    bool backend_given{false};
+    bool render_mode_given{false};
+    bool help{false};
+
+    // 带值的开关
+    Daedalus::RHI::BackendApi backend{Daedalus::RHI::BackendApi::D3D12};
+    uint32_t scene_grid{4};
+    Daedalus::Renderer::RenderMode render_mode{Daedalus::Renderer::RenderMode::Immediate};
+};
+
+// 需要"置位之外的额外动作"的开关。其余的默认 None。
+enum class FlagId : uint8_t
+{
+    None = 0,
+    Scene,  // 可选数值参数：--scene <grid>
+    Backend,  // 必填后端名：--backend <d3d12|vulkan>
+    RenderMode,  // 必填模式名：--render-mode <immediate|threaded>
+};
+
+struct FlagDoc
+{
+    const char* name;
+    const char* alias;  // 第二个拼写；nullptr = 没有
+    const char* value_hint;  // 参数提示；nullptr = 不带值
+    const char* description;
+    bool ProbeOptions::* flag;  // 命中时置起哪一个成员
+    FlagId id{FlagId::None};
+};
+
+// 顺序 = 帮助里的顺序：先"不带 GPU 的检查"，再"要 GPU 的探针"，
+// 最后是修饰符与帮助自己。
+constexpr FlagDoc kFlagDocs[] = {
+    {"--contract",
+     nullptr,
+     nullptr,
+     "abstract-interface checks (no GPU needed)",
+     &ProbeOptions::contract},
+    {"--thread-probe",
+     nullptr,
+     nullptr,
+     "core/thread: ids are stable within one thread and distinct across\nthreads (no GPU "
+     "needed)",
+     &ProbeOptions::thread_probe},
+    {"--affinity-probe",
+     nullptr,
+     nullptr,
+     "T1: every recording op is refused when called from a non-owner\nthread (runs on both "
+     "backends)",
+     &ProbeOptions::affinity_probe},
+    {"--help-probe",
+     nullptr,
+     nullptr,
+     "self-check this table: feed every flag back into the parser",
+     &ProbeOptions::help_probe},
+
+    {"--triangle-probe",
+     nullptr,
+     nullptr,
+     "M3: full graphics pipeline -- clear, draw, read back, check pixels",
+     &ProbeOptions::triangle_probe},
+    {"--cube-probe",
+     nullptr,
+     nullptr,
+     "M4: vertex + index + constant buffer + bind group + depth",
+     &ProbeOptions::cube_probe},
+    {"--texture-probe",
+     nullptr,
+     nullptr,
+     "M4: upload a texture and sample it in the shader",
+     &ProbeOptions::texture_probe},
+    {"--render-pass-probe",
+     nullptr,
+     nullptr,
+     "load/store semantics and render-pass constraints",
+     &ProbeOptions::render_pass_probe},
+    {"--format-probe",
+     nullptr,
+     nullptr,
+     "bytes-per-pixel round-trip for non-4-byte formats",
+     &ProbeOptions::format_probe},
+    {"--scene",
+     nullptr,
+     " [grid]",
+     "render a grid of cubes and report stats",
+     &ProbeOptions::scene,
+     FlagId::Scene},
+    {"--swapchain-probe",
+     nullptr,
+     nullptr,
+     "M2 check on a HIDDEN window: create swapchain -> transition ->\nclear -> present -> "
+     "resize -> destroy",
+     &ProbeOptions::swapchain_probe},
+    {"--backend-probe",
+     nullptr,
+     nullptr,
+     "M5: the same upper-layer code on both backends, compared byte for byte",
+     &ProbeOptions::backend_probe},
+    {"--shader-probe",
+     nullptr,
+     nullptr,
+     "verify the HLSL -> DXIL pipeline and that the driver accepts the\nresulting (UNSIGNED) "
+     "bytecode",
+     &ProbeOptions::shader_probe},
+    {"--selftest",
+     nullptr,
+     nullptr,
+     "deliberately trigger misuse (RHI command list + Renderer) and report\nit on stderr",
+     &ProbeOptions::selftest},
+
+    {"--backend",
+     nullptr,
+     " <d3d12|vulkan>",
+     "which backend the GPU probes run on (default: d3d12)",
+     &ProbeOptions::backend_given,
+     FlagId::Backend},
+    {"--render-mode",
+     nullptr,
+     " <immediate|threaded>",
+     "how a frame is executed: inline on the calling thread, or handed\nto the render thread",
+     &ProbeOptions::render_mode_given,
+     FlagId::RenderMode},
+    {"--help", "-h", nullptr, "print this help", &ProbeOptions::help},
+};
+
+// 查表就是识别。**没有第二条判断路径** —— 这正是"漏写帮助"不可表达的
+// 原因：一个开关要么在表里（于是同时被识别、被打印、被自检），
+// 要么根本不是一个开关。
+const FlagDoc* FindFlag(const char* arg)
+{
+    for (const FlagDoc& doc : kFlagDocs)
+    {
+        if (std::strcmp(arg, doc.name) == 0)
+        {
+            return &doc;
+        }
+        if (doc.alias != nullptr && std::strcmp(arg, doc.alias) == 0)
+        {
+            return &doc;
+        }
+    }
+    return nullptr;
+}
+
+// 把一行的左列（开关名 + 别名 + 参数提示）拼出来。
+void FormatFlagLeft(const FlagDoc& doc, char* out, size_t out_size)
+{
+    const char* hint = doc.value_hint != nullptr ? doc.value_hint : "";
+    if (doc.alias != nullptr)
+    {
+        std::snprintf(out, out_size, "%s, %s%s", doc.name, doc.alias, hint);
+    }
+    else
+    {
+        std::snprintf(out, out_size, "%s%s", doc.name, hint);
+    }
+}
+
+void PrintFlagLine(const char* left, const char* description)
+{
+    // 【为什么是 36】它要容得下最长的一行左列：
+    // `--render-mode <immediate|threaded>` 是 34 个字符。
+    // 定小了，`%-*s` **不会补空格** —— 描述会紧贴着开关名，
+    // 读起来像开关名的一部分（第一版就是 26，`--render-mode` 那行糊成了一句）。
+    constexpr int kLeftWidth = 36;
+
+    const int written = std::printf("  %-*s", kLeftWidth, left);
+
+    // 描述从哪一列开始。正常情况下是 kLeftWidth + 2；左列超宽时
+    // `%-*s` 只输出实际长度，于是要自己补两个空格。
+    int desc_column = written;
+    if (written - 2 >= kLeftWidth)
+    {
+        std::printf("  ");
+        desc_column += 2;
+    }
+
+    // 描述里的 '\n' 是**续行**：补上对齐到描述列的空格，而不是从头开始。
+    for (const char* p = description; *p != '\0'; ++p)
+    {
+        std::putchar(*p);
+        if (*p == '\n')
+        {
+            std::printf("%*s", desc_column, "");
+        }
+    }
+    std::putchar('\n');
+}
+
+void PrintHelp()
+{
+    std::printf("usage: rhi_probe [options]\n\n");
+    PrintFlagLine("(no args)", "run the M1 milestone check + shader probe");
+
+    for (const FlagDoc& doc : kFlagDocs)
+    {
+        char left[96] = {};
+        FormatFlagLeft(doc, left, sizeof(left));
+        PrintFlagLine(left, doc.description);
+    }
+}
+
+// 解析参数。**不自己打印、不自己退出** —— 因为 `--help-probe` 要拿它的
+// 结果做断言，而一个会 `return 2` 的解析器没法被测试。
+//
+// 成功返回 true；失败返回 false 并把说明写进 err。
+bool ParseProbeArgs(
+    int argc, const char* const* argv, ProbeOptions& out, char* err, size_t err_size)
+{
     for (int i = 1; i < argc; ++i)
     {
-        if (std::strcmp(argv[i], "--selftest") == 0)
+        const FlagDoc* doc = FindFlag(argv[i]);
+        if (doc == nullptr)
         {
-            self_test = true;
+            std::snprintf(err, err_size, "unknown argument: %s (try --help)", argv[i]);
+            return false;
         }
-        else if (std::strcmp(argv[i], "--shader-probe") == 0)
+
+        // 所有开关的公共部分：置位。
+        out.*(doc->flag) = true;
+
+        switch (doc->id)
         {
-            shader_probe = true;
-        }
-        else if (std::strcmp(argv[i], "--swapchain-probe") == 0)
-        {
-            swapchain_probe = true;
-        }
-        else if (std::strcmp(argv[i], "--triangle-probe") == 0)
-        {
-            triangle_probe = true;
-        }
-        else if (std::strcmp(argv[i], "--cube-probe") == 0)
-        {
-            cube_probe = true;
-        }
-        else if (std::strcmp(argv[i], "--contract") == 0)
-        {
-            contract_mode = true;
-        }
-        else if (std::strcmp(argv[i], "--render-pass-probe") == 0)
-        {
-            render_pass_probe = true;
-        }
-        else if (std::strcmp(argv[i], "--format-probe") == 0)
-        {
-            format_probe = true;
-        }
-        else if (std::strcmp(argv[i], "--texture-probe") == 0)
-        {
-            texture_probe = true;
-        }
-        else if (std::strcmp(argv[i], "--backend-probe") == 0)
-        {
-            backend_probe = true;
-        }
-        else if (std::strcmp(argv[i], "--backend") == 0)
-        {
-            // 后跟一个后端名：d3d12 / vulkan
-            if (i + 1 < argc)
-            {
-                const char* name = argv[i + 1];
-                if (std::strcmp(name, "vulkan") == 0)
+            case FlagId::None: break;
+
+            case FlagId::Scene:
+                // 可选：--scene <grid>。后面不是数字就当作没给（保持默认）。
+                if (i + 1 < argc && argv[i + 1][0] != '-')
                 {
-                    probe_backend = Daedalus::RHI::BackendApi::Vulkan;
-                    ++i;
+                    const int g = std::atoi(argv[i + 1]);
+                    if (g >= 1 && g <= 32)
+                    {
+                        out.scene_grid = static_cast<uint32_t>(g);
+                        ++i;
+                    }
                 }
-                else if (std::strcmp(name, "d3d12") == 0)
+                break;
+
+            case FlagId::Backend:
+                if (i + 1 >= argc)
                 {
-                    probe_backend = Daedalus::RHI::BackendApi::D3D12;
-                    ++i;
+                    std::snprintf(err, err_size, "--backend needs a value (d3d12 / vulkan)");
+                    return false;
+                }
+                if (std::strcmp(argv[i + 1], "vulkan") == 0)
+                {
+                    out.backend = Daedalus::RHI::BackendApi::Vulkan;
+                }
+                else if (std::strcmp(argv[i + 1], "d3d12") == 0)
+                {
+                    out.backend = Daedalus::RHI::BackendApi::D3D12;
                 }
                 else
                 {
-                    std::fprintf(
-                        stderr, "[probe] unknown backend: %s (expected d3d12 or vulkan)\n", name);
-                    return 2;
+                    std::snprintf(err,
+                                  err_size,
+                                  "unknown backend: %s (expected d3d12 or vulkan)",
+                                  argv[i + 1]);
+                    return false;
                 }
-            }
-            else
-            {
-                std::fprintf(stderr, "[probe] --backend needs a value (d3d12 / vulkan)\n");
-                return 2;
-            }
-        }
-        else if (std::strcmp(argv[i], "--scene") == 0)
-        {
-            scene_mode = true;
-            // 可选：--scene <grid> 后跟一个数字
-            if (i + 1 < argc && argv[i + 1][0] != '-')
-            {
-                const int g = std::atoi(argv[i + 1]);
-                if (g >= 1 && g <= 32)
+                ++i;
+                break;
+
+            case FlagId::RenderMode:
+                if (i + 1 >= argc)
                 {
-                    scene_grid = static_cast<uint32_t>(g);
-                    ++i;
+                    std::snprintf(
+                        err, err_size, "--render-mode needs a value (immediate / threaded)");
+                    return false;
                 }
+                if (std::strcmp(argv[i + 1], "immediate") == 0)
+                {
+                    out.render_mode = Daedalus::Renderer::RenderMode::Immediate;
+                }
+                else if (std::strcmp(argv[i + 1], "threaded") == 0)
+                {
+                    out.render_mode = Daedalus::Renderer::RenderMode::Threaded;
+                }
+                else
+                {
+                    std::snprintf(err,
+                                  err_size,
+                                  "unknown render mode: %s (expected immediate or threaded)",
+                                  argv[i + 1]);
+                    return false;
+                }
+                ++i;
+                break;
+        }
+    }
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// `--help-probe`：把表逐行喂回解析器
+// ─────────────────────────────────────────────────────────────────────
+//
+// 【它验的是"表与代码一致"，不是"帮助文本好看"】
+//
+// 对每一行（名字与别名各一次）：构造 argv，必要时补一个合法值，
+// 然后断言
+//   (1) 被接受 —— 不是 unknown argument
+//   (2) **恰好**置起了它自己那个成员，别的一个都没动
+//   (3) 带值的开关，值真的被吃进去了（--backend vulkan 真的选了 Vulkan）
+//
+// (2) 才是关键：复制粘贴写错成员指针是这类表最常见的 bug，而它对"能跑"
+// 毫无症状 —— 帮助里那一行列对了、开关也在，只是**开错了门**。
+// 逐行比对让这种错误必然暴露，而不是等到某天有人发现 --texture-probe
+// 悄悄跑的是 cube。
+int RunHelpProbe()
+{
+    PrintHeader("help probe: the flag table and the parser agree");
+
+    uint32_t spellings_checked = 0;
+    uint32_t failures = 0;
+
+    // ── ① 名字与别名不能重复 ──────────────────────────────────────
+    // 重复时 FindFlag 只返回第一条，后面那条**永远不可达** ——
+    // 而帮助里会印出两行看起来都对的说明。
+    for (size_t a = 0; a < std::size(kFlagDocs); ++a)
+    {
+        for (size_t b = a + 1; b < std::size(kFlagDocs); ++b)
+        {
+            const FlagDoc& x = kFlagDocs[a];
+            const FlagDoc& y = kFlagDocs[b];
+            const bool clash =
+                std::strcmp(x.name, y.name) == 0 ||
+                (y.alias != nullptr && std::strcmp(x.name, y.alias) == 0) ||
+                (x.alias != nullptr && std::strcmp(x.alias, y.name) == 0) ||
+                (x.alias != nullptr && y.alias != nullptr && std::strcmp(x.alias, y.alias) == 0);
+            if (clash)
+            {
+                std::fprintf(stderr, "[help-probe] FAIL: '%s' and '%s' collide\n", x.name, y.name);
+                ++failures;
             }
         }
-        else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
+    }
+
+    // ── ② 逐个拼写喂回解析器 ──────────────────────────────────────
+    for (const FlagDoc& doc : kFlagDocs)
+    {
+        const char* spellings[2] = {doc.name, doc.alias};
+        for (const char* spelling : spellings)
         {
-            std::printf(
-                "usage: rhi_probe [--selftest] [--shader-probe] [--swapchain-probe] [--help]\n"
-                "\n"
-                "  (no args)          run the M1 milestone check + shader probe\n"
-                "  --selftest         deliberately trigger command-list misuse, report on stderr\n"
-                "  --shader-probe     verify the HLSL -> DXIL pipeline and that the driver\n"
-                "                     accepts the resulting (UNSIGNED) bytecode\n"
-                "  --cube-probe       M4: vertex+index+constant buffer+bind group\n"
-                "  --render-pass-probe  load/store semantics and render-pass constraints\n"
-                "  --format-probe       bytes-per-pixel round-trip for non-4-byte formats\n"
-                "  --scene [grid]      render a grid of cubes and report stats\n"
-                "  --contract         abstract-interface checks (no GPU needed)\n"
-                "  --swapchain-probe  M2 check on a HIDDEN window: create swapchain ->\n"
-                "                     transition -> clear -> present -> resize -> destroy\n");
-            return 0;
+            if (spelling == nullptr)
+            {
+                continue;
+            }
+
+            // 带值的开关补一个合法值：否则测到的只是"它被识别"，
+            // 而不是"它真的能用"。
+            const char* value = nullptr;
+            if (doc.id == FlagId::Backend)
+            {
+                value = "vulkan";
+            }
+            else if (doc.id == FlagId::Scene)
+            {
+                value = "3";
+            }
+            else if (doc.id == FlagId::RenderMode)
+            {
+                // 【为什么用 threaded 而不是 immediate】
+                // immediate 是默认值 —— 喂它进去，**即使解析分支整个没写**
+                // 结果也"对"。选一个与默认值不同的，才能证明值真的被吃进去了。
+                value = "threaded";
+            }
+
+            const char* fake_argv[3] = {"rhi_probe", spelling, value};
+            const int fake_argc = (value != nullptr) ? 3 : 2;
+
+            ProbeOptions opts;
+            char err[256] = {};
+            if (!ParseProbeArgs(fake_argc, fake_argv, opts, err, sizeof(err)))
+            {
+                std::fprintf(stderr, "[help-probe] FAIL: %s was rejected: %s\n", spelling, err);
+                ++failures;
+                continue;
+            }
+
+            for (const FlagDoc& other : kFlagDocs)
+            {
+                const bool got = opts.*(other.flag);
+                const bool want = (&other == &doc);
+                if (got != want)
+                {
+                    std::fprintf(stderr,
+                                 "[help-probe] FAIL: %s set '%s' to %s (expected %s)\n",
+                                 spelling,
+                                 other.name,
+                                 got ? "true" : "false",
+                                 want ? "true" : "false");
+                    ++failures;
+                }
+            }
+
+            if (doc.id == FlagId::Backend && opts.backend != Daedalus::RHI::BackendApi::Vulkan)
+            {
+                std::fprintf(stderr, "[help-probe] FAIL: --backend vulkan did not select Vulkan\n");
+                ++failures;
+            }
+            if (doc.id == FlagId::Scene && opts.scene_grid != 3)
+            {
+                std::fprintf(stderr, "[help-probe] FAIL: --scene 3 did not set grid to 3\n");
+                ++failures;
+            }
+            if (doc.id == FlagId::RenderMode &&
+                opts.render_mode != Daedalus::Renderer::RenderMode::Threaded)
+            {
+                std::fprintf(stderr,
+                             "[help-probe] FAIL: --render-mode threaded did not select Threaded\n");
+                ++failures;
+            }
+
+            ++spellings_checked;
         }
-        else
+    }
+
+    if (failures != 0)
+    {
+        std::fprintf(stderr, "[help-probe] FAILED: %u problem(s)\n", failures);
+        return 2;
+    }
+
+    std::printf("[help-probe] OK: %u flag spelling(s) accepted, each sets exactly its own option\n",
+                spellings_checked);
+    return 0;
+}
+
+int main(int argc, char* argv[])
+{
+    // 探针用哪个后端。默认 D3D12 —— 它是主线，而**默认值必须是
+    // "当前该通过的东西"**（这条纪律在 swapchain 探针的注释里写过）。
+    // 开关的名字、含义与默认值都只有 kFlagDocs 一份，这里不再重复。
+    ProbeOptions opts;
+    {
+        char parse_error[256] = {};
+        if (!ParseProbeArgs(argc, argv, opts, parse_error, sizeof(parse_error)))
         {
-            std::fprintf(stderr, "[probe] unknown argument: %s (try --help)\n", argv[i]);
+            std::fprintf(stderr, "[probe] %s\n", parse_error);
             return 2;
         }
     }
 
+    if (opts.help)
+    {
+        PrintHelp();
+        return 0;
+    }
     // ① 注册后端。幂等，Device::Create 内部也会保证它被执行过。
     Daedalus::RHI::InitializeRHI();
 
@@ -503,13 +1056,14 @@ int main(int argc, char* argv[])
     //
     // > 一段暂时不生效的检查，只要它承载的规矩还成立，就该留着；
     // > 判断标准是"删掉它，下一个人还会不会知道这件事"。
-    if (probe_backend == Daedalus::RHI::BackendApi::Vulkan)
+    if (opts.backend == Daedalus::RHI::BackendApi::Vulkan)
     {
         // shader-probe 走的是**裸 D3D12**（它验证 DXIL 管线本身），
         // 与后端无关，所以在下面的分派里不走这条路。
-        const bool backend_aware = triangle_probe || swapchain_probe || backend_probe ||
-                                   cube_probe || texture_probe || scene_mode || render_pass_probe ||
-                                   format_probe;
+        const bool backend_aware = opts.triangle_probe || opts.swapchain_probe ||
+                                   opts.backend_probe || opts.cube_probe || opts.texture_probe ||
+                                   opts.scene || opts.render_pass_probe || opts.format_probe ||
+                                   opts.affinity_probe;
         const bool probe_selected = false;  // 暂时没有 D3D12 专属的渲染类探针
         if (probe_selected && !backend_aware)
         {
@@ -523,18 +1077,43 @@ int main(int argc, char* argv[])
         }
     }
 
-    if (shader_probe)
+    if (opts.shader_probe)
     {
         return Daedalus::Shader::RunShaderProbe(Daedalus_SHADER_OUTPUT_DIR);
     }
 
-    if (contract_mode)
+    if (opts.contract)
     {
         // 抽象契约：不需要 GPU，纯接口性质检查。
         return Daedalus::Render::RunContractTest();
     }
 
-    if (render_pass_probe)
+    if (opts.help_probe)
+    {
+        // 开关表自检：不需要 GPU。
+        //
+        // 【为什么它属于"检查"而不是"测试"】它验的不是引擎的行为，而是
+        // **这份 CLI 自己的两份真相有没有分叉** —— 而这个文件里恰好
+        // 发生过一次：四个开关实现并测过，却从没进过帮助。见 kFlagDocs
+        // 上面的说明。
+        return RunHelpProbe();
+    }
+
+    if (opts.thread_probe)
+    {
+        // 线程原语：不需要 GPU。验的是 ThisThreadId() 的两条性质
+        // （同线程稳定、跨线程唯一），而后者是线程归属断言的全部依据。
+        return Daedalus::Render::RunThreadProbe();
+    }
+
+    if (opts.affinity_probe)
+    {
+        // 线程归属契约：**需要 GPU**（要一个设备才有"所有者"可言），
+        // 而且必须在两个后端上都跑 —— 只验一边会留下"另一边静默不检查"。
+        return Daedalus::Render::RunAffinityProbe(opts.backend);
+    }
+
+    if (opts.render_pass_probe)
     {
         // render pass 语义：load/store 是否真的生效、pass 约束是否真的被拦，
         // 以及 pass 外的独立清屏是否真的清了。
@@ -542,20 +1121,20 @@ int main(int argc, char* argv[])
         // 【它此前是最后一个 D3D12 专属探针，本轮上了双后端】
         // 而它是最该上的一个：全程不用着色器，验的是**抽象层的性质**
         // （load/store 语义、pass 边界约束），不是某个后端的性质。
-        return Daedalus::Render::RunRenderPassProbe(probe_backend);
+        return Daedalus::Render::RunRenderPassProbe(opts.backend);
     }
 
-    if (format_probe)
+    if (opts.format_probe)
     {
         // 每像素字节数：用三个**非 4 字节**的格式做上传 + 回读往返。
         //
         // 【为什么必须是非 4 字节】全项目其余探针都用 4 字节格式，
         // 于是"恒为 4 字节"的那张错表在它们面前恰好是对的。
         // 详见 probe/format_probe.cpp 的文件头。
-        return Daedalus::Render::RunFormatProbe(probe_backend);
+        return Daedalus::Render::RunFormatProbe(opts.backend);
     }
 
-    if (texture_probe)
+    if (opts.texture_probe)
     {
         // 纹理上传与采样：CPU 内存是否真的走到了着色器里。
         //
@@ -563,38 +1142,46 @@ int main(int argc, char* argv[])
         // 同一份探针代码，两边各跑一遍 —— 而它用到的是纹理 + 采样器 +
         // BindGroup 里 SampledTexture/Sampler 的组合，也就是
         // set = 2（每材质）那组绑定的全部内容。
-        const bool use_vulkan = (probe_backend == Daedalus::RHI::BackendApi::Vulkan);
+        const bool use_vulkan = (opts.backend == Daedalus::RHI::BackendApi::Vulkan);
         return Daedalus::Render::RunTextureProbe(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
                                                             : Daedalus_SHADER_OUTPUT_DIR,
                                                  1,
-                                                 probe_backend,
+                                                 opts.backend,
                                                  use_vulkan ? "spv" : "dxil",
                                                  use_vulkan ? "VSMain" : "main",
                                                  use_vulkan ? "PSMain" : "main");
     }
 
-    if (backend_probe)
+    if (opts.backend_probe)
     {
         // 双后端对照：同一段上层代码，只换 BackendApi。
         // 这是整套抽象设计的证伪点 —— 只有一个后端时它无从检验。
         return Daedalus::Render::RunBackendProbe();
     }
 
-    if (scene_mode)
+    if (opts.scene)
     {
+        // 【`--render-mode threaded` 在 T3 之后是**真的**了】
+        //
+        // T2 时这里拒绝过它 —— 那时队列还不存在，按 immediate 跑会让
+        // "两种模式像素相同"恒真。现在两种模式都走 packet：
+        // immediate 就地消费，threaded 经过双缓冲队列（生产者与消费者
+        // 暂时还是同一条线程，渲染线程在 T5）。
+        //
         // 人看的：多物体场景，真实负载。
-        const bool use_vulkan = (probe_backend == Daedalus::RHI::BackendApi::Vulkan);
+        const bool use_vulkan = (opts.backend == Daedalus::RHI::BackendApi::Vulkan);
         return Daedalus::Render::RunScene(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
                                                      : Daedalus_SHADER_OUTPUT_DIR,
-                                          scene_grid,
+                                          opts.scene_grid,
                                           false,
-                                          probe_backend,
+                                          opts.render_mode,
+                                          opts.backend,
                                           use_vulkan ? "spv" : "dxil",
                                           use_vulkan ? "VSMain" : "main",
                                           use_vulkan ? "PSMain" : "main");
     }
 
-    if (cube_probe)
+    if (opts.cube_probe)
     {
         // M4：顶点缓冲 + 索引缓冲 + 常量缓冲 + BindGroup + 深度缓冲。
         //
@@ -606,17 +1193,17 @@ int main(int argc, char* argv[])
         // （见 runtime/CMakeLists.txt 的 Daedalus_compile_spirv 调用），
         // 所以那边**必须**传 VSMain/PSMain —— 传 CubeVS 会报
         // VUID-VkPipelineShaderStageCreateInfo-pName-00707。
-        const bool use_vulkan = (probe_backend == Daedalus::RHI::BackendApi::Vulkan);
+        const bool use_vulkan = (opts.backend == Daedalus::RHI::BackendApi::Vulkan);
         return Daedalus::Render::RunCubeProbe(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
                                                          : Daedalus_SHADER_OUTPUT_DIR,
                                               8,
-                                              probe_backend,
+                                              opts.backend,
                                               use_vulkan ? "spv" : "dxil",
                                               use_vulkan ? "VSMain" : "main",
                                               use_vulkan ? "PSMain" : "main");
     }
 
-    if (triangle_probe)
+    if (opts.triangle_probe)
     {
         // M3：完整的图形管线。8 帧足够走完两个 frame slot 的复用。
         //
@@ -629,27 +1216,27 @@ int main(int argc, char* argv[])
         //
         // 三项都放在参数里而不是在探针体里写 if —— 见 triangle_probe
         // 函数头的说明："只换一个参数"这个手法要求探针体里没有后端判断。
-        const bool use_vulkan = (probe_backend == Daedalus::RHI::BackendApi::Vulkan);
+        const bool use_vulkan = (opts.backend == Daedalus::RHI::BackendApi::Vulkan);
         return Daedalus::Render::RunTriangleProbe(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
                                                              : Daedalus_SHADER_OUTPUT_DIR,
                                                   8,
-                                                  probe_backend,
+                                                  opts.backend,
                                                   use_vulkan ? "spv" : "dxil",
                                                   use_vulkan ? "VSMain" : "main",
                                                   use_vulkan ? "PSMain" : "main");
     }
 
-    if (swapchain_probe)
+    if (opts.swapchain_probe)
     {
         // 8 帧足够走完两个 frame slot 的第二次复用，又不至于浪费时间。
         // 真正需要长时间跑的是 rhi_clear（1000 帧）。
         //
         // 【后端由 --backend 决定，默认 D3D12】
         // 同一个探针体在两个后端上各跑一遍 —— 这是 M5 证伪点的手法。
-        return Daedalus::Render::RunSwapChainProbe(8, probe_backend);
+        return Daedalus::Render::RunSwapChainProbe(8, opts.backend);
     }
 
-    if (self_test)
+    if (opts.selftest)
     {
         return RunSelfTest();
     }

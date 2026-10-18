@@ -5,7 +5,7 @@
 #define NOMINMAX
 #include <windows.h>
 
-#include "runtime/function/window/glfw_window.hpp"
+#include "runtime/window/glfw_window.hpp"
 
 #include <cstdio>
 #include <memory>

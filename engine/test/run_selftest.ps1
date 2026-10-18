@@ -53,6 +53,12 @@ $expected = @(
     @{ Name = 'forgot End() at EndFrame';     Needle = 'still recording at EndFrame' }
     @{ Name = 'forgot End() auto-closed';     Needle = 'Closing it for you' }
     @{ Name = 'diagnostic carries call site'; Needle = 'd3d12_command_list.cpp(' }
+    @{ Name = 'renderer: unclosed pass at EndFrame'; Needle = "[renderer] EndFrame('renderer-misuse'): a pass is still open" }
+    @{ Name = 'renderer: unclosed pass at Shutdown'; Needle = "[renderer] Shutdown('renderer-misuse'): a pass is still open" }
+    # Case 6: IsMeshValid must actually flip. An always-true implementation
+    # looks identical to a correct one -- so the handshake here is the three
+    # digits (empty / created / destroyed), not just the word OK.
+    @{ Name = 'IsMeshValid: lifetime flips correctly'; Needle = 'IsMeshValid: empty=1 created=1 destroyed=1 -> OK' }
 )
 
 $failed = @()
@@ -98,6 +104,13 @@ foreach ($f in $forbidden) {
 }
 
 # The probe itself must still exit cleanly: misuse is reported, not fatal.
+#
+# This is a DELIBERATE contract, and it is why case 6's assertion does not
+# simply make the probe return 1 on any failure. The probe has two exit codes
+# with different meanings:
+#     misuse reported as expected      -> 0   (cases 1-5, asserted right here)
+#     the probe's OWN assertion failed -> 1   (case 6, IsMeshValid lifetime)
+# Conflating them would make "misuse was detected" look like a failure.
 if ($probeExit -ne 0) {
     Write-Host ("  [FAIL] probe exit code was {0}, expected 0" -f $probeExit)
     $failed += 'probe exit code'

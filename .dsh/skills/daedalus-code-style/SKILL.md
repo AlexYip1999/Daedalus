@@ -60,7 +60,7 @@ whenToUse: 在 Daedalus 仓库里新增或修改 C++、CMake、PowerShell、HLSL
 // 这里的数学是"够用就好"的临时实现 —— 引擎里已经有 GeoMath.hpp，
 // 但它没有矩阵求逆之外的相机构造，而且探针刻意只用最小依赖。
 //
-#include "runtime/function/render/rhi/types.hpp"
+#include "runtime/render/rhi/types.hpp"
 ```
 
 **`.cpp` 的顺序：注释头 → 平台宏 → include。**
@@ -76,7 +76,7 @@ whenToUse: 在 Daedalus 仓库里新增或修改 C++、CMake、PowerShell、HLSL
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 
-#include "runtime/function/render/rhi/d3d12/d3d12_device.hpp"
+#include "runtime/render/rhi/d3d12/d3d12_device.hpp"
 
 #include <cstdio>
 ```

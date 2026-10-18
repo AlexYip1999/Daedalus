@@ -1,6 +1,6 @@
 #include "runtime/engine.hpp"
-#include "runtime/function/context/engine_context.hpp"
-#include "runtime/function/window/glfw_window.hpp"
+#include "runtime/context/engine_context.hpp"
+#include "runtime/window/glfw_window.hpp"
 
 // ─────────────────────────────────────────────────────────────────────
 // 最小宿主接入示例

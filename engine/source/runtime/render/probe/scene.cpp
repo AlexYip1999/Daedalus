@@ -1,0 +1,374 @@
+//
+// rhi_scene —— `--scene` 的驱动
+//
+// 【这个文件现在只做三件事】
+//   ① 按命令行参数建一个 SceneContext
+//   ② 用宿主（Engine）跑固定帧数
+//   ③ 回读最后一帧并判定
+//
+// 【它原来有 933 行】因为它同时是探针、是应用、是场景、还是设备与
+// 交换链的主人。那些现在各有归属：
+//
+//   设备 / 交换链 / 渲染器 / 帧循环  -> EngineRenderContext + Engine
+//   场景里有什么、每帧长什么样        -> scene/scene_context.cpp
+//   跑多少帧、怎么判定                -> 本文件（剩下的部分）
+//
+// 【判据为什么还在这一层，而不是搬进 SceneContext】
+// 因为"跑 600 帧"与"回读计数必须大于 20000"是**验证**的事。
+// 场景不该知道自己正在被验证 —— 一旦它知道，它就会为了通过而
+// 长得不像一个真实场景。这一条在搬迁前就写对了，搬迁时保留。
+//
+#include "runtime/engine.hpp"
+#include "runtime/render/scene/scene_context.hpp"
+
+#include <cstdint>
+#include <cstdio>
+
+namespace Daedalus::Render
+{
+
+namespace
+{
+
+// 跑多少帧后回读。
+//
+// 【这个数字不是随便定的】它与动画步长一起决定"读回来的是动画的哪一刻"。
+// 600 帧 × (1/200) s = 3.0 s，此时 6 种颜色都可见（断言阈值 4，留有余量）。
+// 改成 1/60 会让 t = 10.0 s，可见颜色恰好是 4 —— 断言零余量，
+// 动画稍改就翻红，而那种翻红指向的是阈值而不是被测的东西。
+constexpr uint32_t kFrames = 600;
+
+// 【为什么本文件不再 include probe/probe_common.hpp】
+//
+// 它曾经提供两样东西：矩阵数学与 `Step()`。搬迁之后：
+//   * 数学搬去了 renderer/scene_frame.hpp —— 它是 C++/HLSL 的布局契约，
+//     本来就不属于探针层（探针是引擎的使用者，不是它的依赖）
+//   * `Step()` 只剩这一处用，而它就是一个格式化打印
+//
+// 留着那个 include 会让探针层的两份数学定义同时可见，
+// 于是"这个函数用的是哪一份"要靠人来记 —— 而那正是分叉的开始。
+//
+// 输出格式与 Probe::Step 保持一致（验收脚本按它匹配）。
+bool Step(const char* tag, bool ok, const char* what)
+{
+    std::fprintf(stderr, "[%s] %-52s %s\n", tag, what, ok ? "ok" : "FAILED");
+    return ok;
+}
+
+}  // namespace
+
+int RunScene(const char* shader_output_dir,
+             uint32_t grid_size,
+             bool unbounded,
+             Daedalus::Renderer::RenderMode render_mode,
+             Daedalus::RHI::BackendApi api,
+             const char* shader_extension,
+             const char* vs_entry,
+             const char* ps_entry)
+{
+    std::printf("=== rhi_scene: %ux%u grid, render mode = %s ===\n",
+                grid_size,
+                grid_size,
+                Daedalus::Renderer::ToString(render_mode));
+
+    SceneContext scene;
+
+    SceneDesc desc;
+    desc.grid_size = grid_size;
+    desc.api = api;
+    desc.shader_extension = shader_extension;
+    desc.vs_entry = vs_entry;
+    desc.ps_entry = ps_entry;
+    desc.shader_output_dir = shader_output_dir;
+    desc.width = 1280;
+    desc.height = 720;
+    desc.render_mode = render_mode;
+
+    if (!scene.InitializeScene(desc))
+    {
+        std::fprintf(stderr, "[scene] FAILED: scene initialization: %s\n", scene.GetLastError());
+        return 1;
+    }
+
+    Daedalus::Engine engine;
+    Daedalus::Engine::Config config;
+    // 【不限帧】探针要快，而限帧会让 600 帧变成 10 秒的挂钟等待。
+    // 画面内容与帧率无关 —— 动画由帧号驱动，不由时间驱动。
+    config.target_fps = 0.0;
+    config.show_stats_in_title = false;
+
+    engine.SetContext(&scene);
+    if (!engine.Initialize(config))
+    {
+        std::fprintf(stderr, "[scene] FAILED: engine initialization\n");
+        return 1;
+    }
+
+    bool ok = Step("scene", scene.GetObjectCount() > 0, "scene created its objects");
+    ok = Step("scene", ok, "created all objects (VB + CB + BindGroup each)");
+
+    std::printf("[scene] objects=%u, constant buffers are per-frame-slot\n",
+                scene.GetObjectCount());
+
+    // ── 主循环 ───────────────────────────────────────────────────
+    //
+    // 【为什么这里手写循环而不是调 engine.Run()】
+    // 因为探针需要"跑固定帧数后停下"，而 Run() 一直跑到窗口关闭。
+    // 给 Engine 加一个 max_frames 配置也能做到，但那会把一个
+    // **测试专用**的概念塞进宿主 —— 真实游戏不按帧数退出。
+    Daedalus::WindowSystem* window = scene.window_system.get();
+    uint32_t frame = 0;
+    while (!window->ShouldClose())
+    {
+        window->ProcessMessage();
+
+        // 【没有限帧，也没有 delta_time 驱动的动画】
+        // 场景的 Update 只推进帧号，所以传什么 delta_time 都不影响画面。
+        scene.Update(0.0f);
+        scene.Render();
+
+        ++frame;
+
+        if ((frame % 60) == 0)
+        {
+            std::printf("[scene] frame %5u  %u objects\n", frame, scene.GetObjectCount());
+            std::fflush(stdout);
+        }
+
+        if (!unbounded && frame >= kFrames)
+        {
+            break;
+        }
+    }
+
+    // ── 判定 ─────────────────────────────────────────────────────
+    //
+    // 【为什么场景程序也要回读】只是"跑完了 600 帧"证明不了任何东西 ——
+    // 一个什么都没画出来的程序同样能跑满 600 帧。
+    // 判据必须能区分"有内容"与"没有内容"。
+    //
+    // 判据要能区分三种情况：
+    //   a) 画面全黑/全清屏色  -> 什么都没画（绑定模型没生效）
+    //   b) 有一块几何          -> 只画出了部分物体
+    //   c) 大面积几何 + 多色   -> 多个物体都在
+    const SceneContext::ReadbackResult readback = scene.ReadBackLastFrame();
+
+    std::printf("\n[scene] %u frames, %u objects\n", frame, scene.GetObjectCount());
+
+    if (!readback.valid)
+    {
+        std::fprintf(stderr, "[scene] FAILED: readback was not available\n");
+        engine.Shutdown();
+        return 1;
+    }
+
+    std::fprintf(stderr,
+                 "[scene] readback: geometry=%u clear=%u all_zero=%u distinct_hues=%u (of %ux%u)\n",
+                 readback.geometry_pixels,
+                 readback.clear_pixels,
+                 readback.all_zero_pixels,
+                 readback.distinct_hues,
+                 readback.width,
+                 readback.height);
+
+    // 【四个数字现在是确定的，而且是有鉴别力的】
+    //
+    // 它们曾经不是：动画由墙上时钟驱动时，同一个后端连跑三次得到
+    // 28344 / 28394 / 28337（后端内波动 57），而 D3D12 与 Vulkan 在同一次
+    // 运行的差是 18 —— 比后端内波动还小，那个判据没有鉴别力。
+    //
+    // 改成帧号驱动之后波动消失，签名变成确定的：
+    //     两个后端都是 geometry=43699 clear=877901 all_zero=0 hues=7
+    //
+    // 【所以要改的不只是代码，还有旧结论】代码改完而旧结论留在注释里，
+    // 读到它的人会主动放弃唯一有效的验证方式 —— 一条过期的诊断比没有诊断更糟。
+    // 【模式必须出现在证据里，而不是只出现在标题里】
+    // "两种模式像素相同"这个判据要求**知道每一组数字是哪个模式跑出来的**。
+    // 只靠命令行记忆不行 —— 验收脚本拿到的是一份日志，不是一次对话。
+    std::fprintf(stderr, "[scene] render mode: %s\n", Daedalus::Renderer::ToString(render_mode));
+
+    std::fprintf(stderr,
+                 "[scene] deterministic signature: geometry=%u clear=%u all_zero=%u "
+                 "hues=%u -- identical on both backends is a real signal\n",
+                 readback.geometry_pixels,
+                 readback.clear_pixels,
+                 readback.all_zero_pixels,
+                 readback.distinct_hues);
+
+    // 三个断言各自排除一类失败：
+    //   全零      -> CopyTextureToBuffer 没写数据
+    //   无几何    -> 什么都没画（绑定或 PSO 没生效）
+    //   色相太少  -> 只画出了一个物体（每物体绑定没生效）
+    //
+    // 【`all_zero` 为什么必须是**恰好 0**，而不是"少于一半"】
+    //
+    // 原来写的是 `all_zero < width*height/2`。那太松，而且**实际漏过一次**：
+    // R4c 的注入实验里，把 `BindMaterial` 里的 set 2 重绑去掉之后，
+    // 18304 个像素变成纯黑、色相从 6 掉到 5、几何像素少了 42% ——
+    // 而三条断言**全部照常通过**，程序退 0。
+    // 一个"破坏了材质参数就整片变黑"的缺陷，被一条宽松的阈值放过去了。
+    //
+    // 正确的判据来自这条路径的语义：回读缓冲是拷贝的**目标**，
+    // 而拷贝会写满整张图。所以只要拷贝是对的，缓冲里就不该有任何
+    // 一个像素是 (0,0,0) —— **不是"少"，是"零"**。
+    // 分辨率、场景内容、清屏色怎么变，这条都成立。
+    const bool not_blank = (readback.all_zero_pixels == 0);
+    const bool has_geometry = (readback.geometry_pixels > 20000);
+    const bool many_colors = (readback.distinct_hues >= 4);
+
+    Step("scene", not_blank, "readback is not blank");
+    Step("scene", has_geometry, "scene geometry covers pixels");
+    Step("scene", many_colors, "multiple differently-coloured objects visible");
+    bool scene_ok = not_blank && has_geometry && many_colors;
+
+    // ── 帧队列：**像素验不出来的那一条** ─────────────────────────
+    //
+    // 生产者与消费者在 T3 是同一条线程，所以"永远用同一块缓冲"的实现
+    // 照样能画出正确的画面（写第 0 块、读第 0 块，中间没有别的写入者）。
+    // 双缓冲会退化成普通成员，而**没有任何东西会发现**。
+    //
+    // 实测确认过这一点：把 `Publish()` 里的换块注释掉之后，
+    // 像素**一个字节都没变**（`43699/877901/0/7`），只有这一条断言翻红。
+    // 所以它必须单独断言，而且**必须计入退出码** —— 一条印着 FAILED
+    // 却让程序退 0 的断言，在自动化里就是没有断言。
+    {
+        const Daedalus::Renderer::FramePacketQueue& queue = scene.GetPacketQueue();
+        const uint64_t consumed = queue.GetConsumedCount();
+        const uint64_t alternations = queue.GetSlotAlternations();
+
+        std::fprintf(stderr,
+                     "[scene] frame queue: published=%llu consumed=%llu alternations=%llu "
+                     "last_slot=%u\n",
+                     static_cast<unsigned long long>(queue.GetPublishedCount()),
+                     static_cast<unsigned long long>(consumed),
+                     static_cast<unsigned long long>(alternations),
+                     queue.GetLastConsumedSlot());
+
+        const bool balanced = (queue.GetPublishedCount() == consumed);
+        const bool alternates = (consumed <= 1) || (alternations == consumed - 1);
+        const bool queue_ok = Step(
+            "scene", balanced && alternates, "frame queue: balanced, double buffer alternates");
+
+        // 【两种模式各自要证明什么 —— 少了这一段，上面那条是空过的】
+        //
+        // Immediate：**一次都不能碰队列**。碰了说明两种模式其实走了同一条路，
+        //            于是"像素相同"这个判据失去鉴别力（它变成了同义反复）。
+        // Threaded ：**每一帧都要经过队列**。少了就说明 threaded 悄悄退化成了
+        //            immediate —— 而那时像素相同、上面的 alternates 也会
+        //            **空过**（consumed <= 1 直接放行）。
+        //
+        // 也就是说：没有这一段，"threaded 其实还是 immediate" 这个最要命的
+        // 失败模式**两边都发现不了**。
+        const bool used_as_expected = (render_mode == Daedalus::Renderer::RenderMode::Threaded)
+                                        ? (consumed == frame)
+                                        : (consumed == 0);
+        const bool mode_ok = Step("scene",
+                                  used_as_expected,
+                                  (render_mode == Daedalus::Renderer::RenderMode::Threaded)
+                                      ? "threaded went through the queue every frame"
+                                      : "immediate never touched the queue");
+
+        scene_ok = scene_ok && queue_ok && mode_ok;
+    }
+
+    // ── 材质切换 + 排序（R4c / R2）───────────────────────────────
+    //
+    // 【为什么"两种材质画出来了"不能只靠像素判】
+    // 像素只能证明"有两种颜色"。三种完全不同的实现都能给出两种颜色：
+    //   a) 两个材质真的各用各的 PSO 与 set 2        ← 要的
+    //   b) 两个材质只换了顶点色，材质机制根本没生效   ← 假成功
+    //   c) 材质 2 的 set 2 没重绑，拿着材质 1 的参数   ← 最可能的真 bug
+    // 而 `pipeline_switches` 对这三者给出**不同的值**，所以它有鉴别力。
+    //
+    // 【R2 之后期望值必须从"发出顺序"算，不能再从提交顺序算】
+    // 排序让提交顺序 != 发出顺序。`pipeline_switches` 由后者决定，
+    // 所以拿提交顺序去推**在排序存在的前提下就是错的** ——
+    // 而且错得隐蔽：数字对不上时你会先怀疑渲染器。
+    //
+    // 【为什么是"1 + 转移数"】一个 pass 的**第一次**绑定没有前驱可比，
+    // 它本身就是一次切换（从未绑定 -> 绑定）。
+    //
+    // 【注入下它会怎样】只要 `BindMaterial` 不比较材质句柄（每次都重绑）
+    // 或者计数器多处计一次，这个数就对不上。R4c 已实测两后端 exit=1。
+    {
+        const Daedalus::Renderer::Renderer::FrameStats& stats =
+            scene.GetRenderer()->GetLastFrameStats();
+
+        const std::vector<Daedalus::Renderer::MaterialHandle>& emitted =
+            scene.GetRenderer()->GetEmittedMaterialOrder();
+        uint32_t emitted_transitions = 0;
+        for (size_t i = 1; i < emitted.size(); ++i)
+        {
+            if (emitted[i] != emitted[i - 1])
+            {
+                ++emitted_transitions;
+            }
+        }
+
+        // 提交顺序下有多少次转移 —— 用来把"排序的收益"变成一个数字。
+        const std::vector<Daedalus::Renderer::MaterialHandle>& submitted =
+            scene.GetMaterialSequence();
+        uint32_t submitted_transitions = 0;
+        for (size_t i = 1; i < submitted.size(); ++i)
+        {
+            if (submitted[i] != submitted[i - 1])
+            {
+                ++submitted_transitions;
+            }
+        }
+
+        std::fprintf(stderr,
+                     "[scene] frame stats: draw_calls=%u pipeline_switches=%u "
+                     "(submit order %u transitions -> emitted order %u)\n",
+                     stats.draw_calls,
+                     stats.pipeline_switches,
+                     submitted_transitions,
+                     emitted_transitions);
+
+        const bool drew_all = (stats.draw_calls == scene.GetObjectCount());
+        const bool has_two_materials = (submitted_transitions > 0);
+
+        // 核心：渲染器数出来的切换次数，必须等于**发出顺序**下算出的次数。
+        const bool switches_match = (stats.pipeline_switches == 1 + emitted_transitions);
+
+        // 排序确实生效了：发出顺序的转移数必须**少于**提交顺序的转移数。
+        // 这一条和上面那条是独立的 —— 上面验"数得对"，这条验"排过了"。
+        // 两者都必要：一个不排序但数得对的实现能过上面那条。
+        const bool sorting_helped = (emitted_transitions < submitted_transitions);
+
+        Step("scene", drew_all, "every object was drawn (draw_calls == object count)");
+        const bool material_ok =
+            Step("scene",
+                 has_two_materials && switches_match,
+                 "material switches counted correctly (renderer == 1 + emitted transitions)");
+
+        // 【为什么这一条要有】棋盘格提交给出 12 次转移，按材质分组后是 1
+        // （8 个 A 然后 8 个 B）。写成"必须 <= 某常数"就会变成一个需要跟着
+        // 场景改的数字；写成"必须变少"则只依赖"排序该做的事"。
+        const bool sort_ok = Step("scene",
+                                  sorting_helped,
+                                  "R2 sorting grouped materials (emitted transitions < submitted)");
+
+        scene_ok = scene_ok && material_ok && sort_ok;
+    }
+
+    if (scene_ok)
+    {
+        // 【走 stderr】关键结论不能用 stdout —— 它是有缓冲的，而本程序在
+        // 退出时还会撞上已知的 DXGI 拆除崩溃（见 known-issue-dxgi-teardown），
+        // 缓冲区内容会整个丢掉。症状很隐蔽：**测试通过了，但结论没打印出来**，
+        // 验收脚本把它误判成失败。
+        std::fprintf(stderr,
+                     "[scene] OK: %u objects, per-object VB + CB + BindGroup\n",
+                     scene.GetObjectCount());
+    }
+    else
+    {
+        std::fprintf(stderr, "[scene] FAILED: the scene did not render as expected\n");
+    }
+
+    engine.Shutdown();
+    return scene_ok ? 0 : 1;
+}
+
+}  // namespace Daedalus::Render

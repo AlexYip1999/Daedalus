@@ -31,14 +31,41 @@
 
 #include "common.hlsli"
 
-// set 0 / binding 0 —— 对应 RHI 侧的 BindingSetSlot::kFrame。
+// set 0 / binding 1 —— 对应 RHI 侧的 BindingSetSlot::kFrame。
 // 这个约定写死在 common.hlsli 的注释里，C++ 与 HLSL 两侧必须一致：
 // 不一致的症状是"着色器能编译、PSO 能创建、但读到的矩阵全是 0"，
 // 而调试层不会报错，因为从 API 角度看一切合法。
-cbuffer FrameCB : register(b0, space0)
+//
+// 【为什么是 b1，不是 b0 —— 这是 D3D12 的一条硬约束】
+// 因为 push constant（D3D12 的 root constants）**没有 register space**，
+// 而本后端的根签名把它的 `ShaderRegister` 写死为 0（见
+// d3d12_pipeline.cpp 里 `param.Constants.ShaderRegister = 0`）。
+// 于是 root constants 占住了**扁平的 b0**，`cbuffer ... : register(b0, space0)`
+// 会和它重叠 —— 症状不是画面不对，而是 `CreatePipelineLayout` 直接失败：
+//
+//     [RHI][D3D12] CreatePipelineLayout: serialize failed (hr=0x80070057)
+//
+// （E_INVALIDARG。2026-09 搬世界矩阵到 push constant 时实测撞到的。）
+// 所以常量缓冲让到 b1：binding 号就是 shader 寄存器号，这是本设计的约定。
+cbuffer FrameCB : register(b1, space0)
 {
     FrameConstants g_frame;
 };
+
+// 世界矩阵：**每个物体不同，所以走 push constant**。
+//
+// 【为什么它在 2026-09 从 FrameCB 里搬了出来】
+// 它原来占着 `g_frame.view` —— 那个名字是错的（它从来不是视图矩阵），
+// 而更要紧的是它把"每物体"的数据塞进了"每帧"的 set 0。
+// 材质系统需要 set 2，而每物体的数据必须有地方去；push constant 正是
+// 设计里给它留的位置（common.hlsli 的约定表里写着"每 draw 变化的小数据"）。
+//
+// 【push constant 在两种 API 上的写法】
+//   D3D12 ：root constants，声明在根签名的 b 寄存器上
+//   Vulkan：push constant block
+// `[[vk::push_constant]]` 是 vk 专有属性，编 DXIL 时被忽略（那边由根签名
+// 决定）。这正是 triangle.vert.hlsl 已经在用的手法。
+[[vk::push_constant]] ConstantBuffer<DrawConstants> g_push : register(b0);
 
 struct VSInput
 {
@@ -55,9 +82,14 @@ struct VSOutput
 VSOutput VSMain(VSInput input)
 {
     VSOutput output;
-    // 世界矩阵与视图投影都来自 set 0 的常量缓冲。
-    // 立方体本身顶点是单位立方体，所以世界矩阵只做缩放。
-    const float4 world_pos = mul(float4(input.position, 1.0f), g_frame.view);
+    // 世界矩阵来自 push constant（每物体），视图投影来自 set 0（每帧）。
+    //
+    // 【两次 mul 的顺序与 2026-09 之前**完全一致】**：当时是
+    //     world_pos = mul(float4(input.position,1), g_frame.view)
+    //     output.position = mul(world_pos, g_frame.view_proj)
+    // 现在只是把第一个 `g_frame.view` 换成了 `g_push.world` —— 表达式形式
+    // 与乘法次序都没动。这是"搬走之后像素逐字节不变"唯一的依据。
+    const float4 world_pos = mul(float4(input.position, 1.0f), g_push.world);
     output.position = mul(world_pos, g_frame.view_proj);
     output.color    = input.color;
     return output;

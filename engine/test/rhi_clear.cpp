@@ -23,9 +23,9 @@
 //   2. 拖窗口不崩（第 3 步的 ResizeSwapChain 也要做）
 //   3. 连续跑 1000 帧不出任何错误（程序会在 1000 帧后自动退出）
 //
-#include "runtime/function/render/rhi/device.hpp"
-#include "runtime/function/render/rhi/command_list.hpp"
-#include "runtime/function/window/glfw_window.hpp"
+#include "runtime/render/rhi/device.hpp"
+#include "runtime/render/rhi/command_list.hpp"
+#include "runtime/window/glfw_window.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -134,7 +134,7 @@ int main(int argc, char* argv[])
         std::printf("[clear]  M2 NOT IMPLEMENTED YET\n");
         std::printf("[clear]  CreateSwapChain returned an invalid handle.\n");
         std::printf("[clear]  Implement D3D12Device::CreateSwapChain in\n");
-        std::printf("[clear]  engine/source/runtime/function/render/rhi/d3d12/\n");
+        std::printf("[clear]  engine/source/runtime/render/rhi/d3d12/\n");
         std::printf("[clear]  d3d12_resources.cpp, then re-run.\n");
         std::printf("[clear]  See docs/M2-getting-started.md\n");
         std::printf("[clear] ================================================\n\n");
