@@ -1,9 +1,24 @@
 #include "runtime/engine.hpp"
 
+#include "runtime/input/input_system.hpp"
+#include "runtime/window/glfw_window.hpp"
+
 #include <string>
 
 namespace Daedalus
 {
+namespace
+{
+// ── 【P5b 的可证伪注入】───────────────────────────────────────────
+// 默认 false。打开后宿主**丢弃 resize 意图**（检测到了但不调用
+// `OnResizeIntent`）。后果：窗口改了尺寸，但内容仍按旧尺寸生产/回读。
+// 证据：`--scene --scene-resize-width 800 --scene-resize-height 450`
+// 的结果行 geometry 仍为 43688（应为 17065）。默认路径不经过这里。
+constexpr bool kInjectDropResizeIntent = false;
+}  // namespace
+
+Engine::Engine() = default;
+Engine::~Engine() = default;
 
 void Engine::SetContext(EngineRuntimeContext* context)
 {
@@ -27,15 +42,34 @@ bool Engine::Initialize(const Config& config)
         return false;
     }
 
-    m_context->StartSystems();
+    // ── 【P5b / D16 甲：窗口由宿主创建并拥有】────────────────────
+    //
+    // 旧写法是内容在 `StartSystems()` 里 `make_unique<GlfwWindow>()`，
+    // 宿主只检查"内容有没有建"。那是职责倒置：窗口属于平台/宿主，
+    // 内容只该拿到 native handle。现在顺序反过来：
+    //   宿主建窗口 → 把 handle + **实际尺寸**交给内容 → 内容只建渲染上下文。
+    m_window = std::make_unique<GlfwWindow>();
+    WindowCreateInfo window_info;
+    window_info.width = m_config.window_width;
+    window_info.height = m_config.window_height;
+    window_info.title = m_config.window_title;
+    m_window->Initialize(window_info);
 
-    if (m_context->window_system == nullptr)
+    if (m_window->GetNativeWindowHandle() == nullptr)
     {
-        // 宿主循环的前提是窗口系统存在（ShouldClose 与 ProcessMessage 都从它来）。
-        // 内容侧忘了建它，这里立刻说清楚，而不是等到 Run() 里解引用空指针。
-        std::fprintf(stderr, "[engine] Initialize: StartSystems did not create a window system\n");
+        std::fprintf(stderr, "[engine] Initialize: window system failed to create a window\n");
         return false;
     }
+
+    // 实际尺寸（可能是平台给的值，不是请求值）—— 内容必须拿到实际值，
+    // 因为交换链/深度/回读缓冲都按它分配。
+    const std::array<uint16_t, 2> actual = m_window->GetWindowSize();
+    m_last_width = actual[0] != 0 ? actual[0] : m_config.window_width;
+    m_last_height = actual[1] != 0 ? actual[1] : m_config.window_height;
+
+    m_input = std::make_unique<Input::InputSystem>();
+
+    m_context->StartSystems(m_window->GetNativeWindowHandle(), m_last_width, m_last_height);
 
     m_frame_start = std::chrono::steady_clock::now();
     m_next_frame_time = m_frame_start;
@@ -49,13 +83,10 @@ bool Engine::Initialize(const Config& config)
     //
     // 帧率也一样：`target_fps = 0` 是"不限帧"，而那与"限到 60 但
     // 恰好跑满"在观感上完全不同。写出来省一次猜测。
-    //
-    // 【这里不报窗口尺寸】`WindowSystem::GetWindowSize()` 返回的是
-    // 初始化时存下的**请求值**，不是当前实际尺寸（它没有跟踪 resize）。
-    // 把它当成"实际尺寸"打出来是一条会误导人的诊断。
-    // 真实尺寸由持有渲染上下文的那一层报告 —— 只有它知道。
     std::fprintf(stderr,
-                 "[engine] started: target_fps=%s, live=%s\n",
+                 "[engine] started: %ux%u, target_fps=%s, live=%s\n",
+                 static_cast<unsigned>(m_last_width),
+                 static_cast<unsigned>(m_last_height),
                  m_config.target_fps > 0.0 ? "limited" : "unlimited",
                  Log::DescribeStdio());
     if (m_config.target_fps > 0.0)
@@ -102,6 +133,111 @@ double Engine::Throttle()
     return 0.0;
 }
 
+bool Engine::Tick()
+{
+    if (!m_initialized)
+    {
+        std::fprintf(stderr, "[engine] Tick before Initialize\n");
+        return false;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    const double delta_seconds = std::chrono::duration<double>(now - m_frame_start).count();
+    m_frame_start = now;
+
+    m_window->ProcessMessage();
+
+    // ── resize：单一意图通道 ────────────────────────────────────
+    //
+    // 宿主是唯一问"窗口实际多大"的一层；变化时只调用一次
+    // `OnResizeIntent`。内容不再自己问窗口（旧 SceneContext 每帧问一次，
+    // 那是第二条通道）。
+    // 0x0（最小化时 framebuffer 为 0）不是 resize 请求 —— 忽略它，
+    // 否则会把一次无意义的意图传到生产侧。
+    {
+        const std::array<uint16_t, 2> actual = m_window->GetWindowSize();
+        const uint16_t width = actual[0];
+        const uint16_t height = actual[1];
+        if (width != 0 && height != 0 && (width != m_last_width || height != m_last_height))
+        {
+            m_last_width = width;
+            m_last_height = height;
+            ++m_resize_intent_count;
+            if constexpr (!kInjectDropResizeIntent)
+            {
+                m_context->OnResizeIntent(width, height);
+            }
+        }
+    }
+
+    // ── 输入：每帧一份不可变快照 ────────────────────────────────
+    //
+    // 帧号用宿主自己的 `m_frame_index`：它从 0 开始、每 Tick 一次，
+    // 与内容侧的帧号是**同一节奏**但各自记账（内容侧从 0 数自己的
+    // 更新次数）。AdvanceFrame 的不变式要求严格 +1，所以这里不允许
+    // 重复调用 Tick 之外的推进。
+    if (m_input->AdvanceFrame(m_frame_index))
+    {
+        m_input_snapshot = m_input->Current();
+        m_context->OnInputFrame(m_input_snapshot);
+    }
+
+    m_context->Update(static_cast<float>(delta_seconds));
+    m_context->Render();
+
+    const double throttle_ms = Throttle();
+    const auto frame_end = std::chrono::steady_clock::now();
+    m_frame_ms = std::chrono::duration<double, std::milli>(frame_end - now).count();
+
+    if (m_frame_ms > 0.0)
+    {
+        m_fps = 1000.0 / m_frame_ms;
+    }
+
+    ++m_frame_index;
+
+    if (m_config.show_stats_in_title && m_config.title_update_interval > 0 &&
+        (m_frame_index % m_config.title_update_interval) == 0)
+    {
+        char title[128];
+        std::snprintf(title,
+                      sizeof(title),
+                      "Daedalus  %.1f fps  %.2f ms  (throttle %.2f ms)",
+                      m_fps,
+                      m_frame_ms,
+                      throttle_ms);
+        m_window->SetTitle(title);
+    }
+
+    return true;
+}
+
+bool Engine::ShouldClose() const
+{
+    if (m_window == nullptr)
+    {
+        return true;
+    }
+    return m_window->ShouldClose();
+}
+
+void Engine::RequestWindowResize(uint16_t width, uint16_t height)
+{
+    if (m_window == nullptr)
+    {
+        return;
+    }
+    // 【它不是第二条 resize 通道】这里只改窗口的请求尺寸；真正的意图
+    // 由下一帧 Tick 的"实际尺寸比较"统一发出 —— 与被用户拖动窗口
+    // 完全同一条路。注入/测试因此验证的是生产者的真实路径。
+    m_window->SetWindowSize(width, height);
+}
+
+const Frame::InputSnapshot& Engine::GetInputSnapshot() const
+{
+    return m_input_snapshot;
+}
+
 bool Engine::Run()
 {
     if (!m_initialized)
@@ -110,46 +246,11 @@ bool Engine::Run()
         return false;
     }
 
-    WindowSystem* window = m_context->window_system.get();
-
-    while (!window->ShouldClose())
+    while (!ShouldClose())
     {
-        window->ProcessMessage();
-
-        const auto now = std::chrono::steady_clock::now();
-        const double delta_seconds = std::chrono::duration<double>(now - m_frame_start).count();
-        m_frame_start = now;
-
-        m_context->Update(static_cast<float>(delta_seconds));
-        m_context->Render();
-
-        const double throttle_ms = Throttle();
-        const auto frame_end = std::chrono::steady_clock::now();
-        m_frame_ms = std::chrono::duration<double, std::milli>(frame_end - now).count();
-
-        // 【不用滑动平均，直接用这一帧】
-        // 原来是一个 0.8/0.2 的指数平均。它的作用是让标题栏的数字不抖，
-        // 代价是**它滞后** —— 看到 60fps 时可能已经掉到 45 了。
-        // 而标题栏每 N 帧才更新一次，抖动已经被那个间隔压住了，
-        // 不需要再引入一层会让读数失真的滤波。
-        if (m_frame_ms > 0.0)
+        if (!Tick())
         {
-            m_fps = 1000.0 / m_frame_ms;
-        }
-
-        ++m_frame_index;
-
-        if (m_config.show_stats_in_title && m_config.title_update_interval > 0 &&
-            (m_frame_index % m_config.title_update_interval) == 0)
-        {
-            char title[128];
-            std::snprintf(title,
-                          sizeof(title),
-                          "Daedalus  %.1f fps  %.2f ms  (throttle %.2f ms)",
-                          m_fps,
-                          m_frame_ms,
-                          throttle_ms);
-            window->SetTitle(title);
+            return false;
         }
     }
 
@@ -169,8 +270,14 @@ void Engine::Shutdown()
     // 去碰一个已经失效的原生句柄。
     m_context->ShutdownSystems();
 
-    // 窗口系统由上下文持有（unique_ptr），它的析构发生在 context 销毁时。
-    // 宿主不替它决定何时销毁，只保证"内容先收尾"这个顺序。
+    // P5b：窗口归宿主所有，所以由宿主负责销毁。内容在 ShutdownSystems
+    // 里不再碰窗口（旧写法里它调 window->ShutdownSystem()）。
+    if (m_window != nullptr)
+    {
+        m_window->ShutdownSystem();
+        m_window.reset();
+    }
+    m_input.reset();
 
     m_initialized = false;
 }

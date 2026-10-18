@@ -158,10 +158,10 @@
 | ID | 缺陷 | 位置 | 症状 | 证据 | 状态 |
 |---|---|---|---|---|---|
 | **D15** | **resize 是"无主责任"** | `Resize` 零调用者；`GetWindowSize()` 返回初始化值；GLFW 无尺寸查询/回调；窗口却 `GLFW_RESIZABLE=true` | Vulkan：resize 后 acquire 返 OUT_OF_DATE → `Present()` early-return → **画面冻结**。M2 的验收是**绕过这一层**做的 | 实证 | ✅ **已修**（四组合可验；**过程中又挖出 D22**） |
-| **D16** | 窗口的**创建/拥有/驱动**职责倒置 | `context/engine_context.hpp:81` 是 public 成员；`engine.cpp:32-38` 反过来**要求**内容侧创建；窗口循环已两份（`engine.cpp:115-153`、`probe/scene.cpp:121-142`） | 宿主声称"开窗归我"（`engine_context.hpp:17-18`）却由内容创建；纯逻辑程序无法通过 `Engine::Initialize`（与 `:23-27` 自相矛盾） | 实证 | **待决策**（接口形状） |
-| **D17** | `render/scene/` 直接依赖平台**具体实现** `GlfwWindow` | `scene/scene_context.cpp:5,175,184,293` | 同仓库已有 `Win32Window`，而 `engine/test/win32.cpp` **无法复用 `SceneContext`**；`glfwInit/Terminate` 是**进程级**副作用却被一个场景对象的生命周期触发；无窗口/离屏路径被封死 | 实证 | **待决策**（接口形状） |
+| **D16** | 窗口的**创建/拥有/驱动**职责倒置 | 旧 `context/engine_context.hpp:81` 的 public `window_system` 成员已删除；`Engine` 负责创建/拥有/销毁窗口，内容只收 `void* native_window` + 实际尺寸 | 宿主开窗、内容消费；纯逻辑程序也能通过 `Engine::Initialize`（`StartSystems` 默认空实现） | 实证 | ✅ **已修（P5b）**：`Engine` 拥有 `WindowSystem`/`InputSystem`；`frame/engine_runtime_context.hpp` 不含窗口对象；循环边界收进 `Engine::Tick` |
+| **D17** | `render/scene/` 直接依赖平台**具体实现** `GlfwWindow` | 旧 `scene_context.cpp` include 了 `glfw_window.hpp`/`window_system.hpp` | 内容的生命周期触发进程级 `glfwInit/Terminate`；无窗口/离屏路径被封死 | 实证 | ✅ **已修（P5b）**：scene 不再 include 任何窗口头；layering 的 `scene -> host` 边消失（allowlist 清零） |
 | **D18** | 3 处**注释与代码不符**，其中两条在教错误规则 | `d3d12_resources.cpp`（"每个 Destroy* 都走同一条路"，实际 8 个里 4 个不是）；`engine_render_context.cpp`（"线程体里会检查它"，实际从不读）；`engine_render_context.hpp`（声称 include 了 window，实际没有，且教"检查器抓不到就允许"） | 一条把**特例说成通则**的注释会教出错误的新代码；一条在教"检查器抓不到就允许" | 实证 | ✅ **已修**（三处都改成"原文 + 为什么错 + 真实情况"） |
-| **D19** | `--scene` 的**所有内容都写死在代码里** | `scene_context.cpp:656-708`（布局）、`661-667`（颜色 + 逐物体烘进顶点 → **16 mesh**）、`834-835`（运动）、`906`（排序键） | 想改一个颜色要改**几何**并重编译；16 个几何完全相同的立方体被当成 16 份数据 | 实证 | **已知，未立案**（见 `material-abstraction-layers.md`） |
+| **D19** | `--scene` 的**所有内容都写死在代码里** | 旧 `scene_context.cpp` 布局/颜色/运动全部硬编码 | 想改内容要改几何并重编译 | 实证 | ✅ **已修（P4a/P4b）**：glTF 2.0 最小子集加载器 + `--scene-gltf <path>`；默认仍硬编码（D19 原话） |
 
 ---
 
@@ -169,7 +169,7 @@
 
 | ID | 需要决定什么 | 选项 |
 |---|---|---|
-| **D16/D17** | 窗口归谁拥有 | **甲**：`Engine` 接受一个 `WindowSystem&`，内容只收 `void* native_window`（探针已经这么做）／ **乙**：保持现状，把"内容负责开窗"写成明确契约 |
+| ~~D16/D17~~ | ~~窗口归谁拥有~~ | **✅ 已解决（P5b，甲方案）**：`Engine` 拥有 `WindowSystem`/`InputSystem`，内容只收 native handle + 实际尺寸 + 输入快照 |
 | ~~D09~~ | ~~归属守卫要不要扩到 `Destroy*/MapBuffer/WaitIdle`~~ | **✅ 已解决（历史行）**：先加 `SuspendRenderThread` 取独占、再对称加守卫，见正文"D09 的解法"节 |
 | ~~D03~~ | ~~退役队列的语义~~ | **✅ 已定案：误报，不改行为**（见 §1 D03；本行保留为历史） |
 | **D14/D21** | 材质/资源句柄校验 | **甲**：给 `Pipeline/BindGroup` 加 `GetPsoInfo` 类查询（= D21）／ **乙**：只标"持有者负责保活"（D14 当前降级为潜伏） |
@@ -201,7 +201,7 @@
 | **第 3 批** | D14（句柄校验） | **潜伏（见 D21）** —— 当前流程不可达，未修；不是"已修" |
 | **第 4 批** | D03、D08、D09、D10、D11（后端与契约） | D03 **已定案（误报，不改行为）**；D08 ✅ / D09 ✅ **完成（两步）** / D10 ✅ / D11 ✅（D09 解法见正文"D09 的解法"节） |
 | **第 5 批** | D15 ✅、D18 ✅（无主责任 + 注释） | ✅ 完成 |
-| **待决策** | D16、D17（窗口归属） | 等用户 |
+| ~~待决策~~ | ~~D16、D17（窗口归属）~~ | **✅ 已解决（P5b）** |
 
 **每一批的完成定义**：全部探针 + 四组合签名不变 + acceptance + selftest 全绿 +
 **本批每条新增判据都做过分证伪**（注入 → 必须失败 → 恢复 → 必须通过）。

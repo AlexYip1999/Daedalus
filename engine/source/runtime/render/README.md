@@ -521,7 +521,7 @@ UE 的渲染框架**问题不在底层（RDG / RHI 都很好），而在 L3 场�
 
 | 部分 | 状态 |
 |---|---|
-| `rhi/` 公共层 | ✅ 完整（边界检查 **33 个公共层文件 + 15 个探针文件 + 6 个验收代码文件**，后端类型零泄漏；层方向检查覆盖 92 个文件；含 `frame/`、`scene/`、`resource/` 与 `diagnostics.hpp`） |
+| `rhi/` 公共层 | ✅ 完整（边界检查 **37 个公共层文件 + 16 个探针文件 + 6 个验收代码文件**，后端类型零泄漏；层方向检查覆盖 94 个文件；含 `frame/`、`scene/`、`resource/` 与 `diagnostics.hpp`） |
 | `rhi/d3d12/` | ✅ 完整（14 个文件） |
 | `rhi/vulkan/` | ✅ 完整 —— **整套抽象设计的证伪点** |
 | `renderer/` 骨架 | ✅ `R1`：`Renderer` / `RenderObject` / `MeshPool` / `EngineRenderContext` |
@@ -617,7 +617,7 @@ build\bin\rhi_probe.exe --scene 8        :: 改成 8x8 = 64 物体
 `--help-probe` 会自检那张表与解析器一致）。这里是常用的几条：
 
 ```bat
-build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 26 个长选项 / 27 拼写，以 --help-probe 为准）
+build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 27 个长选项 / 28 拼写，以 --help-probe 为准）
 build\bin\rhi_probe.exe --contract             :: 抽象契约，不需要 GPU
 build\bin\rhi_probe.exe --thread-probe         :: core/thread，不需要 GPU
 build\bin\rhi_probe.exe --help-probe           :: 开关表自检，不需要 GPU

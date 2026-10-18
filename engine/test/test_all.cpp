@@ -78,6 +78,8 @@ constexpr Check kChecks[] = {
     // ── 不需要 GPU ──────────────────────────────────────────────
     {"--contract", false, false},
     {"--thread-probe", false, false},
+    // P5a / D16: the input state machine is pure CPU, so it belongs to this group.
+    {"--input-probe", false, false},
     // P4 / D19：glTF 最小子集解析是纯 CPU 的，所以它属于这一组。
     {"--content-probe", false, false},
 

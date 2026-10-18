@@ -137,6 +137,8 @@ int RunThreadProbe();  // probe/thread_probe.cpp
 int RunAffinityProbe(Daedalus::RHI::BackendApi api);  // probe/affinity_probe.cpp
 // P4 / D19：glTF 最小子集的 headless 解析判据（不需要 GPU）。
 int RunContentProbe(const char* asset_dir);  // probe/content_probe.cpp
+// P5a / D16：输入帧快照状态机的 headless 判据（不需要 GPU/窗口）。
+int RunInputProbe();  // probe/input_probe.cpp
 }
 
 namespace
@@ -892,6 +894,7 @@ struct ProbeOptions
     bool format_probe{false};
     bool scene{false};
     bool content_probe{false};
+    bool input_probe{false};
     bool scene_asset_probe{false};
     // P4b：`--scene-gltf <path>` 的取值（nullptr = 硬编码场景）。
     const char* scene_gltf_path{nullptr};
@@ -1073,6 +1076,15 @@ constexpr FlagDoc kFlagDocs[] = {    {"--contract",
      "P4/D19: parse the bundled minimal .gltf with a headless CPU-only probe\n"
      "(positive: counts/TRS/indices; negative: malformed + missing files are rejected)",
      &ProbeOptions::content_probe,
+     FlagId::None,
+     true},
+    // ── 【P5a / D16：输入帧快照状态机（headless）】─────────────────
+    {"--input-probe",
+     nullptr,
+     nullptr,
+     "P5a/D16: headless input frame-snapshot state machine\n"
+     "(edge semantics, immutable snapshots, focus-loss clearing, strict frame +1, queue overflow)",
+     &ProbeOptions::input_probe,
      FlagId::None,
      true},
     // ── 【P4b：场景从 glTF 实例列表生成（默认仍硬编码）】──────────
@@ -1894,6 +1906,12 @@ int main(int argc, char* argv[])
         // 双后端对照：同一段上层代码，只换 BackendApi。
         // 这是整套抽象设计的证伪点 —— 只有一个后端时它无从检验。
         return Daedalus::Render::RunBackendProbe();
+    }
+
+    if (opts.input_probe)
+    {
+        // P5a / D16：纯 CPU 的输入状态机判据（不创建设备、不创建窗口）。
+        return Daedalus::Render::RunInputProbe();
     }
 
     if (opts.content_probe)

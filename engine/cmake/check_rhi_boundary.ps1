@@ -287,6 +287,16 @@ foreach ($name in $extraDirs) {
     }
 }
 
+# P5a: input/ is host-layer public code too (runtime/input, a sibling of frame/).
+# If it included platform or backend headers, "content receives an OS-neutral input
+# snapshot" would only be a claim. It lives one level above render/, so it needs its
+# own path -- the same trap as the frame/ move in round 21.
+$inputDir = Join-Path (Join-Path $RenderDir '..') 'input'
+if (Test-Path $inputDir) {
+    $candidates += Get-ChildItem -Path $inputDir -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inl'
+} else {
+    Write-Host "[boundary] WARNING: input/ not found at $inputDir -- its files are NOT checked."
+}
 if ($candidates.Count -eq 0) {
     Write-Host "[boundary] no public-layer files to check"
     exit 0

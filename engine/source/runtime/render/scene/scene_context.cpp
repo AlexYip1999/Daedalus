@@ -3,8 +3,6 @@
 #include "runtime/render/rhi/command_list.hpp"
 #include "runtime/render/resource/gltf_loader.hpp"
 #include "runtime/render/resource/shader_loader.hpp"
-#include "runtime/window/glfw_window.hpp"
-#include "runtime/window/window_system.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -185,59 +183,24 @@ bool SceneContext::InitializeScene(const SceneDesc& desc)
     return true;
 }
 
-void SceneContext::StartSystems()
+void SceneContext::StartSystems(void* native_window, uint16_t width, uint16_t height)
 {
-    Daedalus::EngineRuntimeContext::StartSystems();
+    Daedalus::EngineRuntimeContext::StartSystems(native_window, width, height);
 
-    window_system = std::make_unique<Daedalus::GlfwWindow>();
-
-    Daedalus::WindowCreateInfo window_info;
-    window_info.width = static_cast<uint16_t>(m_desc.width);
-    window_info.height = static_cast<uint16_t>(m_desc.height);
-    window_info.title = "Daedalus - scene";
-    // ── 【D24：这里本来该设 `is_visible`，我先撤掉了】────────────────
-    //
-    // 计划是 `window_info.is_visible = (std::getenv("Daedalus_VISIBLE") != nullptr);`
-    // —— 与那 6 个探针一致（默认隐藏）。因为 `SceneContext` 的主要使用者
-    // 之一就是自动化（`--scene` 跑 600 帧后回读），而它以前**从不设这个
-    // 字段**，于是每次都弹出一个真窗口、抢焦点、挡住桌面。
-    //
-    // 【但它把一个偶发死锁变成了稳定死锁，实测】
-    //
-    //     隐藏窗口后 `--scene --scene-resize-* --render-mode threaded`
-    //     约 1/3 的概率卡死 —— 探针 15 分钟只用 1.2 秒 CPU、进程有响应、
-    //     **没有任何输出、也没有超时**。可见窗口时同一个死锁只是偶发。
-    //
-    // 【死锁机理（已定位并修复）】
-    // 渲染线程可能停在 `EngineRenderContext::ParkUntilResumed()` 里等
-    // `m_suspend_condition`；而当时 `StopRenderThread()` 走的是
-    // `ReturnAllCredits()` -> `RequestStop()` -> `Join()` —— 它唤醒的是
-    // **队列那个条件变量**，不是挂起这个。于是 `Join()` 永远等不到线程退出。
-    //
-    // 【修法（D24 ②，已落地）】两处原子化：
-    //   ① `ParkUntilResumed` 进入等待前在**同一把锁下**复查 stop；
-    //   ② `RequestStop()` 之后通知 `m_suspend_condition`。
-    // 见 `architecture-refactor-plan.md` §14 与 registry 的 D24 结案行。
-    // （P1a 删除信用机制后，这里的 `ReturnAllCredits()` 不再是流程的一部分。）
-    //
-    // 【在 D24 修好之前不加 `is_visible`】把一个偶发死锁变成稳定死锁
-    // 不是改进，只是让症状更响。
-    window_system->Initialize(window_info);
+    // 【P5b / D16 甲：窗口不由内容创建】内容只收到 native handle 与实际尺寸。
+    // 旧写法在这里 make_unique<GlfwWindow>() 并自己 Initialize —— 内容拥有
+    // 窗口、并反向依赖宿主。现在窗口归 Engine：宿主建好窗口之后把 handle
+    // 交过来，内容只把它交给交换链。
 
     // 【P0-A3：生产方自己维护"上次看到的窗口尺寸"】
-    // 原来 `HandleWindowResize` 拿它和 `m_desc.width/height` 比 —— 而
-    // `m_desc` 由消费方在 `ApplyResize` 里写，Threaded 下是一次
-    // 未同步的跨线程读（N2）。现在这两个值只由生产方读写。
-    {
-        const std::array<uint16_t, 2> initial_window = window_system->GetWindowSize();
-        m_window_width = initial_window[0] != 0 ? initial_window[0] : m_desc.width;
-        m_window_height = initial_window[1] != 0 ? initial_window[1] : m_desc.height;
-    }
-
+    // 现在它来自宿主传入的**实际尺寸**（不是 m_desc 的请求值；高 DPI 下
+    // 两者可能不同，而交换链/深度/回读必须按实际值分配）。
+    m_window_width = width != 0 ? width : m_desc.width;
+    m_window_height = height != 0 ? height : m_desc.height;
     Daedalus::Renderer::EngineRenderContext::Desc render_desc;
-    render_desc.native_window = window_system->GetNativeWindowHandle();
-    render_desc.width = m_desc.width;
-    render_desc.height = m_desc.height;
+    render_desc.native_window = native_window;
+    render_desc.width = m_window_width;
+    render_desc.height = m_window_height;
     render_desc.api = m_desc.api;
     render_desc.frames_in_flight = 2;
     render_desc.debug_name = "SceneRenderContext";
@@ -307,7 +270,7 @@ void SceneContext::StartSystems()
         const float up[3] = {0.0f, 1.0f, 0.0f};
         m_camera.SetLookAt(eye, target, up);
         m_camera.SetPerspective(1.0f, 0.1f, 100.0f);
-        m_camera.SetAspect(float(m_desc.width) / float(m_desc.height));
+        m_camera.SetAspect(float(m_window_width) / float(m_window_height));
 
         std::fprintf(stderr,
                      "[scene] camera: eye=(%.2f, %.2f, %.2f) fov_y=%.2f rad near=%.2f far=%.2f "
@@ -318,7 +281,7 @@ void SceneContext::StartSystems()
                      static_cast<double>(1.0f),
                      static_cast<double>(0.1f),
                      static_cast<double>(100.0f),
-                     static_cast<double>(float(m_desc.width) / float(m_desc.height)));
+                     static_cast<double>(float(m_window_width) / float(m_window_height)));
     }
 
     // 【实际尺寸只有这一层知道】
@@ -379,10 +342,7 @@ void SceneContext::ShutdownSystems()
         m_render.Shutdown();
     }
 
-    if (window_system != nullptr)
-    {
-        window_system->ShutdownSystem();
-    }
+
     m_scene_ready = false;
 }
 
@@ -1269,92 +1229,47 @@ bool SceneContext::CreateReadback(RHI::Device& device_ref, RHI::SwapChainHandle 
     return true;
 }
 
-bool SceneContext::HandleWindowResize()
+void SceneContext::OnResizeIntent(uint32_t width, uint32_t height)
 {
-    // 【这个函数补的是"没有任何一层负责"（D15）】
+    // 【P5b：resize 的单一意图通道】
     //
-    // 三块拼图里已经有两块现成，缺的是**把它们接起来的那一块**：
-    //   * `WindowSystem::GetWindowSize()`  —— 现在实时问平台（本轮修的）
-    //   * `EngineRenderContext::Resize()`  —— 早就能重建，但**零调用者**
-    //   * 场景自己的 `m_desc` 与回读缓冲 —— 它们按**旧尺寸**分配，
-    //     而回读缓冲的尺寸必须与后备缓冲一致，否则 `m_readback_region`
-    //     会指向一块比它小的缓冲
+    // 旧做法是内容每帧问一次 `WindowSystem::GetWindowSize()` —— 那是第二条
+    // 通道（宿主也在问），两条通道的典型症状是某次 resize 丢了/应用了两次。
+    // 现在"窗口实际多大"只由宿主问；变化时宿主调用本函数一次。
     //
-    // 【为什么尺寸取自窗口，而不是取自 `m_render`】
-    // 因为"窗口现在是多大"是窗口的事实。`m_render` 的 `m_width/m_height`
-    // 是**交换链**的尺寸 —— 它是结果，不是原因。用结果当原因会让这个
-    // 函数在重建失败之后永远认为"已经同步了"。
-    if (!m_scene_ready || window_system == nullptr)
+    // 本函数仍保留原来的分模式策略：
+    //   * Immediate：调用方就是设备归属线程，当场 `ApplyResize`；
+    //   * Threaded：只记录意图，由消费侧在 `RenderOnce` 读走后重建。
+    //
+    // 【P0-A3：0x0 不是 resize 请求】最小化时 framebuffer 是 0x0；
+    // 【去重】与生产方自己的记账比，不读 `m_desc`（跨线程竞争 N2）。
+    if (!m_scene_ready || width == 0 || height == 0)
     {
-        return false;
+        return;
     }
-
-    const std::array<uint16_t, 2> window_size = window_system->GetWindowSize();
-    const uint32_t width = window_size[0];
-    const uint32_t height = window_size[1];
-
-    // 【P0-A3：0x0 不是"一个 resize 请求"】最小化时 framebuffer 就是 0x0，
-    // `Resize` 也会拒绝它；把它当成"变了"只会产生一条无意义的意图。
-    if (width == 0 || height == 0)
-    {
-        return false;
-    }
-
-    // 尺寸没变 —— 这是**绝大多数帧**的情形，所以它必须便宜。
-    //
-    // 【P0-A3：与生产方自己的记账比，不读 m_desc】`m_desc` 属于消费方
-    // 的实际尺寸记账；生产方读它 = 跨线程竞争（N2）。
     if (width == m_window_width && height == m_window_height)
     {
-        return false;
+        return;
     }
+    ++m_resize_intent_count;
 
-    // ── 分模式：谁能碰设备，谁就负责重建 ─────────────────────────
-    //
-    // 【这一条是本轮实测撞出来的，不是设计出来的】
-    // 第一版让这个函数无条件直接调 `m_render.Resize()`，于是：
-    //   `Immediate` ✅ 一切正常
-    //   `Threaded`  ❌ 两个后端以不同方式拒绝：
-    //       D3D12 ：`ResizeBuffers failed (hr=0x887A0005)` —— 主线程在
-    //               销毁渲染线程仍在用的后备缓冲（命令队列有存活引用）
-    //       Vulkan：`[thread] MISUSE: GetCurrentBackBuffer ran on thread 1,
-    //               but this device is owned by thread 2` —— 归属守卫直接拒绝
-    //
-    // `Resize` 会 `WaitIdle` + `ResizeSwapChain` + 重建深度缓冲，**全是
-    // 设备操作**，所以它只能跑在设备的归属线程上。`Immediate` 下那就是
-    // 调用方线程，可以当场做；`Threaded` 下是渲染线程，所以这里只能
-    // **记下意图**，由消费侧在执行时读走。
-    //
-    // 【为什么不是"等在下一帧生效"这么简单就完了】
-    // 因为在 Threaded 下这个函数跑在主线程，而 `m_desc` 的更新、回读缓冲
-    // 的重建也都必须发生在重建**成功之后** —— 那件事发生在渲染线程上。
-    // 所以 `m_desc` 与回读由 `ApplyPendingResize()` 在消费侧更新
-    // （见那里的说明），而这个函数只负责"发现"与"表达意图"。
     if (m_desc.render_mode == Daedalus::Renderer::RenderMode::Threaded)
     {
         m_pending_width = width;
         m_pending_height = height;
         m_window_width = width;
         m_window_height = height;
-        return true;  // 意图已记录 —— 是否生效由消费侧的日志说了算
+        return;  // 意图已记录 —— 是否生效由消费侧的日志说了算
     }
 
-    // Immediate：当场做。
-    //
-    // 【为什么把"渲染上下文拒绝重建"当成"没变"】
-    // `Resize` 在三种情况下返回 false：未初始化、宽或高为 0、尺寸相同。
-    // 前两种都意味着**现在不该重建**（最小化时 framebuffer 就是 0x0），
-    // 而第三种到不了这里。所以直接返回 —— 不更新记账，
-    // 于是下一帧会再问一次，窗口恢复大小时自然接上。
-    const bool resized = ApplyResize(width, height);
-    if (resized)
+    // Immediate：当场做。失败（例如上下文未初始化）不更新记账，
+    // 下一帧宿主会再次发现尺寸差异并重发意图。
+    if (ApplyResize(width, height))
     {
         m_window_width = width;
         m_window_height = height;
     }
-    return resized;
 }
-
 bool SceneContext::ApplyResize(uint32_t width, uint32_t height)
 {
     // 【这个函数是"重建"的全部内容，两个模式与两个调用点共用它】
@@ -1512,6 +1427,13 @@ void SceneContext::Update(float /*delta_time*/)
     ++m_frame_index;
 }
 
+void SceneContext::OnInputFrame(const Daedalus::Frame::InputSnapshot& snapshot)
+{
+    // 【P5b：快照只是被**消费**，不是被拥有】这里存一份副本，内容逻辑
+    // 之后可以读它；宿主拥有快照本身。当前场景没有输入玩法，但这条
+    // 接缝是 D16 甲"内容只收 native handle + 帧快照"的落点。
+    m_input_snapshot = snapshot;
+}
 void SceneContext::Render()
 {
     if (!m_scene_ready)
@@ -1519,17 +1441,10 @@ void SceneContext::Render()
         return;
     }
 
-    // 【尺寸检查必须在生产之前】（D15）
-    //
-    // `Immediate` 下这一句会**当场**重建（调用方就是设备归属线程），
-    // 于是紧接着的生产与消费都按新尺寸走 —— 顺序天然正确。
-    // `Threaded` 下它只记下意图，而意图经帧包传到消费侧执行。
-    //
-    // 【为什么放在这里而不是让调用方记得调】它紧挨着"用这个尺寸生产"
-    // 那一步，所以"忘了调"的后果（画面冻在旧尺寸上）在代码上是显眼的。
-    // `probe/scene.cpp` 与将来的 `Engine::Run` 都只需每帧调 `Render()`。
-    HandleWindowResize();
-
+    // 【P5b：尺寸变化不再在这里问窗口】宿主在 Tick 里检测到实际尺寸变化后
+    // 调用 `OnResizeIntent`；本函数只按"当前生效尺寸"生产这一帧。
+    // Immediate 下 OnResizeIntent 已在生产前当场重建；Threaded 下意图已进入
+    // `m_pending_*`，由消费侧执行时读走。
     m_render.RenderFrame();
 }
 

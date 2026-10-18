@@ -1,6 +1,4 @@
 #include "runtime/engine.hpp"
-#include "runtime/context/engine_context.hpp"
-#include "runtime/window/win32_window.hpp"
 
 #include <cstdio>
 #include <windows.h>
@@ -92,22 +90,14 @@ void EnsureConsoleForDiagnostics()
 class MinimalContext : public Daedalus::EngineRuntimeContext
 {
 public:
-    void StartSystems() override
+    // P5b：窗口归 Engine 所有（当前宿主统一用 GlfwWindow 创建）；
+    // 这个样例只验证宿主循环，Win32Window 后端仍作为库组件保留。
+    void StartSystems(void* /*native_window*/, uint16_t /*width*/, uint16_t /*height*/) override
     {
-        Daedalus::EngineRuntimeContext::StartSystems();
-
-        window_system = std::make_unique<Daedalus::Win32Window>();
-
-        Daedalus::WindowCreateInfo info;
-        info.width = 1280;
-        info.height = 720;
-        info.title = "Daedalus - host loop (win32)";
-        window_system->Initialize(info);
     }
 
     void ShutdownSystems() override
     {
-        window_system->ShutdownSystem();
     }
 };
 

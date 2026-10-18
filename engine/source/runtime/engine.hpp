@@ -1,9 +1,10 @@
 #pragma once
 #include "runtime/core/log/log.hpp"
-#include "runtime/context/engine_context.hpp"
+#include "runtime/frame/engine_runtime_context.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <thread>
@@ -11,8 +12,15 @@
 namespace Daedalus
 {
 
+class WindowSystem;  // P5b：窗口归宿主所有；完整定义在 engine.cpp
+
+namespace Input
+{
+class InputSystem;
+}
+
 // ─────────────────────────────────────────────────────────────────────
-// 宿主：拥有帧循环，驱动游戏内容
+// 宿主：拥有帧循环、窗口与输入（P5b / D16 甲）
 //
 // 【为什么不再是单例】
 // 原来的写法是 `Engine::GetInstance()` + `StartEngine<RuntimeContext>()`。
@@ -38,10 +46,21 @@ public:
         // 连续多少帧更新一次标题。每帧更新是没必要的开销，
         // 而且人眼也读不过来。
         uint32_t title_update_interval{30};
+
+        // ── 【P5b：窗口由宿主创建】─────────────────────────────────
+        // 内容不再拿到 WindowSystem 去自己开窗口：这几个字段是宿主的
+        // 窗口参数。尺寸的**实际值**由窗口初始化后回报（请求值可能被
+        // 平台改掉，例如 DPI/HiDPI），实际值才会传给内容。
+        uint16_t window_width{1280};
+        uint16_t window_height{720};
+        const char* window_title{"Daedalus"};
     };
 
-    Engine() = default;
-    ~Engine() = default;
+    // 构造/析构都在 engine.cpp 定义：成员是 incomplete type 的 unique_ptr，
+    // 内联默认构造会让编译器为异常清理实例化它们的析构。
+    Engine();
+    // 析构在 engine.cpp 定义：窗口/输入的 unique_ptr 在这里是 incomplete type。
+    ~Engine();
 
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
@@ -56,6 +75,22 @@ public:
     // 【返回值】正常退出返回 true；上下文缺失或窗口系统没建起来返回 false。
     // 不用异常的形态，因为这个项目的验证方式是看退出码与输出。
     bool Run();
+
+    // ── 【P5b：宿主拥有一帧的完整边界】────────────────────────────
+    // Tick 依次做：消息泵 → resize 检测（单一意图通道）→ 输入快照 →
+    // Update → Render → 节流 → 统计。`Run()` 就是 `while (!ShouldClose()) Tick()`。
+    // 探针需要"跑固定帧数后停下"，所以它们用 Tick 而不是 Run。
+    bool Tick();
+
+    // 窗口是否要求关闭（未初始化时返回 true，让循环自然退出）。
+    bool ShouldClose() const;
+
+    // 测试/自动化用的**唯一**窗口尺寸变更入口：改请求值，下一帧 Tick
+    // 会检测到实际尺寸变化并走 OnResizeIntent 通道。
+    void RequestWindowResize(uint16_t width, uint16_t height);
+
+    // 本帧输入快照（Tick 之后有效；未初始化时返回空快照）。
+    const Frame::InputSnapshot& GetInputSnapshot() const;
 
     void Shutdown();
 
@@ -73,6 +108,12 @@ public:
         return m_frame_index;
     }
 
+    // resize 意图通道被使用了多少次（诊断/探针用）。
+    uint64_t GetResizeIntentCount() const
+    {
+        return m_resize_intent_count;
+    }
+
 private:
     // 睡到下一帧的时间点。返回本帧实际等了多久（毫秒），用于统计。
     double Throttle();
@@ -81,6 +122,14 @@ private:
     Config m_config{};
 
     bool m_initialized{false};
+
+    // 【P5b：窗口与输入归宿主所有】context 只收到 native handle 与快照。
+    std::unique_ptr<WindowSystem> m_window;
+    std::unique_ptr<Input::InputSystem> m_input;
+    Frame::InputSnapshot m_input_snapshot{};
+    uint16_t m_last_width{0};
+    uint16_t m_last_height{0};
+    uint64_t m_resize_intent_count{0};
 
     // 用 steady_clock 而不是 core/timer 里的 Timer：
     // Timer 的 ElapsedTime() 每次调用都去问一次 steady_clock::now()，

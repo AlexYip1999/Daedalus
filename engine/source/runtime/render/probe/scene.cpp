@@ -107,6 +107,9 @@ int RunScene(const char* shader_output_dir,
     // 画面内容与帧率无关 —— 动画由帧号驱动，不由时间驱动。
     config.target_fps = 0.0;
     config.show_stats_in_title = false;
+    config.window_width = 1280;
+    config.window_height = 720;
+    config.window_title = "Daedalus - scene";
 
     engine.SetContext(&scene);
     if (!engine.Initialize(config))
@@ -126,33 +129,16 @@ int RunScene(const char* shader_output_dir,
     // 因为探针需要"跑固定帧数后停下"，而 Run() 一直跑到窗口关闭。
     // 给 Engine 加一个 max_frames 配置也能做到，但那会把一个
     // **测试专用**的概念塞进宿主 —— 真实游戏不按帧数退出。
-    Daedalus::WindowSystem* window = scene.window_system.get();
+    // P5b：探针不再自己拿窗口 —— 窗口与循环边界归 Engine。
+    // 探针用 Tick 跑固定帧数（Engine::Run 会一直跑到窗口关闭）。
     uint32_t frame = 0;
-    while (!window->ShouldClose())
+    while (!engine.ShouldClose())
     {
-        window->ProcessMessage();
 
-        // ── 尺寸检查：**必须每帧问一次**（D15）────────────────────
-        //
-        // 【为什么这一句不能省，以及它原来为什么会缺】
-        // `EngineRenderContext::Resize` 早就能正确重建交换链与深度缓冲，
-        // 但它**全仓库零调用者** —— 因为"窗口尺寸变了吗"这个问题
-        // 没有任何一层负责问。而 `WindowSystem::GetWindowSize()` 当时
-        // 返回的是 `Initialize` 时记下的值，**永远不变** ——
-        // 所以即使有人问，答案也会是"没变"。
-        //
-        // 两件事都在本轮修了：窗口侧改成实时问平台，这里每帧比较一次。
-        // 位置在 `Render()` **之前**，于是"重建"发生在下一帧被渲染、
-        // 被回读之前 —— 否则那一帧的回读会对着旧尺寸的后备缓冲。
-        //
-        // 【主动改尺寸（验证用）】
-        // 拖动窗口没法自动化，所以 `--scene-resize-*` 让探针自己改一次。
-        // 它走的是同一个 `SetWindowSize`，于是**检测路径与真实拖动完全一致** ——
-        // 变的只是"谁触发了尺寸变化"。
-        // 【P0-A3/A4：0x0 不是 resize 请求，默认值必须"现在就该通过"】
-        // 原来默认 `--scene-resize-at 300` 配 0x0 尺寸，于是每次 `--scene`
-        // 都会打印"requesting window resize to 0x0"并走一次无效路径。
-        // 只有两个尺寸都非零时才真的请求；自动化的 resize 用例显式传参。
+        // ── 主动改尺寸（验证用，P5b 后走宿主的单一意图通道）──────
+        // 拖动窗口没法自动化，所以 `--scene-resize-*` 让探针自己改一次；
+        // 它只改"窗口请求尺寸"，真正的 resize 意图由 Engine 下一次 Tick 通过实际
+        // 尺寸比较统一发出 —— 与用户拖动窗口走的是同一条路。
         if (resize_at_frame != 0 && frame == resize_at_frame && resize_to_width != 0 &&
             resize_to_height != 0)
         {
@@ -161,18 +147,16 @@ int RunScene(const char* shader_output_dir,
                         resize_to_width,
                         resize_to_height);
             std::fflush(stdout);
-            window->SetWindowSize(static_cast<uint16_t>(resize_to_width),
-                                  static_cast<uint16_t>(resize_to_height));
+            engine.RequestWindowResize(static_cast<uint16_t>(resize_to_width),
+                                       static_cast<uint16_t>(resize_to_height));
         }
 
-        // 【没有限帧，也没有 delta_time 驱动的动画】
-        // 场景的 Update 只推进帧号，所以传什么 delta_time 都不影响画面。
-        //
-        // 【尺寸检查不在这里】它已经并进 `SceneContext::Render()` ——
-        // 那里紧挨着"按尺寸生产"那一步，所以"忘了调"在代码上是显眼的。
-        // 驱动方只需每帧调 Render()，这是它本来就该做的。
-        scene.Update(0.0f);
-        scene.Render();
+
+        if (!engine.Tick())
+        {
+            std::fprintf(stderr, "[scene] FAILED: engine tick failed\n");
+            return 1;
+        }
 
         ++frame;
 
@@ -228,6 +212,18 @@ int RunScene(const char* shader_output_dir,
                  readback.width,
                  readback.height);
 
+    // ── 【P5b：resize 意图必须真的到达回读尺寸】──────────────────
+    //
+    // 旧判据只有"aspect 与回读尺寸一致" —— 那在 resize **完全丢失**时也
+    // 成立（回读仍是旧尺寸，aspect 自然对）。这里补一条直接的判据：
+    // 请求过 resize 时，最终回读尺寸必须等于请求尺寸。
+    // 注入 `kInjectDropResizeIntent` 让宿主丢弃意图后，这条必红。
+    bool resize_ok = true;
+    if (resize_at_frame != 0 && resize_to_width != 0 && resize_to_height != 0)
+    {
+        resize_ok = readback.width == resize_to_width && readback.height == resize_to_height;
+        Step("scene", resize_ok, "the requested resize reached the readback buffer");
+    }
     // ── 【P0-A3：resize 之后投影的 aspect 必须等于实际尺寸之比】──────
     //
     // 【为什么需要这条断言】修复前 `SetAspect` 只在启动时调一次，
@@ -402,7 +398,7 @@ int RunScene(const char* shader_output_dir,
     Step("scene", not_blank, "readback is not blank");
     Step("scene", has_geometry, "scene geometry covers pixels (>= 1% of the frame)");
     Step("scene", many_colors, "multiple differently-coloured objects visible");
-    bool scene_ok = not_blank && has_geometry && many_colors && aspect_ok;
+    bool scene_ok = not_blank && has_geometry && many_colors && aspect_ok && resize_ok;
 
     // ── 帧队列：**像素验不出来的那一条** ─────────────────────────
     //
@@ -434,29 +430,22 @@ int RunScene(const char* shader_output_dir,
                      queue.HasFatalError() ? 1 : 0);
 
         // ── 【第 18 轮：报出背压的可观测值 —— 对标 UE 的 FRenderCommandFence】──
-        //
         // 【为什么这两行值得永久留着】它们回答了前面 17 轮**只能靠取栈**
         // 才能回答的问题："生产者到底等了没有、等了多久、落后几帧。"
-        //
         // 而在 UE 那套里这个问题是**设计上就答得出来**的：
         // `FRenderCommandFence` 除了 `Wait()` 还有 `IsFenceComplete()`。
         // 我们原来只有一个匿名条件变量 —— 卡住时除了附加调试器没有别的办法。
         // **那正是这个缺陷花了 17 轮才定位的直接原因。**
-        //
         // 【怎么读它 —— 这条判据是第 18 轮实测定下来的】
-        //
         // 实测（600 帧，D3D12 threaded）：
         //     wait_count=599  wait_micros=4939598  frames_behind=0
         // 也就是**生产者每一帧都在等**，累计近 5 秒 = 599 × ~8.2ms。
-        //
         // 【"每帧都等"本身不是故障】消费者每帧要渲染 ~8ms，而
         // `FramesInFlight = 2` 意味着生产者领先 1 帧是**设计**，
         // 于是它必然每帧等一次 —— 这与 UE 的帧流水线耦合是同一回事。
-        //
         // 【真正的故障形状是"等得远超一帧"】：消费者停住时，生产者会
         // 一直等到那两个 10 秒超时用完。所以判据用**上界**：
         // 平均每次等待不得超过 100ms（消费者一帧的十几倍）。
-        //
         // 【为什么这个判据不会假阳性】它比较的是"等了多久"与"一帧多久"，
         // 而不是"等了没有" —— 后者在正确运行时也恒为真（上面的 599）。
         const uint64_t wait_count = queue.WaitCount();
@@ -473,12 +462,10 @@ int RunScene(const char* shader_output_dir,
                      queue.FramesBehind());
 
         // ── 【诊断：把队列地址打出来，供 cdb 读内部状态】（D24 ②）──
-        //
         // 【为什么需要它】队列的内部状态（`m_has_ready` 是 private bool）
         // 只在**挂住的那一刻**才有诊断价值，而那一刻这个进程还活着。
         // 有了地址，就能用 cdb 直接读它 —— 那比任何"加判据再跑一遍"都
         // 可靠，因为**读不改时序**。
-        //
         // 【为什么只在失败时打】成功路径上多一行输出会改变时序，
         // 而这类缺陷（唤醒丢失）对时序极敏感。失败路径上多一行无所谓 ——
         // 那时已经错了。
@@ -496,11 +483,9 @@ int RunScene(const char* shader_output_dir,
             "scene", balanced && alternates, "frame queue: balanced, double buffer alternates");
 
         // ── 【第 18 轮：背压必须有界】（immediate 模式下不适用）──────────
-        //
         // 【为什么把它做成判据而不是只看一眼数字】这个缺陷折磨了 17 轮，
         // 而每一轮我都**只能靠取栈**知道"生产者等了没有"。现在它是一条
         // 会失败的检查 —— 也就能在回归里守住。
-        //
         // 【为什么用"平均等待"而不是"是否等待"】消费者每帧渲染 ~8ms，
         // 而生产者领先 1 帧是设计 —— 所以正确运行时它**每帧都等**
         // （实测 wait_count=599）。若判据写成"不许等"，它会 100% 假阳性。
@@ -512,13 +497,11 @@ int RunScene(const char* shader_output_dir,
              "backpressure stayed bounded (avg producer wait < 100ms per frame)");
 
         // 【两种模式各自要证明什么 —— 少了这一段，上面那条是空过的】
-        //
         // Immediate：**一次都不能碰队列**。碰了说明两种模式其实走了同一条路，
         //            于是"像素相同"这个判据失去鉴别力（它变成了同义反复）。
         // Threaded ：**每一帧都要经过队列**。少了就说明 threaded 悄悄退化成了
         //            immediate —— 而那时像素相同、上面的 alternates 也会
         //            **空过**（consumed <= 1 直接放行）。
-        //
         // 也就是说：没有这一段，"threaded 其实还是 immediate" 这个最要命的
         // 失败模式**两边都发现不了**。
         const bool used_as_expected = (render_mode == Daedalus::Renderer::RenderMode::Threaded)
@@ -531,7 +514,6 @@ int RunScene(const char* shader_output_dir,
                                       : "immediate never touched the queue");
 
         // 【P0-A1：三条累计式判据 —— 让"帧同步性质"进入回归】
-        //
         // 它们都是累计量：正常路径必须为 0 / 有界；注入打开时必须变红。
         // 这三条替代了"靠人看 DIAG 输出" —— 也就是 S03 指出的
         // "可证伪断言只对人眼有效"。
@@ -607,7 +589,6 @@ int RunScene(const char* shader_output_dir,
             scene.GetRenderer()->GetLastFrameStats();
 
         // ── 【P2c / M6b：按**管线**而不是按材质判排序收益】───────────
-        //
         // 材质实例化之后，"材质句柄序列"不再等于"管线序列"：16 个实例
         // 共享 2 条管线时，材质转移有 15 次而管线转移只有 1 次。
         // 排序的收益（切换数下降）只能用管线序列验证 —— 用材质序列会把
@@ -670,7 +651,6 @@ int RunScene(const char* shader_output_dir,
         const bool has_two_materials = (submitted_transitions > 0);
 
         // ── 【P2 / M6a-b：pass 拓扑 KPI】───────────────────────────
-        //
         // M6a-b 起一帧两个 pass：depth prepass + main color。
         // 期望值（蓝图 §6.1 的 M6a 判据）：
         //   passes=2、draws=32（16 物体 × 2）、distinct=3（3 条 PSO）、
@@ -687,7 +667,6 @@ int RunScene(const char* shader_output_dir,
             "scene", stats.barrier_count == 5, "renderer: exactly 5 explicit barriers this frame");
 
         // ── 【P2c / M6b：16 材质实例 / 2–3 PSO / 四指标】────────────
-        //
         // 判据分三层，缺一层就会出现"改了名字但机制没动"：
         //   * distinct_materials == 16 —— 实例化真的发生了；
         //   * distinct_pipelines == 3  —— 实例没有退化成"每实例一条 PSO"；
@@ -701,7 +680,6 @@ int RunScene(const char* shader_output_dir,
             "M6b: PSO KPI has real values (created >= 3, every created PSO was used)");
 
         // ── 【P3 / RDG-lite：剔除计数 + 自动屏障的 before 自检】──────
-        //
         // `culled_passes` 正常为 0；`mismatched_before` 正常为 0 ——
         // 后者是"Renderer 的自动屏障用了实际状态当 before"的直接证据。
         const Daedalus::RHI::TransitionStats transition_stats = scene.GetTransitionStats();
@@ -737,11 +715,9 @@ int RunScene(const char* shader_output_dir,
                    barriers_ok && instances_ok && pso_kpi_ok && rdg_ok;
 
         // ── 【P0-A5：机器可读结果行 —— 验收的契约】──────────────────
-        //
         // 位置在**所有判据之后**：这一行里的 ok 是整段检查的合取。
         // 验收脚本从此只解析它，不解析上面那些人类可读文本
         // （文本一改格式就静默失配，而失配与通过长得一模一样）。
-        //
         // 【数字必须是"被断言的那些"】所以这里把判据用到的每个量都
         // 放进来；新增判据时若没用上这里的字段，说明它还没有进入
         // 自动化回归 —— 这是 A5 定下的规则。

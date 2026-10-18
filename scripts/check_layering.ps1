@@ -117,9 +117,11 @@ $allowedTargets = @{
 # frame/frame_queue.hpp and FramePacket lives in render/renderer/. The
 # stale-entry check below would have failed if this line had been left in
 # (it did, on the first build after the split -- the guard works).
-$defaultDeferred = @(
-    'scene -> host|D16/P5|scene still constructs the window/render context; P5 moves that into host/'
-)
+# P5b removed the last deferred edge: `scene -> host` no longer exists because
+# content no longer constructs the window/render context (the host owns the
+# window and only hands over a native handle + actual size). The allowlist is
+# now empty ON PURPOSE -- the stale-entry guard below keeps it honest.
+$defaultDeferred = @()
 
 if ($AllowlistFile -ne '') {
     if (-not (Test-Path $AllowlistFile)) {

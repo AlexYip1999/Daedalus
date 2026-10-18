@@ -17,7 +17,7 @@
 // `--scene` 这个命令行入口仍然留在探针程序里（见 probe/scene.cpp）——
 // 它现在只做三件事：建上下文、跑固定帧数、回读验证。
 //
-#include "runtime/context/engine_context.hpp"
+#include "runtime/frame/engine_runtime_context.hpp"
 #include "runtime/render/renderer/camera.hpp"
 #include "runtime/render/renderer/engine_render_context.hpp"
 #include "runtime/render/renderer/mesh.hpp"
@@ -75,10 +75,15 @@ public:
     bool InitializeScene(const SceneDesc& desc);
 
     // ── EngineRuntimeContext ─────────────────────────────────────
-    void StartSystems() override;
+    // P5b / D16 甲：内容只收到 native window handle + 实际尺寸。
+    void StartSystems(void* native_window, uint16_t width, uint16_t height) override;
     void Update(float delta_time) override;
     void Render() override;
     void ShutdownSystems() override;
+    // 宿主检测到窗口尺寸变化后调用（单一意图通道）。
+    void OnResizeIntent(uint32_t width, uint32_t height) override;
+    // 宿主每帧交来一份不可变输入快照（P5a 状态机的产物）。
+    void OnInputFrame(const Daedalus::Frame::InputSnapshot& snapshot) override;
 
     // ── 验证用 ───────────────────────────────────────────────────
     //
@@ -135,7 +140,17 @@ public:
     // 【返回 true 表示这次真的重建了】判据用它，所以它必须诚实 ——
     // "什么都没做"与"重建成功"是两件事，而一个恒真的返回值会让
     // 这条判据退化成"函数被调过"。
-    bool HandleWindowResize();
+    // 输入快照最新副本（内容侧可读；快照本身归宿主）。
+    const Daedalus::Frame::InputSnapshot& GetInputSnapshot() const
+    {
+        return m_input_snapshot;
+    }
+
+    // resize 意图通道被使用次数（诊断用）。
+    uint64_t GetResizeIntentCount() const
+    {
+        return m_resize_intent_count;
+    }
 
     // 尺寸变化的执行回调（D15）。**静态**，理由与其它回调一样：
     // `EngineRenderContext` 不能持有场景的类型。
@@ -484,6 +499,8 @@ private:
 
     const char* m_last_error{"none"};
     bool m_scene_ready{false};
+    Daedalus::Frame::InputSnapshot m_input_snapshot{};
+    uint64_t m_resize_intent_count{0};
 };
 
 }  // namespace Daedalus::Render

@@ -57,7 +57,7 @@ engine/source/runtime/
 ## 依赖方向（P1a 之后）
 
 * `renderer → frame`：单向。`frame` 不 include 任何 `render/` 头（`check_layering.ps1`
-  的 `frame → *` 规则会拦住它；当前 layering 只剩 `scene → host` 一条待迁移边，属 P5）。
+  的 `frame → *` 规则会拦住它；P5b 之后 layering 的**待迁移边为 0**：内容不再构造窗口/渲染上下文）。
 * 反例自检：`frame/frame_queue.hpp` 里出现 `#include "runtime/render/..."` 即构建失败。
 
 ## 文件速查
@@ -66,6 +66,7 @@ engine/source/runtime/
 |---|---|
 | `frame_queue.hpp`（约 800 行） | 模板 `FrameQueue<Payload, MaxReady>`：`kSlotCount = MaxReady + 2`、`SlotState`、`SlotStateName`、可证伪开关、`Initialize/BeginProduce/Publish/TryConsume/WaitForPacketOrStop/ReleaseSlot/WakeAll/WaitForAllConsumed`、全部诊断量；真值 `m_slot_state[]`、“发布序号 `m_publish_sequence[]`”。 |
 | `render_fence.hpp`（约 180 行，P1d） | `FrameProgress`（submitted/completed/consumed）、`WaitStatus`、`WaitResult`（`ok()`/`frame_number`/`waited_ms`）、`RenderFence`（`IsComplete`/`FramesBehind`/`FrameNumber`）。纯值类型，无锁无 CV —— 阻塞等待在 `EngineRenderContext::WaitForFence`。 |
+| `input_snapshot.hpp`（P5a / D16） | 一帧的**不可变输入快照**：`InputKey`/`InputMouseButton` 抽象枚举、`down/pressed/released`（边沿语义）、鼠标绝对位置 + 帧位移 + 滚轮、失焦标记。**没有任何 OS/平台头** —— 宿主（`input/`）负责把 GLFW/Win32 事件翻译成它，内容只消费它。 |
 | `../render/renderer/frame_packet.hpp`（载荷） | `FramePacket`：`kMaxObjects=1024`、`kMaxFrameSlots=4`、每 slot 的常量缓冲/BindGroup 句柄数组、`RenderObject objects[]`、resize 请求、`frame_index`；以及 `using FramePacketQueue = Frame::FrameQueue<FramePacket, 1>;`。 |
 
 ## 关键概念（读代码前先知道）
@@ -88,8 +89,9 @@ engine/source/runtime/
 ## 边界检查覆盖
 
 `engine/cmake/check_rhi_boundary.ps1` 把 `frame/` 纳入**公共层**检查
-（第 21 轮教训：提层后文件掉出检查范围 = 从未被检查）。公共层实测 **33 个文件**
-（含本层 1 个），探针层 15、验收代码层 6；另有 `scripts/check_layering.ps1`
+（第 21 轮教训：提层后文件掉出检查范围 = 从未被检查）。公共层实测 **37 个文件**
+（含本层 4 个：`frame_queue.hpp` / `render_fence.hpp` / `input_snapshot.hpp` / `engine_runtime_context.hpp`），
+探针层 16、验收代码层 6；另有 `scripts/check_layering.ps1`
 检查层依赖方向。规则见 `engine/cmake/README.md`。
 
 ## 状态与演进（第 16–22 轮 → P1a）

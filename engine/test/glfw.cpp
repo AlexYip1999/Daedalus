@@ -1,6 +1,4 @@
 #include "runtime/engine.hpp"
-#include "runtime/context/engine_context.hpp"
-#include "runtime/window/glfw_window.hpp"
 
 // ─────────────────────────────────────────────────────────────────────
 // 最小宿主接入示例
@@ -23,22 +21,14 @@
 class MinimalContext : public Daedalus::EngineRuntimeContext
 {
 public:
-    void StartSystems() override
+    // P5b：窗口归 Engine 所有，内容不再自己建窗口。这里只留一个空实现，
+    // 证明"内容只需实现生命周期钩子就能跑起来"。
+    void StartSystems(void* /*native_window*/, uint16_t /*width*/, uint16_t /*height*/) override
     {
-        Daedalus::EngineRuntimeContext::StartSystems();
-
-        window_system = std::make_unique<Daedalus::GlfwWindow>();
-
-        Daedalus::WindowCreateInfo info;
-        info.width = 1280;
-        info.height = 720;
-        info.title = "Daedalus - host loop";
-        window_system->Initialize(info);
     }
 
     void ShutdownSystems() override
     {
-        window_system->ShutdownSystem();
     }
 };
 
