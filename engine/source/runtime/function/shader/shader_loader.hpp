@@ -22,8 +22,8 @@ namespace Daedalus::Shader
 // 只认一种会让管线在换编译参数后莫名失效。
 //
 // 【SPIR-V 是给 Vulkan 后端的】
-// 同一份 HLSL 用 `dxc -spirv` 能编出 SPIR-V（见 CMakeLists 的
-// acorn_compile_spirv）。所以两个后端共用一份着色器源码 ——
+// 同一份 HLSL 用 `dxc -spirv` 能编出 SPIR-V（见 runtime/CMakeLists.txt 的
+// Daedalus_compile_spirv）。所以两个后端共用一份着色器源码 ——
 // 这一点对"证伪抽象边界"很重要：如果两个后端要两份源码，
 // "着色器接口是否中立"这个问题就被绕过去了。
 //

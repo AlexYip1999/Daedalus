@@ -6,7 +6,7 @@
 // 不得出现任何后端类型（ID3D12* / D3D12_* / Vk* / VK_*），不得 include 后端头文件。
 // 上层代码只认识这里定义的 Handle、枚举与 POD 结构体。
 //
-// 对应的架构决策见 rendering-pipeline-design.md 第 2 节：
+// 对应的架构决策见 docs/rendering-pipeline-design.md 第 2 节：
 //   决策 1  Handle{index, generation} 取代引用计数指针
 //   决策 7  DeviceCaps 取代 #if PLATFORM_ 能力分支
 //

@@ -154,6 +154,22 @@ struct D3D12SwapChain
     bool vsync{true};
     bool allow_tearing{false};
 
+    // ── 创建时用的 flags。**ResizeBuffers 必须传一模一样的**────────
+    //
+    // 【为什么单独存一份，而不是每次现算】
+    // `ResizeBuffers` 的 Flags 参数语义是"新交换链的 flags"，**不是增量**。
+    // 传少了就会静默地把创建时的 flag 丢掉 —— 不报错，只是行为变了。
+    //
+    // 原来那里是现算的 `allow_tearing && !vsync ? ALLOW_TEARING : 0`，
+    // 于是**将来**加任何一个创建期 flag 都会在第一次 resize 之后消失。
+    // 把创建时真正用过的值存下来，两处就不可能分叉。
+    //
+    // 【它是怎么被发现的】排查退出崩溃时试过加
+    // `FRAME_LATENCY_WAITABLE_OBJECT` —— 那个实验失败了（见
+    // d3d12_swapchain.cpp 里 `swap_desc.Flags` 处的完整记录），
+    // 但它顺带暴露了这个隐患：一旦有创建期 flag，现算就会丢。
+    UINT create_flags{0};
+
     // 本交换链在 m_swap_chains 里的下标。
     // 后备缓冲条目要用它反查"我属于哪个交换链"——把一个句柄解析成条目之后，
     // 还能沿条目回到交换链（例如 Present、Resize 需要知道链的配置）。
@@ -652,6 +668,69 @@ private:
     // 这就是为什么不需要 UE 那种全局 MPMC 收尸队列 —— 见设计文档决策 1、2。
     void RetireObject(std::function<void()>&& deleter);
     void CollectRetiredObjects(uint32_t frame_slot);
+
+    // ─────────────────────────────────────────────────────────────────
+    // 排空命令队列：等**包括 Present 在内**的全部工作结束
+    //
+    // 【为什么 WaitIdle() 不够 —— 这是一个真实存在的覆盖缺口】
+    //
+    // `EndFrame` 的顺序是「提交 → **Signal** → Present」，而不是
+    // 「提交 → Present → Signal」。那个顺序对帧循环是**正确的**：
+    // Signal 记录的是"这个 slot 的 GPU 工作到哪了"，放在 Present 之前，
+    // BeginFrame 等本 slot 时就不会顺带把呈现也等了，N-buffering 的
+    // CPU/GPU 重叠才成立（见 EndFrame 第 ⑥ 步的说明）。
+    //
+    // 代价是：**我们的 fence 从来不覆盖 Present。**
+    // 于是 `WaitIdle()` 返回时，Present 的内部收尾可能仍在进行 ——
+    // 而 Present 是 DXGI 的操作，它同样引用后台缓冲。
+    //
+    // 在那之后销毁交换链，DXGI 释放后台缓冲时会发现"资源仍在使用"，
+    // 报 CORRUPTION 并直接终止进程（退出码 2173）。这正是退出崩溃的形态。
+    //
+    // 【为什么"再 Signal 一次并等待"能覆盖它】
+    // `ID3D12CommandQueue::Signal` 是**队列有序**的：它排在已经入队的
+    // Present 之后。所以这一次 Signal 完成，就意味着队列前面的东西
+    // —— 包括 Present —— 都已经处理完。
+    //
+    // 这正是 `known-issue-dxgi-teardown.md` 里"建议的下一步"第 4 条说的
+    // "加一次 Signal + 等待"，此前一直没做。它**不需要**额外的 DXGI flag，
+    // 所以也就不会再碰 `ResizeBuffers` 那条被上一次实验弄坏的路径。
+    // ─────────────────────────────────────────────────────────────────
+    void DrainQueue();
+
+    // ─────────────────────────────────────────────────────────────────
+    // 释放交换链持有的后备缓冲引用
+    //
+    // 【为什么它必须是一个单独的函数】
+    //
+    // 后备缓冲的条目住在纹理池里（`back_buffer_handles` 存的是它们的句柄），
+    // 而条目里的 `ComPtr<ID3D12Resource>` **持有 DXGI 资源的引用**。
+    // 只把句柄数组 `clear()` 而不 Release 条目，等价于"只释放了引用的一部分"，
+    // DXGI 会看到引用计数不为零。
+    //
+    // 【这里曾经漏了一处，而它的表现极难归因】
+    //
+    // 这段逻辑原本只写在 `ResizeSwapChain` 里，`DestroySwapChain` 没有 ——
+    // 因为 `rhi_clear` 这类程序**从不 resize**，那条路径从来没被执行过，
+    // 所以漏项也从来没被发现。
+    //
+    // 直到在调试器里拿到完整托管栈，才看清它的真实形态：
+    //
+    //     D3D12TextureEntry::~D3D12TextureEntry        <- 崩溃点在这里
+    //     ResourcePool<D3D12TextureEntry,TextureTag>::~ResourcePool
+    //     D3D12Device::D3D12ResourcePools::~D3D12ResourcePools
+    //     D3D12Device::~D3D12Device
+    //     Device::Destroy
+    //
+    // 也就是说：后备缓冲的引用一直活到**设备析构**，比交换链本身还晚。
+    // 交换链早在 `DestroySwapChain` 交给退役队列、`Shutdown` 清空队列时就没了，
+    // 而纹理池条目的 `ComPtr` 直到设备析构才释放。
+    //
+    // 【提取成一个函数的意义】"释放引用"是一份**清单**（见 ResizeSwapChain
+    // 上方那段注释），而清单抄成两份就会漏项。一处实现、两处调用，
+    // 是让这份清单不可能再分叉的唯一办法。
+    // ─────────────────────────────────────────────────────────────────
+    void ReleaseBackBufferReferences(D3D12SwapChain& chain);
 
 private:
     // ── 核心对象 ────────────────────────────────────────────────

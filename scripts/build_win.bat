@@ -18,8 +18,25 @@ REM    Chinese lives in README.md instead.
 REM
 REM  Platform detection is automatic (see the root CMakeLists.txt), so
 REM  -DPLATFORM_WINDOWS=ON is no longer needed.
+REM
+REM  MOVED: this used to live at the repository root. Every path below is
+REM  relative to the ROOT, so the first thing it does is go back there --
+REM  which makes it work no matter which directory you invoke it from.
 REM =====================================================================
 setlocal
+
+REM ---------------------------------------------------------------------
+REM  Go to the repository root (this file lives in the scripts folder).
+REM
+REM  Without this, running it from another directory would build the WRONG
+REM  tree (or fail on a missing path) -- and "silently builds the wrong
+REM  thing" is the worse of those two outcomes.
+REM ---------------------------------------------------------------------
+pushd "%~dp0.."
+if errorlevel 1 (
+    echo [build] ERROR: could not enter the repository root from "%~dp0.."
+    exit /b 1
+)
 
 REM ---------------------------------------------------------------------
 REM  Clear the broken VCTargetsPath user environment variable.
@@ -121,5 +138,12 @@ echo [build]       that cannot fail. Once the swapchain is implemented, run:
 echo.
 echo [build]   powershell -File engine\test\run_m2_acceptance.ps1 -ClearExe build\bin\rhi_clear.exe
 echo.
+
+REM Pairs with the pushd at the top. It only matters when this script is
+REM invoked from an interactive cmd session (pushd maps a temporary drive);
+REM the exit /b failure paths skip it, and cmd.exe restores the current
+REM directory by itself when a batch file returns -- so there is no need
+REM to repeat it on every error path.
+popd
 
 endlocal

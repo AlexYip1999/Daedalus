@@ -1,5 +1,18 @@
 # RHI 抽象边界检查（engine/cmake/check_rhi_boundary.ps1）
 
+> **脚本放在哪，以及为什么不是"全放一个目录"**
+>
+> 仓库里有 5 个脚本，它们**不属于同一类**，所以没有统一收进一个 `scripts/`：
+>
+> | 脚本 | 位置 | 为什么在那里 |
+> |---|---|---|
+> | `check_rhi_boundary.ps1` | `engine/cmake/` | 它是**构建系统的一部分** —— 由 `runtime/CMakeLists.txt` 的两个自定义目标调用，另有 9 处引用来自 RHI 源码与文档。搬走等于把一个构建规则放到离它执行的地方最远处 |
+> | `run_m2_acceptance.ps1` / `run_selftest.ps1` | `engine/test/` | 它们是**验收驱动**，驱动的是同目录的 `rhi_probe.cpp` / `rhi_clear.cpp`。测试与它的驱动住在一起 |
+> | `build_win.bat` / `build_linux.sh` | **`scripts/`** | 这两个才是真正的"工具脚本"：从仓库根调用、与代码无结构关系。根目录原来因此多出两个文件，现在只剩 `CMakeLists.txt` 与 `README.md` |
+>
+> 两个构建脚本会先 `cd` 回仓库根（它们所有路径都相对根），
+> 所以在任何目录下调用都能工作。
+
 脚本有**两层**，规则强度不同，因为职责不同。
 
 ## 第一层：公共层（`-Layer renderer`，默认）
@@ -19,7 +32,7 @@
 ### 为什么要有这条检查
 
 本项目的设计策略是「**抽象边界现在定死，抽象机制最后再定**」
-（见 `rendering-pipeline-design.md` 第 0 节）。这个策略成立的前提是
+（见 `docs/rendering-pipeline-design.md` 第 0 节）。这个策略成立的前提是
 边界真的守得住。靠自觉守不住 —— 写 D3D12 代码时顺手加一个
 `ID3D12Resource*` 参数太自然了。
 

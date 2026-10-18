@@ -276,7 +276,23 @@ int main(int argc, char* argv[])
     // 最后销毁窗口。
     // 反过来的话，设备析构时可能还在引用一个已经被销毁的窗口 ——
     // 这是退出时崩溃最常见的原因。
+    //
+    // 【下面每一行都必须 fflush】
+    //
+    // 这两条打印恰好落在"已知会崩的拆除路径"上，而 stdout 是**块缓冲**的：
+    // 进程被 D3D12 运行时直接终止时，缓冲区里没刷出去的内容会整个丢掉。
+    //
+    // 实测后果：`shutting down` 与 `live_buffers=` 两行**都不出现**，
+    // 于是排查时看到的最后一条输出是第 900 帧的 FPS ——
+    // 一个完全无害的位置。而"这两行到底打没打出来"恰恰是判断
+    // "崩溃发生在 DestroySwapChain 之前还是之后"的唯一依据。
+    //
+    // 上面 FPS 那行的 fflush 是早就有的，所以它能活下来；
+    // 这里漏了，于是把最需要的信息丢了。
+    // 这与 known-issue-dxgi-teardown.md 里那条教训是同一件事：
+    // **崩溃路径上的输出必须显式刷新。**
     std::printf("\n[clear] shutting down after %u frames\n", frame_index);
+    std::fflush(stdout);
 
     if (swap_chain_ready)
     {
@@ -288,6 +304,10 @@ int main(int argc, char* argv[])
                 static_cast<unsigned long long>(stats.live_buffer_count),
                 static_cast<unsigned long long>(stats.live_texture_count),
                 static_cast<unsigned long long>(stats.pending_retire_count));
+    // 这一行是判断"后备缓冲引用有没有被释放干净"的**唯一探针**：
+    // 交换链已销毁之后 live_textures 应当是 0。不是 0 就说明纹理池里
+    // 还留着条目，而它们会在设备析构时才释放 —— 那正是退出崩溃的位置。
+    std::fflush(stdout);
 
     Daedalus::RHI::Device::Destroy(device);
     window->ShutdownSystem();

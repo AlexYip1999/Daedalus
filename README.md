@@ -18,10 +18,13 @@ git 子模块（glfw / imgui / json）会由构建脚本自动拉取。
 ### 一键构建（Windows）
 
 ```bat
-build_win.bat
+scripts\build_win.bat
 ```
 
-Linux：`build_linux.sh`（D3D12 后端仅 Windows；Linux 上目前只能构建到窗口系统与 RHI 公共层）。
+Linux：`scripts/build_linux.sh`（D3D12 后端仅 Windows；Linux 上目前只能构建到窗口系统与 RHI 公共层）。
+
+两个脚本都会**先回到仓库根目录**再干活（它们住在 `scripts/`，而所有路径都是相对根的），
+所以在任何目录下调用都可以。
 
 ### 手动构建
 
@@ -32,36 +35,56 @@ cmake --build build --config Debug
 
 平台由 `CMAKE_SYSTEM_NAME` 自动判定，不需要传 `-DPLATFORM_WINDOWS=ON`。
 
-### ⚠️ 已知环境问题：`VCTargetsPath` 被污染
+### `VCTargetsPath` 污染：**已于 2026-09 根除**
 
-本机用户级环境变量 `VCTargetsPath` 的值末尾多了一个引号和 ` /M`：
+> **如果你在这台机器上重新遇到 `MSB4102: Illegal characters in path`，
+> 先跑这一条确认变量真的没了：**
+>
+> ```powershell
+> [Environment]::GetEnvironmentVariable('VCTargetsPath','User')
+> ```
+>
+> 返回空 = 已根除；返回带 `" /M` 的值 = 它又回来了，见下面的历史。
+
+**曾经的症状。** 本机用户级环境变量 `VCTargetsPath` 的值末尾多了一个引号和 ` /M`：
 
 ```
 C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Microsoft\VC\v170" /M
 ```
 
-这会让 **任何** CMake + Visual Studio 工程配置失败：
+这会让**任何**直接调用 MSBuild 的工具构建失败：
 
 ```
-CMake Error at CMakeLists.txt:2 (project):
-  Failed to run MSBuild command ...
-  error MSB4102: The value "...\v170" /M \Microsoft.Cpp.Default.props"
-                 of the "Project" attribute in element <Import> is invalid.
+error MSB4102: The value "...\v170" /M \Microsoft.Cpp.Default.props"
+               of the "Project" attribute in element <Import> is invalid.
 ```
 
-**临时规避**：`build_win.bat` 已在进程内清除它。
+**为什么它特别难缠 —— 值得记下来。** 它不是"构建失败"，而是
+**"只有真正去构建的时候才失败"**：CMake 配置可能成功（CMake 自己的
+探测走的是另一条路），`.sln`/`.vcxproj` 也照常生成，于是仓库看起来
+一切正常。直到某个工具拿着这些工程文件去调 MSBuild ——
+Rider 的构建、Visual Studio 的构建、手敲 `MSBuild.exe` —— 才会炸。
 
-**根治**（推荐，它是 VS2019 时代的遗留物，VS2022 不需要手工设置）：
+所以它的表现是**"Rider 报了一堆 MSB4102"**，而根因在一个与 Rider
+毫无关系的环境变量上。本项目为此走的弯路：先怀疑 CMake 生成物，
+再怀疑 `WIN32_EXECUTABLE`，最后才去看环境变量。**报错出现的层
+不等于原因所在的层。**
 
-```
-控制面板 → 系统 → 高级系统设置 → 环境变量 → 删除用户变量 VCTargetsPath
-```
-
-或者用一条命令（需要重开终端才生效）：
+**根除方式**（2026-09 已执行）：
 
 ```powershell
 [Environment]::SetEnvironmentVariable('VCTargetsPath', $null, 'User')
 ```
+
+它是 VS2019 时代的遗留物，VS2022 不需要手工设置这个变量。
+机器级（Machine）从来是空的，用户级（User）才是来源。
+
+**注意：已运行的进程不会感知这次修改。** 环境变量在进程启动时被复制，
+所以当时已经开着的 Rider / 终端**仍然带着旧值**，必须重启它们。
+验证方式：在**新开的**终端里跑上面那条查询命令。
+
+**`build_win.bat` 仍然清它**（进程内），所以即使变量再次出现，
+命令行构建也不会受影响 —— 但依赖 MSBuild 的 IDE 会。
 
 ### 网络
 
@@ -80,9 +103,12 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 
 | 文档 | 内容 |
 |---|---|
-| [`rendering-pipeline-design.md`](rendering-pipeline-design.md) | **渲染管线架构设计与里程碑路线图**。先读这个。含 8 条关键设计决策、帧生命周期原则、接口草图、M0–M7 验收标准 |
+| [`docs/rendering-pipeline-design.md`](docs/rendering-pipeline-design.md) | **渲染管线架构设计与里程碑路线图**。先读这个。含 8 条关键设计决策、帧生命周期原则、接口草图、M0–M7 验收标准 |
+| [`docs/render-thread-design.md`](docs/render-thread-design.md) | **渲染线程设计**：UE 源码对照（含出处行号）+ 我们的形态（`FramePacket`、线程归属断言、fence）+ 四步落地。**它写明了我们与 UE 哪里不一样、为什么** |
 | [`docs/M2-getting-started.md`](docs/M2-getting-started.md) | **M2 开工指南**（当前里程碑）：要实现的函数清单、6 个必撞的坑、黑屏调试决策树、验收标准 |
-| [`ue-rhi-critique-and-mini-engine-design.md`](ue-rhi-critique-and-mini-engine-design.md) | UE RHI 的具体缺陷（含 Epic 官方文档一手引用）+ WebGPU / Diligent / Godot / Flax / The-Forge / bgfx 的设计经验 + 15 条可落地建议 |
+| [`docs/ue-critique-and-our-roadmap.md`](docs/ue-critique-and-our-roadmap.md) | UE 渲染框架的批评清单 → 我们的路线。从另一仓库的调研笔记搬运结论并映射到我们的状态 |
+| [`docs/renderer-layer-proposal.md`](docs/renderer-layer-proposal.md) | `renderer/` 层的接口提案与决策记录（§7 是多线程的预留设计，§9 是已定决策） |
+| [`docs/ue-rhi-critique-and-mini-engine-design.md`](docs/ue-rhi-critique-and-mini-engine-design.md) | UE RHI 的具体缺陷（含 Epic 官方文档一手引用）+ WebGPU / Diligent / Godot / Flax / The-Forge / bgfx 的设计经验 + 15 条可落地建议 |
 | [`engine/source/runtime/function/render/README.md`](engine/source/runtime/function/render/README.md) | 渲染层阅读指南：分层、依赖方向、硬性规则、文件速查、进度 |
 | [`engine/shader/README.md`](engine/shader/README.md) | 着色器：目录、构建、实测确认的三件事、**寄存器空间约定**（C++ 与 HLSL 唯一的契约） |
 | [`engine/cmake/README.md`](engine/cmake/README.md) | RHI 抽象边界检查的规则与实现（含两个踩过的坑） |

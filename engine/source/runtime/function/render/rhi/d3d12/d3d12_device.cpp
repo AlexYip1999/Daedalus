@@ -497,7 +497,17 @@ void D3D12Device::Shutdown()
     // 但它记录了引用过后背缓冲的命令，因此间接持有引用。
 
     // ① 等 GPU 停下
+    //
+    // 【两步，各有各的覆盖范围，缺一不可】
+    //   WaitIdle()  等我们自己的 fence —— 覆盖"提交的命令执行完了"
+    //   DrainQueue() 再 Signal 一次并等待 —— 覆盖 **Present**
+    //
+    // 后者是必需的：`EndFrame` 的 Signal 在 Present **之前**（那个顺序
+    // 对帧循环是对的，见 EndFrame 第 ⑥ 步），所以我们的 fence 从来不
+    // 覆盖 Present。少了这一步，销毁交换链时可能仍有 Present 在收尾。
+    // 完整说明见 d3d12_device.hpp 里的 DrainQueue。
     WaitIdle();
+    DrainQueue();
 
     // ①b 关闭命令列表，并把分配器**重置**（而不是释放）。
     //
@@ -1327,6 +1337,34 @@ bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst,
         std::fprintf(stderr, "[RHI][D3D12] texture upload '%s': did not complete\n", debug_name);
     }
     return ok;
+}
+
+void D3D12Device::DrainQueue()
+{
+    if (!m_command_queue || !m_frame_fence || !m_fence_event)
+    {
+        return;
+    }
+
+    // Signal 是队列有序的 —— 这一步排在已经入队的 Present 之后，
+    // 所以等它完成就等于等到"连 Present 都处理完了"。
+    // 见 d3d12_device.hpp 里 DrainQueue 的完整说明。
+    const uint64_t signal_value = m_next_fence_value++;
+    if (FAILED(m_command_queue->Signal(m_frame_fence.Get(), signal_value)))
+    {
+        std::fprintf(stderr, "[RHI][D3D12] DrainQueue: queue Signal failed\n");
+        return;
+    }
+
+    if (SUCCEEDED(m_frame_fence->SetEventOnCompletion(signal_value, m_fence_event)))
+    {
+        if (WaitForSingleObjectEx(m_fence_event, INFINITE, FALSE) != WAIT_OBJECT_0)
+        {
+            std::fprintf(stderr,
+                         "[RHI][D3D12] DrainQueue: waiting for fence %llu failed\n",
+                         static_cast<unsigned long long>(signal_value));
+        }
+    }
 }
 
 void D3D12Device::WaitIdle()

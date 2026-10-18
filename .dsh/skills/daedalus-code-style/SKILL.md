@@ -1,7 +1,7 @@
 ---
 name: Daedalus-code-style
-description: Daedalus/Daedalus 引擎的代码风格与注释规范。写这个仓库里任何 C++/CMake/PowerShell/HLSL 代码前先加载。涵盖文件头形态、分节线宽度、命名、注释该写什么（及不该写什么）、诊断输出前缀、探针与验收脚本的固定结构。Use when writing or reviewing any code in the Daedalus (Daedalus) engine repo.
-whenToUse: 在 Daedalus/Daedalus 仓库里新增或修改 C++、CMake、PowerShell、HLSL 文件时；review 他人改动是否符合本仓库风格时。
+description: Daedalus 引擎的代码风格与注释规范。写这个仓库里任何 C++/CMake/PowerShell/HLSL 代码前先加载。涵盖文件头形态、分节线宽度、命名、注释该写什么（及不该写什么）、诊断输出前缀、探针与验收脚本的固定结构。Use when writing or reviewing any code in the Daedalus engine repo.
+whenToUse: 在 Daedalus 仓库里新增或修改 C++、CMake、PowerShell、HLSL 文件时；review 他人改动是否符合本仓库风格时。
 ---
 
 # Daedalus 代码风格

@@ -13,6 +13,11 @@
 
 set -euo pipefail
 
+# Go to the repository root (this file lives in scripts/).
+# Every path below is relative to the root, so running this from elsewhere
+# would otherwise configure the wrong tree.
+cd "$(dirname "$(readlink -f "$0")")/.."
+
 echo "[build] updating submodules"
 git submodule update --init --recursive
 

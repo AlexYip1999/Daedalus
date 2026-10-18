@@ -180,20 +180,49 @@ int RunMilestoneCheck()
     // ⑧ 验证「请求未注册的后端」是干净失败而不是崩溃。
     //    这条测试看起来琐碎，但它是抽象层的边界测试：
     //    上层拿到 nullptr 就能明确报错，而不是链接期缺符号或运行期野指针。
+    //
+    // ─────────────────────────────────────────────────────────────────────
+    // 【这一段曾经用 Vulkan 来测，那个选择过期了 —— 值得记下来】
+    //
+    // 原来它请求的是 `BackendApi::Vulkan`，期望拿到 nullptr，并打印
+    // "Vulkan backend correctly reports unsupported"。
+    // 那在 **M5 之前**成立：Vulkan 后端还没实现、没注册。
+    //
+    // Vulkan 一实装，`InitializeRHI()` 就把它注册上了（见 rhi.cpp），
+    // 于是 `Device::Create(Vulkan)` 返回一个**合法设备**，这段立刻变成
+    // 必然失败 —— 而且失败它会**提前 return，连后面的着色器探针都不跑**。
+    //
+    // 后果是一整条链断掉：`build_win.bat` 检查的两个字符串
+    // （"milestone check done" 与 "shader-probe] OK"）都不会出现，
+    // 于是那个"一键构建并验证"的脚本必然报 FAILED。
+    //
+    // 【为什么会一直没被发现】`build_win.bat` 本身没有被任何检查覆盖 ——
+    // 它是**做检查的那个东西**，而"检查者的检查"这一层是空的。
+    // 这正是本项目元教训的又一次复现。
+    //
+    // 【修法：不再点名任何一个后端，而是用一个无效的枚举值】
+    // 这样这条测试就**独立于"当前实现了哪些后端"** ——
+    // 将来再加第三个后端也不会让它过期。
+    // 无效值会走 `ToString` 的兜底分支返回 "Unknown"，而后端查找失败 ——
+    // 正是要验的那条路径。
+    // ─────────────────────────────────────────────────────────────────────
     PrintHeader("negative test: requesting an unregistered backend");
     {
-        Daedalus::RHI::DeviceDesc vk_desc;
-        vk_desc.api = Daedalus::RHI::BackendApi::Vulkan;
-        Daedalus::RHI::Device* vk = Daedalus::RHI::Device::Create(vk_desc);
-        if (vk != nullptr)
+        const auto bogus_api = static_cast<Daedalus::RHI::BackendApi>(99);
+
+        Daedalus::RHI::DeviceDesc bogus_desc;
+        bogus_desc.api = bogus_api;
+        Daedalus::RHI::Device* bogus = Daedalus::RHI::Device::Create(bogus_desc);
+        if (bogus != nullptr)
         {
-            std::fprintf(stderr, "[probe] UNEXPECTED: Vulkan backend exists already\n");
-            Daedalus::RHI::Device::Destroy(vk);
+            std::fprintf(stderr,
+                         "[probe] UNEXPECTED: an unregistered backend returned a device\n");
+            Daedalus::RHI::Device::Destroy(bogus);
             Daedalus::RHI::Device::Destroy(device);
             window->ShutdownSystem();
             return 1;
         }
-        std::printf("[probe] OK: Vulkan backend correctly reports unsupported\n");
+        std::printf("[probe] OK: an unregistered backend correctly returns nullptr\n");
     }
 
     // ⑨ 清理。顺序：先销毁设备（内部 WaitIdle + 清空退役队列），再销毁窗口。

@@ -31,7 +31,7 @@
 ## 0. 先跑一遍现状，确认基线
 
 ```bat
-build_win.bat
+scripts\build_win.bat
 build\bin\rhi_probe.exe --swapchain-probe
 powershell -File engine\test\run_m2_acceptance.ps1 -ClearExe build\bin\rhi_clear.exe -ProbeExe build\bin\rhi_probe.exe
 ```
@@ -58,7 +58,7 @@ powershell -File engine\test\run_m2_acceptance.ps1 -ClearExe build\bin\rhi_clear
 
 ## 1. 你要实现的东西
 
-**脚手架已经写好了**：`engine/source/test/rhi_clear.cpp` —— 窗口创建、设备创建、
+**脚手架已经写好了**：`engine/test/rhi_clear.cpp` —— 窗口创建、设备创建、
 主循环、计时与帧统计、退出清理，以及**完整的一帧录制调用序列**（转状态 → 设目标
 → 清屏 → 转回呈现）。跑 `build\bin\rhi_clear.exe` 现在会打印：
 

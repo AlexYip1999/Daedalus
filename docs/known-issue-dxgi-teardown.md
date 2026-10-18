@@ -1,9 +1,165 @@
-# DXGI 交换链拆除：已知问题与排查记录
+# DXGI 交换链拆除：**已解决**
 
-> **状态：未解决。** 渲染路径全部可用（1000 帧 @120 FPS，清屏色随时间变化），
-> 但**退出/重建时的清理路径会崩**，退出码 `0x0000087D`（2173）。
-> 本文记录的是完整证据、已排除的假设、以及下一步该怎么查 ——
-> 避免重复劳动。
+> **状态：2026-09 已修复。** 所有 D3D12 探针退出码均为 **0**（此前除
+> `--backend-probe` 外全部是 2173）。验收脚本里那条"容忍 2173"的放行
+> 也已撤销 —— 留着它，回归会以 `[KNOWN]` 的形式静默通过。
+
+## 根因
+
+**`EndFrame` 的 fence Signal 在 Present 之前，所以 `WaitIdle()` 从来不覆盖 Present。**
+
+`EndFrame` 的顺序是「提交 → **Signal** → Present」。那个顺序本身是**正确的**，
+代码里也写明了理由：
+
+> Signal 记录的是"这个 slot 的 GPU 工作到哪了"。放在 Present 之前，
+> BeginFrame 等待本 slot 时就不会顺带把呈现也等了 —— 呈现本身带延迟
+> （尤其开了 vsync），等它会让 CPU 被无谓地拖住，N-buffering 的
+> CPU/GPU 重叠就白做了。
+
+代价是：**我们的 fence 永远不覆盖 Present。**
+
+而 `Present` 是 DXGI 的操作，**它同样引用后备缓冲**。所以 `WaitIdle()`
+返回时，Present 的内部收尾可能仍在进行；紧接着销毁交换链，DXGI 释放
+后备缓冲时看到"资源仍在使用"，报 CORRUPTION 并**直接终止进程**
+（退出码 2173 = 0x0000087D，没有任何可读错误）。
+
+## 修法
+
+`D3D12Device::DrainQueue()` —— 在 Present **之后**再 Signal 一次并等待：
+
+```cpp
+const uint64_t signal_value = m_next_fence_value++;
+m_command_queue->Signal(m_frame_fence.Get(), signal_value);
+m_frame_fence->SetEventOnCompletion(signal_value, m_fence_event);
+WaitForSingleObjectEx(m_fence_event, INFINITE, FALSE);
+```
+
+**为什么这样就够了**：`ID3D12CommandQueue::Signal` 是**队列有序**的 ——
+它排在已经入队的 Present 之后。所以这一次 Signal 完成，就意味着队列
+前面的东西（包括 Present）都已经处理完。
+
+调用点是 `ReleaseBackBufferReferences()` 的开头，而那是
+`ResizeSwapChain` 与 `DestroySwapChain` **共用**的入口 —— 放在共享入口里，
+"排空"就不可能只在其中一条路径上生效。
+
+它与 `WaitIdle()` 的分工是**互补的，缺一不可**：
+
+| | 覆盖 |
+|---|---|
+| `WaitIdle()` | 我们自己的 fence —— 提交的命令执行完了 |
+| `DrainQueue()` | 队列排空 —— **包括 Present** |
+
+## 这条缺陷为什么这么难查（值得留下）
+
+排查过程中"看起来都排除了"的原因，是**测量位置错了**：
+
+| 被排除的假设 | 为什么它其实是错的 |
+|---|---|
+| "后备缓冲被别人多握着" | 引用计数**实测干净**（= 2）。而这个测量足以让人相信"释放侧没问题"，于是把注意力引向别处 —— 但真正缺的不是"释放引用"，而是**等待** |
+| "销毁时还有 Present 在飞" | 这条**是对的**，但第一次试的方向是 DXGI 的 frame-latency waitable object，加了它之后 reset 反而崩得更早、resize 也坏了，于是它被当成"排除掉了"。实际上问题在**用什么手段等**，不在于"要不要等" |
+| 九个"次序"方向的假设 | 全都是在"谁先谁后"上试。而缺陷不在次序里，在一个**从来没被等过的操作**上 |
+
+> **教训：把"某个方向试过、失败了"当成"这个方向被排除了"，是危险的。**
+> 需要区分"这个方向错了"与"这次的手段不对"。
+
+## 参考：当年留下的排查记录
+
+下面是缺陷存在期间的原始记录，保留下来是因为**过程本身有价值** ——
+它记录了一个真实缺陷如何被九个错误的假设反复挡住。
+
+
+## 2026-09 更新：崩溃点已精确锁定，并排除了两大方向
+
+这一轮拿到了之前没有的东西，先把**结论**放前面：
+
+### 崩溃点：`chain.reset()` 内部
+
+在 `D3D12Device::Shutdown` 的每一步之间插了 `stderr + fflush` 探针，
+最后一条输出就是崩溃位置：
+
+```
+[shutdown] ENTER
+[shutdown] 1. WaitIdle done
+[shutdown]    1b. closing list / resetting allocator      ×2
+[shutdown] 1b. all frame slots closed + allocators reset
+[shutdown] 2a. draining retire queue (this is where the swap chain dies)
+[shutdown]     2a-i. about to run one retired deleter
+                          <- 之后没有任何输出
+```
+
+`2a-i` 与 `2a-ii` 之间只隔一个 `deleter()`，而那个 deleter 就是
+`chain.reset()`。所以**崩溃发生在交换链析构本身**，不在我们代码的其它位置。
+
+### 新拿到的测量：销毁那一刻后备缓冲的引用计数是干净的
+
+在释放完纹理池条目之后、`chain.reset()` 之前直接量：
+
+```
+[RHI][D3D12] DestroySwapChain: back_buffer[0] refcount=2 (2 means clean)
+[RHI][D3D12] DestroySwapChain: back_buffer[1] refcount=2
+[RHI][D3D12] DestroySwapChain: back_buffer[2] refcount=2
+```
+
+计数 2 = `GetBuffer` 的一次 + 探针 `AddRef` 的一次，也就是**没有别人握着**。
+
+> 这是本项目第一次在**销毁路径**上拿到这个数（之前只在 resize 路径上量过）。
+> 它把"谁还握着引用"从猜测变成了数字。
+
+### 因此被排除的两个方向
+
+| 方向 | 怎么排除的 |
+|---|---|
+| **"后备缓冲被别人多握着"** | 引用计数实测 = 2（干净）。所以下面那九个"次序"方向的假设，以及任何"某个对象忘了解引用"的假设，都不是本次的原因 |
+| **"销毁时还有 Present 在飞"**（本文档下面"建议的下一步"第 4 条） | 试过加 `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` + `SetMaximumFrameLatency(1)` + 销毁前 `WaitForSingleObject`。**等待成功返回**（没有超时），崩溃点不变。而且它还**弄坏了 resize 路径**，已完整撤回 |
+
+### 顺带修好的一个真缺陷（它不是本次崩溃的原因）
+
+`DestroySwapChain` **从不释放纹理池里那三个后备缓冲条目** ——
+那段代码只写在 `ResizeSwapChain` 里，而 `rhi_clear` 这类程序从不 resize，
+所以那条路径上的同一个缺陷没有任何东西去暴露它。
+
+后果：后备缓冲的引用活到**设备析构**，比交换链本身还晚。
+修法是提取 `ReleaseBackBufferReferences()`，两处共用一份"释放引用清单"。
+
+证据是 `rhi_clear` 打印的资源统计（这个数字以前根本看不到，见下）：
+
+```
+[clear] live_buffers=0 live_textures=0 pending_retire=1
+```
+
+**但这个修复并没有解决退出崩溃** —— 引用计数在它之后才是干净的，
+而崩溃依旧。两件事必须分开记，否则下一个人会以为修完了。
+
+### 还发现的第二个诊断缺陷
+
+`rhi_clear.cpp` 里 `"shutting down"` 与 `"live_buffers="` 两条 `printf`
+**没有 `fflush`**，而它们恰好落在会崩的拆除路径上 —— stdout 是块缓冲，
+进程被 D3D12 运行时直接终止时缓冲区内容整个丢掉。
+
+实测后果：排查时看到的最后一条输出是**第 900 帧的 FPS**，一个完全无害的
+位置。而"这两条到底打没打出来"恰恰是判断"崩溃在 `DestroySwapChain`
+之前还是之后"的唯一依据。已补 `fflush`。
+
+> 与下面"崩溃形态"一节里那条教训是同一件事：
+> **崩溃路径上的输出必须显式刷新。**
+
+### 下一步该查哪（收窄之后）
+
+上面两条排除把范围压得很小了。剩下的候选：
+
+1. **描述符堆的生命周期。** `rtv_heap.Reset()` 在 `ReleaseBackBufferReferences`
+   末尾调用，但堆里那些 RTV 描述符**是否真的被释放**没有验证过。
+   RTV 是对后备缓冲的视图，而视图持有引用 —— 值得量一次"堆释放前后
+   的引用计数"（现在的探针只量了资源那一侧）。
+2. **`ID3D12CommandQueue` 与交换链的绑定。** 交换链创建时把命令队列传给了
+   DXGI（`CreateSwapChainForHwnd` 的第一个参数）。队列在 `Shutdown` 的
+   第 ⑤ 步才释放，而交换链在第 2a 步就析构了 —— 这个**交叉**从没被验证过。
+   试：把 `m_command_queue.Reset()` 提到交换链析构之前。
+3. **对照官方样例。** 这一条一直没做。[D3D12HelloTriangle](https://github.com/microsoft/DirectX-Graphics-Samples)
+   有完整的退出路径。它是最可能一次到位的方向 —— 而且现在有了上面这些
+   测量，逐行对照会快得多。
+
+---
 
 ## 崩溃形态
 

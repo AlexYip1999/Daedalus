@@ -4,16 +4,23 @@
 
 ```
 engine/shader/
-├── glsl/                      历史遗留（M3 之前的学习代码）
-│   ├── simple_shader.vert/frag
-│   └── compile.bat
 └── hlsl/                      当前使用的着色器（D3D12 先行）
     ├── common.hlsli           ★ 寄存器空间约定 —— C++ 与 HLSL 之间唯一的契约
     ├── triangle.vert.hlsl     M3：用 SV_VertexID 生成三角形，不依赖任何 Buffer
-    └── triangle.frag.hlsl
+    ├── triangle.frag.hlsl
+    ├── cube.vert.hlsl         M4：读顶点缓冲 + 常量缓冲
+    ├── cube.frag.hlsl
+    ├── texture.vert.hlsl      M4 末：全屏四边形 + Texture2D.Sample
+    └── texture.frag.hlsl
 ```
 
-产物编译到 `build/shader/*.dxil`（不入库，`.gitignore` 已排除）。
+> **`glsl/` 已于 2026-09 删除。** 它是 M3 之前的学习代码，含一个 4.65 MB 的
+> `glslc.exe`。删除依据：**没有任何 CMake 目标引用它**（唯一调用者是它自带的
+> `compile.bat`），而 SPIR-V 现在由 `dxc -spirv` 从 HLSL 直接生成 ——
+> 一份源码两个后端，GLSL 那条路已经不需要了。
+> 内容在 git 历史里：`git show a477163:engine/shader/glsl/simple_shader.vert`。
+
+产物编译到 `build/shader/*.dxil` 与 `build/shader_spv/*.spv`（均不入库，`.gitignore` 已排除）。
 
 ## 构建
 

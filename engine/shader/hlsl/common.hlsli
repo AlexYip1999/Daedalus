@@ -3,7 +3,7 @@
 //
 // 【寄存器空间（register space）约定 —— 这是 C++ 与 HLSL 之间唯一的契约】
 //
-// 它必须与 RHI 侧的 set 分区表严格一致（见 rendering-pipeline-design.md 决策 4
+// 它必须与 RHI 侧的 set 分区表严格一致（见 docs/rendering-pipeline-design.md 决策 4
 // 与 rhi/descriptors.hpp 的 BindingSetSlot）：
 //
 //   space0  <-  set 0  每帧全局  相机矩阵、时间、光照

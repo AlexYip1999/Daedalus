@@ -36,8 +36,15 @@ MinSizeRel/
 # 着色器编译产物
 #
 # SPIR-V 与 DXIL 都是二进制，且完全由源码决定 —— 不入库。
-# 例外：engine/shader/glsl/*.spv 是历史遗留的已入库文件，
-# 等 M3 建立 HLSL 编译流程后一并清理。
+#
+# 【踩过的坑：这条规则曾经对两个文件完全不生效】
+# engine/shader/glsl/*.spv 在加这条规则之前就已经入库了，而
+# **.gitignore 只作用于未跟踪文件** —— 已跟踪文件无论规则怎么写都继续被跟踪。
+# 所以那两个 .spv 一直躺在仓库里，规则看上去在、实际没起作用。
+# 2026-09 用 `git rm --cached` 摘掉索引后才真正生效（随 glsl/ 目录一并删除）。
+#
+# 通用规则：加 ignore 规则时要问一句"这个文件现在是不是已经被跟踪了"，
+# 用 `git check-ignore -v <path>` 验证 —— 输出为空就说明规则没生效。
 # ─────────────────────────────────────────────────────────────────────
 *.spv
 *.dxil
@@ -49,7 +56,7 @@ MinSizeRel/
 #
 # 三个调研 agent 抓取下来的原始资料（The-Forge 的 IGraphics.h 全文等）。
 # 体积大、且可从上游重新获取，不入库；结论已固化进
-# ue-rhi-critique-and-mini-engine-design.md。
+# docs/ue-rhi-critique-and-mini-engine-design.md。
 # ─────────────────────────────────────────────────────────────────────
 theforge-research/
 

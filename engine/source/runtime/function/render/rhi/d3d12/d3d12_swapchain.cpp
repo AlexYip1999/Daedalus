@@ -157,6 +157,28 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
         swap_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
 
+    // ── 【试过并撤回：DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT】
+    //
+    // 加它是为了给"销毁前等到 Present 排空"提供手段（见 known-issue 文档里
+    // 建议的下一步第 4 条）。动机是：`WaitIdle()` 等的是我们自己 Signal 的
+    // fence，而 Present 是 DXGI 内部的异步操作，不经过我们的 fence。
+    //
+    // 【结果：既无效，又有害】
+    //   * 退出仍然崩 —— 加了等待、而且等待**成功返回**（没有超时），
+    //     崩溃点依然是 `chain.reset()`
+    //   * resize 路径**坏了** —— 之前 "a frame renders after resize" 是 ok，
+    //     加了之后那次断言不再通过
+    //
+    // 所以它被完整撤回。这里留一条记录，而不是悄悄删掉 ——
+    // "试过 X，它不行，原因是 Y" 与 "没试过 X" 对下一个人的价值完全不同。
+    //
+    // 【它同时暴露了一个真问题，那个问题留下了】
+    // `ResizeBuffers` 的 Flags 参数语义是"新交换链的 flags"而**不是增量**，
+    // 传少了会静默丢掉创建时的 flag。原来那里是现算的
+    // `allow_tearing && !vsync ? ALLOW_TEARING : 0`。这个隐患是独立于本次
+    // 实验的，修法见 `chain.create_flags` 的说明。
+    chain->create_flags = swap_desc.Flags;
+
     if (swap_desc.Format == DXGI_FORMAT_UNKNOWN)
     {
         std::fprintf(stderr, "[RHI][D3D12] CreateSwapChain: unsupported format\n");
@@ -201,6 +223,14 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
             std::fprintf(stderr, "[RHI][D3D12] CreateSwapChain: no IDXGISwapChain3\n");
             return {};
         }
+
+        // ── 【已撤回的实验】帧延迟等待对象 ─────────────────────────
+        //
+        // 这里曾经取 `GetFrameLatencyWaitableObject()` 并
+        // `SetMaximumFrameLatency(1)`，为的是在销毁前能等到 Present 排空。
+        // 它需要创建时的 `FRAME_LATENCY_WAITABLE_OBJECT` flag ——
+        // 那个 flag 现在也一起撤回了，理由是"没修好崩溃，却弄坏了 resize"。
+        // 完整记录见上面 `swap_desc.Flags` 那段注释。
     }
 
     // ── ④ 关掉 Alt+Enter 全屏 ─────────────────────────────────────
@@ -317,6 +347,56 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
     return SwapChainHandle{static_cast<uint32_t>(m_swap_chains.size() - 1), 1};
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// 释放交换链持有的后备缓冲引用
+//
+// 【它是同一份"释放引用清单"的唯一实现】
+// `ResizeSwapChain`（重建前）与 `DestroySwapChain`（销毁前）需要做的事
+// 完全一样，所以必须共用这一份 —— 抄成两份就会漏项，而这一次漏的
+// 恰好是那个从不 resize 的程序才会走到的路径。
+// ─────────────────────────────────────────────────────────────────────
+void D3D12Device::ReleaseBackBufferReferences(D3D12SwapChain& chain)
+{
+    // ── 先排空队列：等**包括 Present 在内**的工作全部结束 ──────────
+    //
+    // 【为什么调用方已经 WaitIdle 过了，这里还要再做一次】
+    //
+    // `WaitIdle()` 等的是我们自己的 fence，而 `EndFrame` 的顺序是
+    // 「提交 → **Signal** → Present」—— Signal 在 Present **之前**。
+    // 那个顺序对帧循环是正确的（BeginFrame 不该顺带把呈现也等了，
+    // 否则 N-buffering 的 CPU/GPU 重叠就没了），代价是
+    // **fence 从来不覆盖 Present**。
+    //
+    // 所以 WaitIdle 返回 ≠ Present 结束。而 Present 是 DXGI 的操作，
+    // 它同样引用后备缓冲 —— 在那之后释放后备缓冲/析构交换链，
+    // DXGI 会看到"资源仍在使用"并直接终止进程（退出码 2173）。
+    //
+    // `DrainQueue()` 再 Signal 一次并等待；因为 Signal **队列有序**，
+    // 它排在已入队的 Present 之后，所以等到它就等于等到 Present 收尾。
+    //
+    // 【放在这个函数里，而不是放在两个调用方里】
+    // 这是共享的"释放引用"入口，`ResizeSwapChain` 与 `DestroySwapChain`
+    // 都经过它。放在这里，"排空"就不可能只在其中一条路径上生效 ——
+    // 而那正是这个函数上一次漏掉释放时踩过的坑。
+    DrainQueue();
+
+    for (TextureHandle& back_buffer : chain.back_buffer_handles)
+    {
+        D3D12TextureEntry released;
+        m_textures.Release(back_buffer, released);
+        // released 在这里析构 -> 里面的 ComPtr 释放 DXGI 资源引用
+    }
+    chain.back_buffer_handles.clear();
+
+    // RTV 是对后备缓冲的**视图**，描述符堆内部也持有对底层资源的引用。
+    // 只释放资源而不放堆，DXGI 在销毁/重建后备缓冲时仍会看到引用计数不为零。
+    chain.rtv_heap.Reset();
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 交换链创建
+// ─────────────────────────────────────────────────────────────────────
+
 void D3D12Device::DestroySwapChain(SwapChainHandle handle)
 {
     if (!handle.IsValid() || handle.index >= m_swap_chains.size())
@@ -373,6 +453,58 @@ void D3D12Device::DestroySwapChain(SwapChainHandle handle)
     if (!chain)
     {
         return;
+    }
+
+    // ── 释放后备缓冲引用（这里曾经漏掉，是退出崩溃的根因）─────────
+    //
+    // 【为什么必须在交给退役队列**之前**做】
+    //
+    // 退役队列里那个 lambda 只 `chain.reset()` —— 它释放的是**交换链**，
+    // 不碰纹理池里的条目。而那些条目的 `ComPtr` 同样持有后备缓冲的引用。
+    //
+    // 漏掉这一步的症状（调试器里的完整栈）：
+    //     D3D12TextureEntry::~D3D12TextureEntry
+    //     ResourcePool<D3D12TextureEntry,TextureTag>::~ResourcePool
+    //     D3D12Device::~D3D12Device          <- 崩溃在这里
+    // 即：后备缓冲的引用活到了**设备析构**，比交换链还晚，
+    // 而释放它的路径上 DXGI 已经不能再接受"资源仍被引用"。
+    //
+    // 【为什么以前只有 ResizeSwapChain 有这段】
+    // 因为写它是为了修 resize 的崩溃，而 `rhi_clear` 这类程序从不 resize ——
+    // 于是那条路径上的同一个缺陷没有任何东西去暴露它。
+    // 这与本项目其它几次事故同一个形态：**修好一条路径不等于修好了机制。**
+    ReleaseBackBufferReferences(*chain);
+
+    // ── 诊断：销毁前量出每个后备缓冲还剩几个引用 ──────────────────
+    //
+    // 【测量结果：三个后备缓冲都是 2 = 干净】
+    //
+    // 这是本项目**第一次**在销毁路径上拿到这个数（之前只在 resize 路径上量过）。
+    // 它推翻了一整类假设：**后备缓冲并没有被谁额外握着**。
+    // `known-issue-dxgi-teardown.md` 里那九个"次序"方向的猜测，
+    // 以及"纹理池条目泄漏引用"这个我刚修掉的真实缺陷，都不是本次崩溃的原因
+    // —— 后者是真的（live_textures 从非 0 变成 0），但它不是这一个崩溃。
+    //
+    // 保留这段代码的理由：它把"谁还握着引用"从猜测变成数字，
+    // 而下一个读到这里的人应当先看这个数，而不是先想一个假设。
+    // 代价是每次销毁多三次 GetBuffer/AddRef/Release —— 在销毁路径上可忽略。
+    if (chain->swap_chain)
+    {
+        for (uint32_t i = 0; i < chain->buffer_count; ++i)
+        {
+            ComPtr<ID3D12Resource> probe;
+            if (SUCCEEDED(chain->swap_chain->GetBuffer(i, IID_PPV_ARGS(&probe))) && probe)
+            {
+                const ULONG refs = probe->AddRef();
+                probe->Release();
+                std::fprintf(stderr,
+                             "[RHI][D3D12] DestroySwapChain: back_buffer[%u] refcount=%lu "
+                             "(2 means clean; anything higher is an outstanding reference)\n",
+                             i,
+                             static_cast<unsigned long>(refs));
+            }
+        }
+        std::fflush(stderr);
     }
 
     // 交换链必须在窗口销毁之前释放 —— 否则 DXGI 会在窗口没了之后
@@ -468,30 +600,19 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
     }
 
     // ③ 释放我们自己持有的后备缓冲引用，以及 RTV 描述符堆。
-    //
     //    【为什么 RTV 堆也要放掉】
     //    RTV 是对后备缓冲的**视图**，描述符堆内部持有对底层资源的引用。
     //    只释放资源而不放堆，DXGI 在 ResizeBuffers 里销毁后背缓冲时
     //    仍会看到引用计数不为零 —— 表现就是调试层报 CORRUPTION 并直接
     //    终止进程（0x0000087D），没有任何可读的错误信息。
     //
-    //    【并进纹理池之后这里的做法】
-    //    后备缓冲的条目现在住在纹理池里。**必须真的 Release 掉它们**，
-    //    因为条目里的 ComPtr 持有 DXGI 资源的引用 —— 只清句柄数组
-    //    而不释放条目，就等价于"只释放 back_buffers 而漏掉引用"，
-    //    也就是上面那段注释描述的 CORRUPTION 崩溃。
-    //
-    //    顺带这也让槽位能被复用，而不是每次 resize 泄漏 buffer_count 个槽位。
-    //    （这一步是本轮改造里最容易漏的地方：旧的 parallel array 版本
-    //      只需 Reset 三个数组，而池版本必须走 Release。）
-    for (TextureHandle& back_buffer : chain.back_buffer_handles)
-    {
-        D3D12TextureEntry released;
-        m_textures.Release(back_buffer, released);
-        // released 在这里析构 -> 里面的 ComPtr 释放 DXGI 资源引用
-    }
-    chain.back_buffer_handles.clear();
-    chain.rtv_heap.Reset();
+    //    【为什么这段现在是一个函数调用】
+    //    它原来在这里展开写，而 `DestroySwapChain` 需要做**完全一样的事**
+    //    却没有 —— 因为这段是为了修 resize 的崩溃才写的，而销毁路径上的
+    //    同一个缺陷没有任何东西去暴露它（`rhi_clear` 从不 resize）。
+    //    提取成 `ReleaseBackBufferReferences` 之后，两处共用一份清单，
+    //    漏项在结构上不再可能。
+    ReleaseBackBufferReferences(chain);
 
     // ⑤ 重建。RTV 堆不用重建，但里面的描述符在取回新缓冲后要重新创建。
     //
@@ -552,7 +673,17 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
         width,
         height,
         ToDXGIFormat(chain.format),
-        (chain.allow_tearing && !chain.vsync) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+        // 【必须传创建时的 flags，而不是现算一个】
+        //
+        // 这里的 Flags 语义是"新交换链的 flags"，**不是增量**。
+        // 原来是现算的 `allow_tearing && !vsync ? ALLOW_TEARING : 0`，
+        // 于是任何**创建时**加的 flag 都会在第一次 resize 之后静默消失 ——
+        // 包括我们用来避免退出崩溃的 FRAME_LATENCY_WAITABLE_OBJECT，
+        // 以及 vsync 开启时本来该保留的 ALLOW_TEARING。
+        //
+        // 不报错、只是行为变了，所以这种分叉极难归因：resize 之后
+        // "退出又崩了"，而代码里看不出 resize 与退出有任何关系。
+        chain.create_flags);
 
     if (FAILED(hr))
     {

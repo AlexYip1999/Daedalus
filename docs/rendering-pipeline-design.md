@@ -1,6 +1,8 @@
 # Daedalus(Daedalus) 渲染管线架构设计
 
 > 配套文档：[ue-rhi-critique-and-mini-engine-design.md](./ue-rhi-critique-and-mini-engine-design.md)（UE RHI 批判 + 现代 RHI 层经验，含一手引用）
+> 本文于 2026-09 从仓库根移入 `docs/`，与其余设计文档归位。**文件名未变** ——
+> 代码注释与其余文档里按文件名指代本文的地方（共 5 处）因此不需要同步修改。
 > 本文只回答一件事：**Daedalus 的渲染层该怎么切、按什么顺序切、每刀切下去能学到什么。**
 
 ---

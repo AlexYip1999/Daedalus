@@ -151,8 +151,20 @@ else()
 endif()
 
 # 产物目录（.dxil 等）的路径要传给 C++，用于运行时定位着色器。
-# 用绝对路径而不是相对路径：工作目录由 EngineRuntimeContext 设成 ENGINE_ROOT_DIR，
-# 相对路径在不同启动方式下会指向不同地方，是"着色器加载失败"的常见原因。
+# **必须是绝对路径。**
+#
+# 【这一条的理由变了，而理由比结论重要】
+# 原来这里写的是"因为工作目录由 EngineRuntimeContext 设成 ENGINE_ROOT_DIR，
+# 相对路径在不同启动方式下会指向不同地方"。
+#
+# 那个 chdir **从来没有生效过**（详见 engine_context.hpp 里的完整记录：
+# 先是循环依赖的相对路径，后是只对测试目标定义的宏），所以真正让绝对路径
+# 成立的理由从来不是它，而是：**工作目录完全不可控。**
+# 从终端、从 IDE、从资源管理器启动，cwd 各不相同；将来双击发布版更是如此。
+#
+# 所以"用绝对路径"这条结论不变，但它不再依赖一个不存在的保障。
+# 这也解释了为什么那个 chdir 从没被发现有问题是**运气**：
+# 绝对路径让它一直不是必需品。
 target_compile_definitions(${TARGET_NAME} PRIVATE
     "Daedalus_SHADER_OUTPUT_DIR=\"${CMAKE_BINARY_DIR}/shader\"")
 
