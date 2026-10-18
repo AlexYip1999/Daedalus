@@ -202,17 +202,17 @@ void SceneContext::StartSystems()
     //     约 1/3 的概率卡死 —— 探针 15 分钟只用 1.2 秒 CPU、进程有响应、
     //     **没有任何输出、也没有超时**。可见窗口时同一个死锁只是偶发。
     //
-    // 【死锁机理（已定位到代码层）】
+    // 【死锁机理（已定位并修复）】
     // 渲染线程可能停在 `EngineRenderContext::ParkUntilResumed()` 里等
-    // `m_suspend_condition`；而 `StopRenderThread()` 走的是
+    // `m_suspend_condition`；而当时 `StopRenderThread()` 走的是
     // `ReturnAllCredits()` -> `RequestStop()` -> `Join()` —— 它唤醒的是
     // **队列那个条件变量**，不是挂起这个。于是 `Join()` 永远等不到线程退出。
     //
-    // 【修法（D24 的下一步）】两处原子化：
-    //   ① `ParkUntilResumed` 进入等待前要**在同一把锁下**复查
-    //      `m_queue.IsStopRequested()`（现在只写在谓词里，而谓词要等一次
-    //      唤醒才被求值 —— 没人唤醒它）
-    //   ② `RequestStop()` 之后要通知 `m_suspend_condition`
+    // 【修法（D24 ②，已落地）】两处原子化：
+    //   ① `ParkUntilResumed` 进入等待前在**同一把锁下**复查 stop；
+    //   ② `RequestStop()` 之后通知 `m_suspend_condition`。
+    // 见 `architecture-refactor-plan.md` §14 与 registry 的 D24 结案行。
+    // （P1a 删除信用机制后，这里的 `ReturnAllCredits()` 不再是流程的一部分。）
     //
     // 【在 D24 修好之前不加 `is_visible`】把一个偶发死锁变成稳定死锁
     // 不是改进，只是让症状更响。
@@ -393,6 +393,34 @@ bool SceneContext::OnSetupContent(
 bool SceneContext::OnSetupContentImpl(
     const Daedalus::Renderer::EngineRenderContext::SetupContext& setup)
 {
+    // ── 【P1c / C6：着色器格式必须由设备回答，而不是上层手填】────────
+    //
+    // 【修的是什么】`SceneDesc.shader_extension` 一直由调用方（探针 CLI）
+    // 按后端手填 "dxil"/"spv" —— 那是后端知识泄漏进上层。现在设备回答
+    // "我吃什么字节码"，上层拿它做**校验**；将来 shader_loader 直接用它
+    // 选文件，手填字段可以彻底删掉。
+    //
+    // 【为什么在 setup 回调里校验，而不是 InitializeScene 里】设备在
+    // setup 回调那一刻才存在（T4 的顺序），在那之前无法回答这个问题。
+    {
+        const Daedalus::RHI::ShaderBytecodeFormat device_format =
+            setup.device->GetShaderBytecodeFormat();
+        const char* expected_extension =
+            (device_format == Daedalus::RHI::ShaderBytecodeFormat::SPIRV) ? "spv" : "dxil";
+        const char* given_extension =
+            m_desc.shader_extension != nullptr ? m_desc.shader_extension : "<null>";
+        if (std::strcmp(given_extension, expected_extension) != 0)
+        {
+            std::fprintf(stderr,
+                         "[scene] FAILED: SceneDesc.shader_extension='%s' but the device "
+                         "produces '%s' bytecode (P1c/C6: the device is the source of truth)\n",
+                         given_extension,
+                         expected_extension);
+            m_last_error = "shader_extension does not match the device bytecode format";
+            return false;
+        }
+    }
+
     // 【顺序仍然是 Shaders -> Pipeline -> Objects -> Readback】
     // 与搬迁前逐字相同 —— 这一次改的是**在哪条线程、由谁调用**，
     // 不是创建顺序。判据因此是"像素逐字节不变"。
@@ -1406,14 +1434,26 @@ SceneContext::ReadbackResult SceneContext::ReadBackLastFrame()
     // 不等的话这里会读到**另一帧**（实测差 280 个像素，而两张图各自都是对的，
     // 只是帧号不同、动画角度不同）。那看起来像渲染 bug，实际是同步 bug。
     //
-    // `Immediate` 下这是一个空操作。
-    m_render.WaitForRenderedFrames(m_frame_index);
+    // 【P1d：从 "void 等待" 改成 "fence + WaitResult"】
+    // 旧接口只打印超时然后继续，于是调用方在"这一帧还没画完"时读图；
+    // 现在超时会返回非 Ok，回读直接放弃（`valid=false`），探针据此失败。
+    const Daedalus::Frame::RenderFence frame_fence = m_render.BeginFence();
+    const Daedalus::Frame::WaitResult frame_wait = m_render.WaitForFence(frame_fence);
+    if (!frame_wait.ok())
+    {
+        std::fprintf(stderr,
+                     "[scene] ReadBackLastFrame: WaitForFence(frames=%llu) failed: %s "
+                     "(waited %u ms) -- refusing to read a frame that was not rendered\n",
+                     static_cast<unsigned long long>(frame_wait.frame_number),
+                     Daedalus::Frame::ToString(frame_wait.status),
+                     frame_wait.waited_ms);
+        return result;
+    }
 
     // ── 【D09：等它画完之后，再取得独占】────────────────────────
     //
     // 【顺序是实测定下来的，不能反】第一版把 `SuspendRenderThread()`
-    // 放在 `WaitForRenderedFrames()` **之前**，理由听起来对（"先独占再等，
-    // 免得它继续跑"）。实测结果：
+    // 放在等待**之前**，理由听起来对（"先独占再等，免得它继续跑"）。实测结果：
     //
     //     WaitForRenderedFrames 每次都**超时**
     //     geometry 43699 → 43834（clear 877901 → 877766）
@@ -1428,17 +1468,29 @@ SceneContext::ReadbackResult SceneContext::ReadBackLastFrame()
     // 【为什么用 RAII 而不是在末尾配对调用】这个函数有**四个 return 点**
     // （两次失败早退 + 正常返回），而漏掉任何一处配对都会让渲染线程
     // **永久停住** —— 症状是挂起，不是报错。RAII 让"恢复"与作用域绑定，
-    // 于是它不可能被漏掉。
-    m_render.SuspendRenderThread();
+    // 于是它不可能被漏掉。P1d 起 `SuspendRenderThread()` 返回 bool：
+    // 没拿到独占就不能碰设备，直接放弃这次回读（以前会照样往下走）。
+    const bool suspended = m_render.SuspendRenderThread();
     struct RenderThreadResume
     {
         Daedalus::Renderer::EngineRenderContext* context;
+        bool active;
         ~RenderThreadResume()
         {
-            context->ResumeRenderThread();
+            if (active)
+            {
+                context->ResumeRenderThread();
+            }
         }
     };
-    const RenderThreadResume resume_guard{&m_render};
+    const RenderThreadResume resume_guard{&m_render, suspended};
+    if (!suspended)
+    {
+        std::fprintf(stderr,
+                     "[scene] ReadBackLastFrame: SuspendRenderThread() failed -- the caller does "
+                     "not have exclusive access to the device, so the readback is cancelled.\n");
+        return result;
+    }
 
     device->WaitIdle();
 

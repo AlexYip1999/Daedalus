@@ -412,6 +412,17 @@ Device::BufferInfo VulkanDevice::GetBufferInfo(BufferHandle handle) const
     return info;
 }
 
+void VulkanDevice::SetResourceState(BufferHandle handle, ResourceState state)
+{
+    // 【P1c / R-05：公共写入口】与 Texture 版同义：只更新记账、不插屏障。
+    // Vulkan 缓冲没有 layout，状态就是 `VulkanBufferEntry::state` 一处。
+    VulkanBufferEntry* entry = m_buffers.Get(handle);
+    if (entry != nullptr)
+    {
+        entry->state = state;
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // 映射
 //
@@ -562,6 +573,11 @@ TextureCopyRequirements VulkanDevice::QueryTextureCopyRequirements(const Texture
     const uint32_t tight_pitch = region.width * bytes_per_pixel;
     out.row_pitch = (region.desired_row_pitch != 0) ? region.desired_row_pitch : tight_pitch;
     out.total_bytes = static_cast<uint64_t>(out.row_pitch) * region.height * region.depth;
+
+    // 【P1c-1 / R-06：VkBufferImageCopy::bufferOffset 必须是 4 的倍数】
+    // 与 D3D12 的 512 相差 128 倍 —— 公共层必须能拿到这个数字，
+    // 否则同一段调用代码在两边只有一边能跑。
+    out.dst_offset_alignment = 4;
     return out;
 }
 

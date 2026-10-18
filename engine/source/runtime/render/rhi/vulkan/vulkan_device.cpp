@@ -736,30 +736,13 @@ void VulkanDevice::FillCaps(const DeviceDesc& desc)
     m_caps.max_cbv_srv_uav_descriptors = (std::min)(props.limits.maxDescriptorSetUniformBuffers,
                                                     props.limits.maxDescriptorSetStorageBuffers);
 
-    // ── timeline_fence：曾经写 true，而那是一个谎 ────────────────
+    // ── 【P1c：`timeline_fence` 已删除】────────────────────────────
     //
-    // 原文是 `m_caps.timeline_fence = true;  // Vulkan 1.2 起是核心`
-    // —— 那句话本身没错，Vulkan 1.2 确实把 timeline semaphore 进了核心。
-    // 但它回答的是"**设备有没有**"，而 DeviceCaps 要回答的是
-    // "**渲染层能不能用**"（见 types.hpp 里那段语义说明）。
-    //
-    // 而渲染层**用不了**，有两层原因：
-    //   ① `VulkanDevice::CreateFence` 是 NotImplemented
-    //   ② 更根本的：抽象层**根本没有等/发 fence 的操作** ——
-    //      CreateFence 之外一个都没有，所以即使实现了 ①，
-    //      返回的句柄也无从使用
-    //
-    // 也就是说这个字段在两个后端上都报 true，而其中 D3D12 那边
-    // **连赋值语句都没有** —— 它吃的是结构体的默认值 true。
-    // 一个默认为"能"的能力字段，就是一条没人做过的声明。
-    // （那个默认值现在也改成 false 了。）
-    //
-    // 【什么情况下它会变回 true】
-    // 接口上出现 SignalFence / WaitFence（或等价物），
-    // 且两个后端都实现。在那之前报 false 是唯一诚实的答案 ——
-    // 一条"硬件有但引擎用不了"的能力，对渲染层没有任何价值，
-    // 只会诱导它去调用一个没有实现的东西。
-    m_caps.timeline_fence = false;
+    // 这个字段曾经在两个后端上都报 true，而 `Device::CreateFence` 在两个
+    // 后端上都是 NotImplemented —— 于是一条"硬件有"的能力被误当成
+    // "渲染层能用"。P1c 把假能力字段与未实现接口一起删除了；
+    // 将来做用户级 fence 时，按 B2 四件套（契约/两后端实现/判据/注入）
+    // 一次引入，并且能力字段与接口必须同一次提交出现。
 
     m_caps.raytracing = false;  // 下面的扩展扫描会覆盖
     m_caps.mesh_shader = false;  // 同上
@@ -936,13 +919,13 @@ Device* VulkanDevice::CreateInstance(const DeviceDesc& desc)
                  "upload and creation-time layout), shaders, pipeline layouts, pipelines, bind "
                  "groups, samplers, render-target readback, standalone clear outside a pass, push "
                  "constants, debug naming, debug markers. "
-                 "NOT implemented = 1 item: user-level fences (CreateFence).\n");
-    // 【注意上面没有列 "fences" 之外的 fence 相关项】
-    // 帧内部的 fence（frame slot 的 in_flight、一次性提交的
-    // one_time_fence）**是两个后端都实现了的**，而且帧循环依赖它们。
-    // 没有实现的只有**用户级** FenceHandle —— 而抽象层目前也没有
-    // 等/发它的接口，所以它是一块还没接上的地方，不是一个坏掉的地方。
-    // 这两种情况在报错里必须分开说（见 Device::NotImplemented 的说明）。
+                 "NOT implemented = 0 item(s).\n");
+    // 【P1c：唯一那一项（用户级 fence）已随公共接口一起删除】
+    // 帧内部 fence（frame slot 的 in_flight、一次性提交的 one_time_fence）
+    // **两个后端都实现了**，帧循环依赖它们；被删的是"公共层没有
+    // Signal/Wait、两个后端都是 NotImplemented"的那一块假接口。
+    // 将来实现用户级 fence 时，这条 NOTE 的 N 会从 0 变回 1 —— 而那一次
+    // 必须是"能力字段 + 接口 + 两后端实现"同一次提交。
 
     return device.release();
 }
@@ -1232,14 +1215,12 @@ uint32_t VulkanDevice::GetFrameIndex() const
 //         DestroySwapChain / ResizeSwapChain / GetCurrentBackBuffer /
 //         GetTextureInfo / SetResourceState
 //
-// 留在本文件的：设备创建与能力查询，以及**尚未实现的资源创建**。
+// 留在本文件的：设备创建与能力查询。
 
-// 尚未实现的资源创建（只有 fence 还没有）
-FenceHandle VulkanDevice::CreateFence(uint64_t)
-{
-    NotImplemented("CreateFence");
-    return {};
-}
+// 【P1c：`CreateFence` / `Destroy(FenceHandle)` 已删除】
+// 它们唯一的职责是打印 NotImplemented / NotCreatedYet —— 而公共层既没有
+// SignalFence 也没有 WaitFence，拿到句柄也无法使用。按 B4 删除，
+// 将来与这两个操作 + `DeviceCaps` 能力位一起按 B2 四件套引入。
 
 // 【本文件已不再包含缓冲 / 管线 / 纹理 / BindGroup 的实现，它们分到了各自的文件】
 //   vulkan_buffer.cpp     CreateBuffer / GetBufferInfo / Map / Unmap /
@@ -1260,29 +1241,11 @@ FenceHandle VulkanDevice::CreateFence(uint64_t)
 // GetTextureInfo 与 SetResourceState 已移到 vulkan_swapchain.cpp ——
 // 它们要读交换链的尺寸与呈现路径。
 
-// 资源销毁：这一组要分清"没实现"与"没有可释放的"。
-//
-// fence 的 Create* 还是 NotImplemented（返回空句柄），
-// 所以**不可能有合法的句柄流到这里** —— 也就是说这里确实
-// "没有可释放的东西"，不是"没实现销毁"。
-//
-// 【措辞随实现进度更新】着色器 / 管线 / 布局 / BindGroup / 纹理的
-// Create* 现在是真实现的，所以它们的 Destroy 也真实现了 ——
-// 前三个在 vulkan_pipeline.cpp，其余两个在 vulkan_bind_group.cpp
-// 与 vulkan_texture.cpp。留着旧措辞会让"哪些能用"变得不可信
-// （而那正是缺陷 11 的成因）。
-void VulkanDevice::Destroy(FenceHandle handle)
-{
-    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
-                                                     m_render_owner,
-                                                     m_render_stopped,
-                                                     "Destroy(FenceHandle)"))
-    {
-        return;
-    }
-    (void)handle;
-    NotCreatedYet("Destroy(fence)");
-}
+// 【P1c：这一组"资源销毁"已不存在】
+// 它原来只有 `Destroy(FenceHandle)` 一个函数，职责是打印"没有可释放的"。
+// 用户级 fence 从公共接口删除后，本文件不再有任何 Destroy 重载 ——
+// 着色器/管线/布局/BindGroup/纹理的销毁都在各自的文件里（见上面清单）。
+// 不要为了"对称"再在这里放一个空实现：空实现会让"销毁成功"看起来像真的。
 
 // 【采样器的 Create / Destroy / SetObjectName 已移到 vulkan_sampler.cpp】
 //
@@ -1482,9 +1445,90 @@ bool VulkanDevice::EndDebugLabel(VkCommandBuffer buffer) const
 // ─────────────────────────────────────────────────────────────────────
 // 注册
 // ─────────────────────────────────────────────────────────────────────
+namespace
+{
+// 【P1c / C3】无设备适配器枚举。
+// Vulkan 的枚举接口挂在 instance 上，所以这里临时建一个最小 instance，
+// 枚举完立即销毁。与 `VulkanDevice::EnumerateAdapters()`（成员、只打印）
+// 共用同一套步骤，但返回公共结构。
+uint32_t EnumerateVulkanAdapterInfos(AdapterInfo* out, uint32_t capacity)
+{
+    VkApplicationInfo app_info{};
+    app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app_info.pApplicationName = "Daedalus Adapter Enumeration";
+    app_info.apiVersion = VK_API_VERSION_1_3;
+
+    VkInstanceCreateInfo create_info{};
+    create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    create_info.pApplicationInfo = &app_info;
+
+    VkInstance instance = VK_NULL_HANDLE;
+    if (vkCreateInstance(&create_info, nullptr, &instance) != VK_SUCCESS)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] EnumerateAdapters: vkCreateInstance failed\n");
+        return 0;
+    }
+
+    uint32_t count = 0;
+    if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || count == 0)
+    {
+        vkDestroyInstance(instance, nullptr);
+        return 0;
+    }
+
+    std::vector<VkPhysicalDevice> devices(count);
+    if (vkEnumeratePhysicalDevices(instance, &count, devices.data()) != VK_SUCCESS)
+    {
+        vkDestroyInstance(instance, nullptr);
+        return 0;
+    }
+
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (out == nullptr || i >= capacity)
+        {
+            continue;
+        }
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(devices[i], &props);
+
+        VkPhysicalDeviceMemoryProperties memory{};
+        vkGetPhysicalDeviceMemoryProperties(devices[i], &memory);
+        uint64_t local = 0;
+        for (uint32_t h = 0; h < memory.memoryHeapCount; ++h)
+        {
+            if ((memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0)
+            {
+                local += memory.memoryHeaps[h].size;
+            }
+        }
+
+        AdapterInfo& info = out[i];
+        info = AdapterInfo{};
+        info.index = i;
+        std::snprintf(info.name, sizeof(info.name), "%s", props.deviceName);
+        info.vendor_id = props.vendorID;
+        info.device_id = props.deviceID;
+        info.dedicated_video_memory = local;
+        info.is_software = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+        info.is_valid = info.name[0] != '\0';
+    }
+
+    vkDestroyInstance(instance, nullptr);
+    return count;
+}
+}  // namespace
+
 void Backend::RegisterVulkan()
 {
     Device::RegisterBackend(BackendApi::Vulkan, "Vulkan", &VulkanDevice::CreateInstance);
+    Device::RegisterAdapterEnumerator(BackendApi::Vulkan, &EnumerateVulkanAdapterInfos);
+}
+
+ShaderBytecodeFormat VulkanDevice::GetShaderBytecodeFormat() const
+{
+    // 【P1c / C6】Vulkan 构建产出 SPIR-V（glslang / dxc -spirv）。
+    return ShaderBytecodeFormat::SPIRV;
 }
 
 }  // namespace Daedalus::RHI

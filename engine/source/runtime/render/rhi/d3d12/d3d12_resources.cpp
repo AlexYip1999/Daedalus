@@ -166,16 +166,6 @@ D3D12SamplerEntry* D3D12Device::GetSamplerEntry(SamplerHandle handle)
 //
 // 创建完之后建议给 root signature 命名（SetName），调试层报错时能直接看到名字。
 // ─────────────────────────────────────────────────────────────────────
-FenceHandle D3D12Device::CreateFence(uint64_t initial_value)
-{
-    (void)initial_value;
-    // TODO(M4)：用户级 fence（不同于帧 fence）。
-    // 用途是让上层能表达「上传完成后再用这个资源」这类依赖。
-    // 单队列阶段可以先不实现 —— 帧 fence 已经覆盖了主要需求。
-    Daedalus_NOT_IMPL("CreateFence");
-    return {};
-}
-
 // ─────────────────────────────────────────────────────────────────────
 // 资源查询
 //
@@ -477,28 +467,10 @@ void D3D12Device::Destroy(BindGroupHandle handle)
     // 描述符区间同样属于持久区，回收留待分配器支持释放时一并处理。
 }
 
-void D3D12Device::Destroy(FenceHandle handle)
-{
-    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
-                                                     m_render_owner,
-                                                     m_render_stopped,
-                                                     "Destroy(FenceHandle)"))
-    {
-        return;
-    }
-    // 用户级 fence 还没实现（CreateFence 是存根），所以这里只报一次。
-    // 【为什么仍然写出来】留空会让"销毁了一个 fence"看起来成功了。
-    std::fprintf(stderr,
-                 "[RHI][D3D12] Destroy(fence): user fences are not implemented yet "
-                 "(idx=%u gen=%u)\n",
-                 handle.index,
-                 handle.generation);
-}
-
 // ─────────────────────────────────────────────────────────────────────
 // 命令列表获取
 // ─────────────────────────────────────────────────────────────────────
-CommandList* D3D12Device::GetCommandList(QueueType type)
+CommandList* D3D12Device::GetCommandList()
 {
     // 线程归属：命令列表属于帧，取它必须发生在所有者线程上。
     if (!DAEDALUS_REQUIRE_THREAD_AFFINITY(
@@ -507,10 +479,9 @@ CommandList* D3D12Device::GetCommandList(QueueType type)
         return nullptr;
     }
 
-    // 单队列阶段三类 queue 都返回同一个列表。
-    // 这不是偷懒：引入多队列时这里改成按 type 索引，上面的接口不用动 ——
-    // 这正是「抽象边界定死、抽象机制后定」的意义。
-    (void)type;
+    // ── 单命令列表（P1c）──
+    // 原来这里忽略 `QueueType` 参数并谎称"三类 queue 返回同一个列表"。
+    // 现在公共层没有 queue 选择：只有一个列表，按 frame slot 取。
 
     const uint32_t slot = m_frame_index;
     if (slot >= m_frame_slots.size())

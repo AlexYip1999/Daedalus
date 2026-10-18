@@ -410,13 +410,19 @@ endif()
 # 一条不会失败的检查等于没有检查。
 # ─────────────────────────────────────────────────────────────────────
 set(Daedalus_RENDER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/render")
+set(Daedalus_TEST_DIR "${ENGINE_ROOT_DIR}/test")
 set(Daedalus_BOUNDARY_SCRIPT "${ENGINE_ROOT_DIR}/cmake/check_rhi_boundary.ps1")
+set(Daedalus_LAYERING_SCRIPT "${CMAKE_SOURCE_DIR}/scripts/check_layering.ps1")
 
 if(PLATFORM_WINDOWS AND EXISTS "${Daedalus_BOUNDARY_SCRIPT}")
-    # 公共层：不得出现任何后端类型
+    # 公共层：不得出现任何后端类型。
+    # 计数基线（P1a boundary v2）：删文件/把文件移出扫描范围会让逐行规则
+    # 静默通过，所以文件数也必须是断言。增删文件时同时更新这里、脚本和
+    # engine/test/baseline.json。
     add_custom_target(DaedalusRHIBoundaryCheck ALL
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
                 -File "${Daedalus_BOUNDARY_SCRIPT}" -RenderDir "${Daedalus_RENDER_DIR}"
+                -ExpectedPublicFiles 29
         WORKING_DIRECTORY "${ENGINE_ROOT_DIR}"
         COMMENT "Checking RHI abstraction boundary (public layer must not leak backend types)"
         VERBATIM)
@@ -428,10 +434,41 @@ if(PLATFORM_WINDOWS AND EXISTS "${Daedalus_BOUNDARY_SCRIPT}")
     add_custom_target(DaedalusProbeBoundaryCheck ALL
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
                 -File "${Daedalus_BOUNDARY_SCRIPT}" -RenderDir "${Daedalus_RENDER_DIR}" -Layer probe
+                -ExpectedProbeFiles 14
         WORKING_DIRECTORY "${ENGINE_ROOT_DIR}"
         COMMENT "Checking probe layer (no raw backend API calls)"
         VERBATIM)
     set_target_properties(DaedalusProbeBoundaryCheck PROPERTIES FOLDER "Engine/Checks")
 
-    add_dependencies(${TARGET_NAME} DaedalusRHIBoundaryCheck DaedalusProbeBoundaryCheck)
+    # 验收/自检代码（engine/test）：同一类规则 —— 不得直接调用原始后端 API。
+    # 它们曾经完全在边界检查之外：rhi_clear / rhi_probe 是最终验收的执行体，
+    # 如果它们绕过 RHI 直接调后端，"验收通过"说明的东西就少了一半。
+    add_custom_target(DaedalusTestBoundaryCheck ALL
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+                -File "${Daedalus_BOUNDARY_SCRIPT}" -RenderDir "${Daedalus_RENDER_DIR}"
+                -Layer test -TestDir "${Daedalus_TEST_DIR}" -ExpectedTestFiles 6
+        WORKING_DIRECTORY "${ENGINE_ROOT_DIR}"
+        COMMENT "Checking test layer (no raw backend API calls)"
+        VERBATIM)
+    set_target_properties(DaedalusTestBoundaryCheck PROPERTIES FOLDER "Engine/Checks")
+
+    add_dependencies(${TARGET_NAME} DaedalusRHIBoundaryCheck DaedalusProbeBoundaryCheck
+                     DaedalusTestBoundaryCheck)
+endif()
+
+# ── 层依赖方向（P1a boundary v2）─────────────────────────────────────
+# RHI 边界检查回答"公共层有没有写后端的名字"；它回答不了另一半：
+# "一个层到底能不能依赖那个层"。方向规则写在
+# docs/engine-architecture-blueprint.md §4.2，这里把它做成构建期断言。
+# 已被允许的少数"待迁移边"（frame->renderer、scene->host）在脚本里带
+# 缺陷号登记，并且**消失时也会失败** —— 防止豁免清单年久失修。
+if(PLATFORM_WINDOWS AND EXISTS "${Daedalus_LAYERING_SCRIPT}")
+    add_custom_target(DaedalusLayeringCheck ALL
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+                -File "${Daedalus_LAYERING_SCRIPT}" -RuntimeDir "${CMAKE_CURRENT_SOURCE_DIR}"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        COMMENT "Checking layer dependency direction (blueprint §4.2)"
+        VERBATIM)
+    set_target_properties(DaedalusLayeringCheck PROPERTIES FOLDER "Engine/Checks")
+    add_dependencies(${TARGET_NAME} DaedalusLayeringCheck)
 endif()

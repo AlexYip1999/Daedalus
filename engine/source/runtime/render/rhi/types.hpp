@@ -59,27 +59,28 @@ struct Handle
 
 // 用不完整类型做 Tag：只参与类型区分，不需要定义。
 // 好处是零开销、可前向声明、不会和别的 Tag 冲突。
+//
+// 【P1c：`TextureViewTag` / `FenceTag` 已删除】它们对应的句柄在公共层
+// **没有任何创建路径/消费者**：`FenceHandle` 两个后端都是 NotImplemented，
+// `TextureViewHandle` 零创建路径。B4 的第一次执行：没有实现的面不进公共头。
+// 将来做用户级 fence / texture view 时按 B2 四件套一次引入。
 struct BufferTag;
 struct TextureTag;
-struct TextureViewTag;
 struct SamplerTag;
 struct ShaderTag;
 struct PipelineTag;
 struct PipelineLayoutTag;
 struct BindGroupTag;
 struct SwapChainTag;
-struct FenceTag;
 
 using BufferHandle = Handle<BufferTag>;
 using TextureHandle = Handle<TextureTag>;
-using TextureViewHandle = Handle<TextureViewTag>;
 using SamplerHandle = Handle<SamplerTag>;
 using ShaderHandle = Handle<ShaderTag>;
 using PipelineHandle = Handle<PipelineTag>;  // 即 PSO
 using PipelineLayoutHandle = Handle<PipelineLayoutTag>;  // 即 D3D12 root signature
 using BindGroupHandle = Handle<BindGroupTag>;  // 即描述符表的实际绑定
 using SwapChainHandle = Handle<SwapChainTag>;
-using FenceHandle = Handle<FenceTag>;
 
 // ─────────────────────────────────────────────────────────────────────
 // 基础枚举
@@ -94,18 +95,11 @@ enum class BackendApi : uint8_t
 
 const char* ToString(BackendApi api);
 
-enum class QueueType : uint8_t
-{
-    Graphics = 0,
-    Compute,
-    Copy,
-    Count,
-};
-
-// D3D12 的 D3D12_COMMAND_LIST_TYPE / Vulkan 的 queue flag 都按这三类建模。
-// Vulkan 侧映射：Graphics -> GRAPHICS|COMPUTE|TRANSFER，
-//                Compute  -> COMPUTE|TRANSFER，Copy -> TRANSFER。
-// 单队列阶段可以三者都指向同一个 queue，接口不变。
+// 【P1c：`QueueType` 已删除】公共层只有一个命令列表类型，而
+// `GetCommandList(QueueType)` 的 `Compute/Copy` 从来没有对应实现
+// （没有 `Dispatch`、没有 compute PSO、copy 也走同一个列表）。
+// 保留它 = 一个**看起来能选队列**的假概念（B4）。
+// 将来做 compute/copy queue 时按 B2 四件套一次引入。
 
 // 资源状态：语义对齐 D3D12_RESOURCE_STATES，Vulkan 侧由后端推导 stage/access mask。
 // 这是「显式同步」路线的基础 —— 见设计文档决策 6。
@@ -306,7 +300,8 @@ enum class ShaderStage : uint32_t
     None = 0,
     Vertex = 1u << 0,
     Pixel = 1u << 1,
-    Compute = 1u << 2,
+    // 【P1c：`Compute` 已删除】公共层没有 `Dispatch`、没有 compute PSO 创建，
+    // 这个位只能被声明、不能被使用（B4）。做计算管线时与 Dispatch 一起引入。
 };
 
 constexpr ShaderStage operator|(ShaderStage a, ShaderStage b)
@@ -324,7 +319,6 @@ enum class ShaderVisibility : uint8_t
     All = 0,
     Vertex,
     Pixel,
-    Compute,
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -355,10 +349,11 @@ struct DeviceCaps
     // ── 能力字段的**语义**：说"能用"，不说"硬件有" ────────────────
     //
     // 这一条必须写清楚，因为在它模糊的时候真的出过错：
-    // `timeline_fence` 在两个后端上都报 true，而 `Device::CreateFence`
+    // 曾经的 `timeline_fence` 在两个后端上都报 true，而 `Device::CreateFence`
     // 在两个后端上都是 NotImplemented —— 于是渲染层会据此决定
     // "我可以创建 fence"，然后拿到一个空句柄。
     // 而 `--backend-probe` 当时只断言"这个字段是 true"，所以一路通过。
+    // （P1c 已把这个"假能力 + 未实现接口"整体删除；例子留在这里作为判据。）
     //
     // 现在定死：**这个结构体里的字段回答的是"渲染层能不能真的用它"，
     // 不是"这块硬件有没有这个特性"。**
@@ -367,8 +362,7 @@ struct DeviceCaps
     // 一个不可比的数字比一个明显的 0 更危险，因为它看起来可信。
     //
     // 【推论】能力为真时，探针**必须能通过调用 API 把它用出来**，
-    // 而不只是读到 true。见 --backend-probe 里那两条被改写的断言。
-    bool timeline_fence{false};  // 见下方 timeline_fence 的说明
+    // 而不只是读到 true。见 --backend-probe 里那些被改写的断言。
     bool enhanced_barriers{false};  // D3D12 Enhanced Barriers / VK_KHR_synchronization2
     bool mesh_shader{false};
     bool raytracing{false};

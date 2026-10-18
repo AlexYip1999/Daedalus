@@ -6,7 +6,7 @@
 >
 > | 脚本 | 位置 | 为什么在那里 |
 > |---|---|---|
-> | `check_rhi_boundary.ps1` | `engine/cmake/` | 它是**构建系统的一部分** —— 由 `runtime/CMakeLists.txt` 的两个自定义目标调用，另有 9 处引用来自 RHI 源码与文档。搬走等于把一个构建规则放到离它执行的地方最远处 |
+> | `check_rhi_boundary.ps1` | `engine/cmake/` | 它是**构建系统的一部分** —— 由 `runtime/CMakeLists.txt` 的自定义目标调用（公共层/探针层/验收代码层三个），另有 9 处引用来自 RHI 源码与文档。搬走等于把一个构建规则放到离它执行的地方最远处 |
 > | `run_m2_acceptance.ps1` / `run_selftest.ps1` | `engine/test/` | 它们是**验收驱动**，驱动的是同目录的 `rhi_probe.cpp` / `rhi_clear.cpp`。测试与它的驱动住在一起 |
 > | `build_win.bat` / `build_linux.sh` | **`scripts/`** | 这两个才是真正的"工具脚本"：从仓库根调用、与代码无结构关系。根目录原来因此多出两个文件，现在只剩 `CMakeLists.txt` 与 `README.md` |
 >
@@ -113,13 +113,56 @@ raw->CreateCommittedResource(...)
 swapchain_probe.cpp(101) [raw call on 'raw' (backend handle declared at line 100)]
 ```
 
+## P1a 边界 v2：test 层、计数基线、层方向（2026-10-17）
+
+三件事把"边界成立"从逐行规则补成结构断言：
+
+1. **`engine/test` 纳入边界检查**。`rhi_clear` / `rhi_probe` 是最终验收的执行体，
+   以前完全在检查之外：它们若直接调后端 API，"验收通过"能说明的东西就少一半。
+   调用方式：`-Layer test -TestDir engine/test`，规则与探针层相同（可命名后端
+   容器类型，不得调用原始后端 API）。实测 **6 个文件**通过。
+2. **计数基线**。逐行规则有个先天缺口：删文件、或把文件移出扫描范围，检查会
+   **通过但覆盖变少**。现在 `-ExpectedPublicFiles` / `-ExpectedProbeFiles` /
+   `-ExpectedTestFiles` 由 CMake 传入（28 / 14 / 6），不一致即构建失败。
+   验证：传 28（实际 29）→ `FAILED: public layer has 29 file(s); the baseline says 28`，
+   退出码 1。
+3. **层依赖方向**（新脚本 `scripts/check_layering.ps1`，构建目标
+   `DaedalusLayeringCheck`）。它回答 RHI 边界检查回答不了的一半问题：
+   一个层到底能不能依赖那个层。规则来自蓝图 §4.2：
+
+   | 层 | 允许依赖 |
+   |---|---|
+   | core | （无） |
+   | frame | core |
+   | rhi 公共 | core |
+   | backend | core、rhi、**自己那一半**（禁止 d3d12↔vulkan 互引） |
+   | resource | core、rhi |
+   | renderer | core、frame、rhi |
+   | scene | core、frame、rhi、renderer、resource、host（待迁移，见下） |
+   | host | 下面各层 |
+   | probe / test | 全部（验证代码必须能碰到任何东西） |
+
+   两个**带缺陷号登记的待迁移边**（不是静默豁免）：
+   - `scene -> host`：D16 / P5，窗口/上下文归 host 后删除。
+
+   （`frame -> renderer` 那条在 P1a 的队列模板化之后已经删除；
+   脚本的"待迁移边消失也必须失败"当场抓到了它 —— 修好了却忘记删豁免，
+   构建会先失败。）
+
+   脚本还有两条自防呆：① 文件相对路径的 `#include "../../render/rhi/vulkan/..."`
+   也被检查（项目根相对路径的老扫描会漏掉它）；② **待迁移边消失时同样失败**
+   —— 修好了却忘了删豁免，等于永久开了个洞。实测 86 个源文件、2 条待迁移边，
+   注入 `core/thread/thread.cpp` 里一句 `#include "runtime/render/renderer/camera.hpp"`
+   → `[core -> renderer]` + 退出码 1；伪造一条 `core -> frame` 豁免 →
+   `no longer exists -- remove it` + 退出码 1。
+
 ## 验证记录
 
 2026-09 实测：
 
 | 检查 | 正常状态 | 注入违规后 |
 |---|---|---|
-| 公共层 | `[boundary] OK: N public-layer file(s) checked`，退出码 0（**N 是当时的快照**：写这行时 7；2026-10-17 实测 **27**） | 在 `rhi/rhi.cpp` 插入 `static ID3D12Device* g_x` → `FAILED` + 行号，退出码 1，构建中断 |
+| 公共层 | `[boundary] OK: N public-layer file(s) checked`，退出码 0（**N 是当时的快照**：写这行时 7；2026-10-17 实测 **29**（`rhi/diagnostics.hpp` 27→28 后，P1d 新增 `frame/render_fence.hpp` 28→29）） | 在 `rhi/rhi.cpp` 插入 `static ID3D12Device* g_x` → `FAILED` + 行号，退出码 1，构建中断 |
 | 探针层 | `[boundary] OK (probe layer): N file(s) checked`，退出码 0（同上：写这行时 7；2026-10-17 实测 **14**，因为新增了 `probe/result_line.hpp`） | 在 `probe/swapchain_probe.cpp` 插入 `ID3D12Device* raw; raw->CreateCommittedResource(...)` → `FAILED` + 指出变量声明行，退出码 1，构建中断 |
 | load/store 语义 | `readback 9/9 samples match`，退出码 0 | 注释掉 `SetRenderTargets` 里的 `ClearRenderTargetView` → `readback 0/9 samples match` + 读到全零，退出码 1；**同时 triangle 与 cube 探针也一起失败** |
 | pass 约束 | 3 条拒绝信息（清屏 / 清深度 / 拷贝） | 去掉任一守卫 → 该条拒绝信息消失，验收脚本计数检查失败 |
@@ -132,6 +175,9 @@ swapchain_probe.cpp(101) [raw call on 'raw' (backend handle declared at line 100
 | 能力说明与代码一致 | `the capability NOTE agrees with the code (1 unimplemented entry point(s))` | 把 `1 item` 改成 `3 items` → `the capability NOTE claims 3 unimplemented item(s); the code has 1 NotImplemented call site(s)`，退出码 1 |
 | 每像素字节数（非 4 字节格式） | `--format-probe` 三个格式全部 `mismatched=0`，两边退出码 0 | 把下面**五处**中任意一处改回 `bytes_per_pixel = 4`，全部 exit 1：`vulkan_command_list` → 三个格式全错位；`d3d12_device` → R8/R16 错位；`vulkan_upload` → RGBA32F `row 2 byte 0: got 0 want 77`；`d3d12_command_list` → **逐字节比较通过，只有行距上界抓到**；`vulkan_buffer` → 行距越界且 12240/16384 错位 |
 | 录制状态守卫覆盖度 | 两个后端各 16 个 `RequireRecording("<操作名>")`，`grep` 出的集合完全相同 | 删掉任意一处 → 两边的操作名集合不再相同。**探针版本已经写了**：`--affinity-probe` 从非所有者线程对着同一批 16 个调用点各调一次，断言拒绝计数**恰好等于 16**。把某一处的归属检查改成 `Any` → `15 of 16` 且**只有那一条断言失败**（T1，见 `docs/render-thread-design.md` §3.4c） |
+| 验收代码层（P1a v2） | `[boundary] OK (test layer): 6 file(s) checked` | 在 `engine/test/rhi_probe.cpp` 插入 `ID3D12Device* raw; raw->Release();` → `FAILED` + 行号，退出码 1 |
+| 计数基线（P1a v2） | 公共 29 / 探针 14 / 验收 6，构建绿 | 任一处传错一个数字 → `FAILED: ... has N file(s); the baseline says M`，退出码 1（实测 27 vs 28） |
+| 层依赖方向（P1a v2） | `[layering] OK: 86 file(s) scanned, dependency direction holds (2 deferred edge(s))` | 注入 `core/thread/thread.cpp` 一行 `#include "runtime/render/renderer/camera.hpp"` → `[core -> renderer]` + 退出码 1；伪造 `core -> frame` 豁免 → `deferred edge no longer exists` + 退出码 1 |
 
 **这几条「注入违规验证」不是走过场。** 探针层的第一次实现就是在这步被抓出无效的 ——
 它当时会永远报 OK。**一条没被验证过会失败的检查，不能算检查。**

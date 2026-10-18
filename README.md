@@ -132,7 +132,7 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 
 ```bat
 :: 不需要 GPU 的三条
-build\bin\rhi_probe.exe --contract             :: RHI 抽象契约（64 条）
+build\bin\rhi_probe.exe --contract             :: RHI 抽象契约（65 条 + api-budget）
 build\bin\rhi_probe.exe --thread-probe         :: core/thread 线程 id 原语
 build\bin\rhi_probe.exe --help-probe           :: 开关表与解析器一致性自检
 
@@ -149,7 +149,7 @@ build\bin\rhi_probe.exe --backend-probe        :: M5：两个后端逐字段对�
 build\bin\rhi_probe.exe --format-probe         :: 非 4 字节格式的字节数往返
 
 build\bin\rhi_probe.exe --selftest             :: 误用检测（含 Renderer 的 pass 未关闭）
-build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 22 个长选项 / 23 拼写；由一张表生成，以 --help-probe 为准）
+build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 23 个长选项 / 24 拼写；由一张表生成，以 --help-probe 为准）
 ```
 
 **自动化的两个脚本：**

@@ -201,6 +201,10 @@ if ($CheckScene -and (Test-Path -LiteralPath $Probe))
             max_frames_behind = [int]$baseline.frame.max_frames_behind_immediate
             inv_violations = [int]$baseline.frame.invariant_violations
             out_of_order = [int]$baseline.frame.out_of_order
+            # P1d: frame identity / fence timeout counters. They are the
+            # machine-readable form of "the sync invariants held this run".
+            frame_violations = [int]$baseline.scene.default.frame_violations
+            fence_timeouts = [int]$baseline.scene.default.fence_timeouts
         }
         foreach ($key in $expected.Keys)
         {

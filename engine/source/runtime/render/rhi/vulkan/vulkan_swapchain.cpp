@@ -571,6 +571,7 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
 
     chain->extent = extent;
     chain->format = format;
+    chain->rhi_format = desc.format;  // P1c-1b：`SwapChainInfo` 用公共枚举回报
     chain->present_mode = present_mode;
     chain->vsync = desc.vsync;
     chain->width = extent.width;
@@ -1150,6 +1151,9 @@ bool VulkanDevice::AcquireNextImage()
 
     if (r == VK_ERROR_OUT_OF_DATE_KHR)
     {
+        // 【P1c/C1：状态要能被上层读到】继续用当前链渲染是旧行为，
+        // 但状态必须如实上报，让上层决定是否重建。
+        m_status = DeviceStatus::SwapChainOutOfDate;
         static bool s_reported = false;
         if (!s_reported)
         {
@@ -1176,6 +1180,11 @@ bool VulkanDevice::AcquireNextImage()
     else if (r != VK_SUCCESS)
     {
         std::fprintf(stderr, "[RHI][Vulkan] vkAcquireNextImageKHR: %s\n", VkResultName(r));
+        // 【P1c/C1】设备丢失/表面丢失必须变成公共状态，而不是只打印一行。
+        if (r == VK_ERROR_DEVICE_LOST)
+        {
+            m_status = DeviceStatus::DeviceLost;
+        }
         return false;
     }
 
@@ -1269,17 +1278,44 @@ void VulkanDevice::BeginFrame()
     m_image_acquired = AcquireNextImage();
 }
 
-void VulkanDevice::EndFrame()
+FrameResult VulkanDevice::EndFrame()
 {
     // 线程归属（T1）：提交与呈现都必须在所有者线程上。
     if (!DAEDALUS_REQUIRE_THREAD_AFFINITY(ThreadAffinity::RenderOwner, m_render_owner, "EndFrame"))
     {
-        return;
+        FrameResult refused;
+        refused.status = GetStatus();
+        refused.presented = false;
+        refused.submitted_frame_count = m_absolute_frame;
+        return refused;
     }
 
     if (m_device == VK_NULL_HANDLE || m_frame_slots.empty())
     {
-        return;
+        FrameResult not_initialized;
+        not_initialized.status = GetStatus();
+        not_initialized.presented = false;
+        not_initialized.submitted_frame_count = m_absolute_frame;
+        return not_initialized;
+    }
+
+    FrameResult result;
+    result.submitted_frame_count = m_absolute_frame;
+
+    // ── 【P1c/C1 的可证伪注入】────────────────────────────────────
+    // 默认 false；改 true 重编后，threaded 场景必须"渲染线程停止 + exit≠0"。
+    // 与 D3D12 侧同名同义（见 d3d12_device.cpp 的说明）。
+    {
+        constexpr bool kInjectDeviceLost = false;
+        if (kInjectDeviceLost)
+        {
+            m_status = DeviceStatus::DeviceLost;
+            FrameResult lost;
+            lost.status = DeviceStatus::DeviceLost;
+            lost.presented = false;
+            lost.submitted_frame_count = m_absolute_frame;
+            return lost;
+        }
     }
 
     FrameSlot& slot = m_frame_slots[m_frame_index];
@@ -1401,8 +1437,14 @@ void VulkanDevice::EndFrame()
     if (submit_result != VK_SUCCESS)
     {
         std::fprintf(stderr, "[RHI][Vulkan] vkQueueSubmit: %s\n", VkResultName(submit_result));
+        if (submit_result == VK_ERROR_DEVICE_LOST)
+        {
+            m_status = DeviceStatus::DeviceLost;
+        }
         m_frame_open = false;
-        return;
+        result.status = GetStatus();
+        result.presented = false;
+        return result;
     }
     slot.submitted = true;
 
@@ -1410,11 +1452,23 @@ void VulkanDevice::EndFrame()
     m_frame_open = false;
 
     // ── ② 呈现 ───────────────────────────────────────────────────
-    PresentSwapChainInternal();
+    result.presented = PresentSwapChainInternal();
+    result.status = GetStatus();
 
     // ── ③ 推进 frame slot ────────────────────────────────────────
     m_frame_index = (m_frame_index + 1) % m_frames_in_flight;
     ++m_absolute_frame;
+    return result;
+}
+
+DeviceStatus VulkanDevice::GetStatus() const
+{
+    // DeviceLost 是 sticky；SwapChainOutOfDate 在 ResizeSwapChain 成功时清回。
+    if (m_status == DeviceStatus::DeviceLost)
+    {
+        return DeviceStatus::DeviceLost;
+    }
+    return m_status;
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1434,11 +1488,11 @@ void VulkanDevice::EndFrame()
 // D3D12 的 Present 只有成功/失败，窗口尺寸变化由 ResizeBuffers 显式处理，
 // 而且 DXGI 内部会帮你扛过一些状态不一致。
 // ─────────────────────────────────────────────────────────────────────
-void VulkanDevice::PresentSwapChainInternal()
+bool VulkanDevice::PresentSwapChainInternal()
 {
     if (m_swap_chains.empty() || !m_swap_chains.back())
     {
-        return;
+        return true;  // 没有交换链（只跑探针）：没有可呈现的东西，不算失败
     }
 
     VulkanSwapChain& chain = *m_swap_chains.back();
@@ -1454,7 +1508,7 @@ void VulkanDevice::PresentSwapChainInternal()
     // 它只能由后端自己保证。
     if (!m_image_acquired)
     {
-        return;
+        return true;  // 本帧没有获取图像 → 没有可呈现的东西
     }
 
     VkPresentInfoKHR present{};
@@ -1478,19 +1532,27 @@ void VulkanDevice::PresentSwapChainInternal()
                          "[RHI][Vulkan] present returned VK_SUBOPTIMAL_KHR -- the swap chain is "
                          "still usable but should be recreated (window resized?).\n");
         }
-        return;
+        return true;
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR)
     {
+        // 【P1c/C1】out-of-date 是公共状态，不只是日志。
+        m_status = DeviceStatus::SwapChainOutOfDate;
         std::fprintf(stderr,
                      "[RHI][Vulkan] present returned VK_ERROR_OUT_OF_DATE_KHR -- the swap chain "
                      "must be recreated before the next frame. See ResizeSwapChain.\n");
-        return;
+        return false;
     }
     if (r != VK_SUCCESS)
     {
         std::fprintf(stderr, "[RHI][Vulkan] vkQueuePresentKHR: %s\n", VkResultName(r));
+        if (r == VK_ERROR_DEVICE_LOST)
+        {
+            m_status = DeviceStatus::DeviceLost;
+        }
+        return false;
     }
+    return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1533,6 +1595,25 @@ TextureHandle VulkanDevice::GetCurrentBackBuffer(SwapChainHandle handle)
         return {};
     }
     return chain.images[chain.current_index].handle;
+}
+
+SwapChainInfo VulkanDevice::GetSwapChainInfo(SwapChainHandle handle) const
+{
+    // 【P1c-1b：纯查询】返回的是**实际**状态：Vulkan 的交换链尺寸归
+    // surface 所有，`ResizeSwapChain(800x450)` 之后实际可能是 640x360 ——
+    // 这个函数存在的意义就是把"实际"暴露出来（见 diagnostics.hpp 的说明）。
+    SwapChainInfo info;
+    if (!handle.IsValid() || handle.index >= m_swap_chains.size() || !m_swap_chains[handle.index])
+    {
+        return info;
+    }
+    const VulkanSwapChain& chain = *m_swap_chains[handle.index];
+    info.width = chain.width;
+    info.height = chain.height;
+    info.buffer_count = chain.image_count;
+    info.format = chain.rhi_format;
+    info.is_valid = chain.swap_chain != VK_NULL_HANDLE && chain.width > 0 && chain.height > 0;
+    return info;
 }
 
 Device::TextureInfo VulkanDevice::GetTextureInfo(TextureHandle handle) const
@@ -1640,7 +1721,7 @@ void VulkanDevice::CommitImageLayout(TextureHandle handle, VkImageLayout layout)
 // 每帧重建命令列表，是因为那边的分配器 Reset 有额外约束
 // （见 D3D12Device::GetCommandList 的说明），Vulkan 没有那个约束。
 // ─────────────────────────────────────────────────────────────────────
-CommandList* VulkanDevice::GetCommandList(QueueType type)
+CommandList* VulkanDevice::GetCommandList()
 {
     // 线程归属（T1）：与 D3D12 侧同一个入口。
     if (!DAEDALUS_REQUIRE_THREAD_AFFINITY(
@@ -1648,7 +1729,6 @@ CommandList* VulkanDevice::GetCommandList(QueueType type)
     {
         return nullptr;
     }
-    (void)type;
 
     if (m_device == VK_NULL_HANDLE || m_frame_slots.empty())
     {

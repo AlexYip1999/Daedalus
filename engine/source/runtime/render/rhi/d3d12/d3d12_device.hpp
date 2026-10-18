@@ -426,7 +426,8 @@ public:
     }
 
     void BeginFrame() override;
-    void EndFrame() override;
+    FrameResult EndFrame() override;
+    DeviceStatus GetStatus() const override;
     uint32_t GetFrameIndex() const override
     {
         return m_frame_index;
@@ -461,6 +462,8 @@ public:
     void DestroySwapChain(SwapChainHandle handle) override;
     void ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height) override;
     TextureHandle GetCurrentBackBuffer(SwapChainHandle handle) override;
+    SwapChainInfo GetSwapChainInfo(SwapChainHandle handle) const override;
+    ShaderBytecodeFormat GetShaderBytecodeFormat() const override;
 
     BufferHandle CreateBuffer(const BufferDesc& desc) override;
     TextureHandle CreateTexture(const TextureDesc& desc) override;
@@ -469,11 +472,11 @@ public:
     PipelineLayoutHandle CreatePipelineLayout(const PipelineLayoutDesc& desc) override;
     PipelineHandle CreateRenderPipeline(const RenderPipelineDesc& desc) override;
     BindGroupHandle CreateBindGroup(const BindGroupDesc& desc) override;
-    FenceHandle CreateFence(uint64_t initial_value) override;
 
     BufferInfo GetBufferInfo(BufferHandle handle) const override;
     TextureInfo GetTextureInfo(TextureHandle handle) const override;
     void SetResourceState(TextureHandle handle, ResourceState state) override;
+    void SetResourceState(BufferHandle handle, ResourceState state) override;
 
     // ── 状态记账（后端内部 + 校验用）──────────────────────────────
     // 纹理侧的一对（GetTrackedState / SetTrackedState）已在上方声明，
@@ -501,9 +504,8 @@ public:
     void Destroy(PipelineHandle handle) override;
     void Destroy(PipelineLayoutHandle handle) override;
     void Destroy(BindGroupHandle handle) override;
-    void Destroy(FenceHandle handle) override;
 
-    CommandList* GetCommandList(QueueType type = QueueType::Graphics) override;
+    CommandList* GetCommandList() override;
 
     MemoryStats GetMemoryStats() const override;
     PipelineStats GetPipelineStats() const override;
@@ -946,6 +948,8 @@ private:
     bool m_initialized{false};
     // 设备已丢失（TDR / 驱动崩溃）。一旦为真，后续所有帧都不应继续提交。
     bool m_device_lost{false};
+    // 公共状态（P1c/C1）。DeviceLost 是 sticky；OutOfDate 可由 Resize 清回。
+    DeviceStatus m_status{DeviceStatus::Ok};
     uint64_t m_pending_retire_count{0};
 
     // ── 状态转换的自检计数 ──────────────────────────────────────

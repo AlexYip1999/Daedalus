@@ -14,6 +14,7 @@
 #include "runtime/render/rhi/types.hpp"
 #include "runtime/render/rhi/descriptors.hpp"
 #include "runtime/render/rhi/readback.hpp"
+#include "runtime/render/rhi/diagnostics.hpp"
 
 namespace Daedalus::RHI
 {
@@ -35,6 +36,30 @@ public:
 
     // 成功返回非空。请求的后端未注册时返回 nullptr（不抛异常）。
     static Device* Create(const DeviceDesc& desc);
+
+    // ── 适配器枚举（P1c / C3）：**不需要创建设备** ──────────────────
+    //
+    // 【为什么是静态的】枚举发生在"决定用哪块卡"之前 —— 此时不应该有
+    // 设备。旧实现是 D3D12-only 的 `Backend::EnumerateD3D12Adapters()`
+    // （只打印），Vulkan 侧同功能甚至没有公共入口。
+    //
+    // 【契约】
+    //   * 返回**总数**（可能大于 capacity）；
+    //   * capacity=0 时只查询数量、不写 out（允许 out=nullptr）；
+    //   * out 按后端枚举顺序填 min(总数, capacity) 项；
+    //   * 后端未注册时返回 0（不失败）；
+    //   * 任意线程可调用；内部按需创建临时 instance/工厂，调用返回后释放。
+    using AdapterEnumerator = uint32_t (*)(AdapterInfo* out, uint32_t capacity);
+    static void RegisterAdapterEnumerator(BackendApi api, AdapterEnumerator fn);
+    static uint32_t EnumerateAdapters(BackendApi api, AdapterInfo* out, uint32_t capacity);
+
+    // 该后端**产出**的着色器字节码格式（P1c / C6）。
+    //
+    // 【为什么需要它】上层目前按后端手填 ".dxil/.spv" 与入口名
+    // （`scene_context.cpp` 的 `m_desc.shader_extension`，值来自 CLI）。
+    // 那是后端知识泄漏：新增一个后端就多一处手填。这个查询让"引擎需要
+    // 什么格式的字节码"成为后端回答的问题。
+    virtual ShaderBytecodeFormat GetShaderBytecodeFormat() const = 0;
 
     // 销毁必须走这里而不是 delete：后端在析构前需要等待 GPU 空闲
     static void Destroy(Device* device);
@@ -94,7 +119,19 @@ public:
     // 在第 N + frames_in_flight 帧的 fence 通过后真正释放。
     // 不建全局 MPMC 收尸队列（UE 那条路实测每帧 >5ms）——见决策 1、2。
     virtual void BeginFrame() = 0;
-    virtual void EndFrame() = 0;
+
+    // 【P1c / C1：返回这一帧的结果，而不是 void】
+    // 设备丢失 / 交换链 out-of-date / 归属守卫拒绝 / Present 失败都必须
+    // 能从返回值读出来。上层（`EngineRenderContext`）据此停止渲染循环，
+    // 而不是"画面卡住但进程看起来还在跑"。
+    // 契约见 `diagnostics.hpp` 的 `FrameResult`。
+    virtual FrameResult EndFrame() = 0;
+
+    // 设备当前状态（sticky）。见 `diagnostics.hpp` 的 `DeviceStatus`。
+    // 【调用时机】可以在任意时刻读；通常在上层发现帧结果异常后再读一次，
+    // 判断是"需要重建交换链"还是"设备已死"。
+    virtual DeviceStatus GetStatus() const = 0;
+
     virtual uint32_t GetFrameIndex() const = 0;  // [0, frames_in_flight)
 
     // 阻塞直到 GPU 空闲。仅用于：初始化、resize、截图、退出。
@@ -109,6 +146,17 @@ public:
     // 当前帧应该渲染到哪张后备缓冲。BeginFrame 之后调用有效。
     virtual TextureHandle GetCurrentBackBuffer(SwapChainHandle handle) = 0;
 
+    // 交换链的**实际**尺寸/格式/缓冲数（纯查询，任意线程）。
+    //
+    // 【契约】
+    //   * 前置：无（无效句柄不失败，返回 `is_valid=false`）；
+    //   * 后置：ResizeSwapChain 成功返回后立即反映**实际**值 ——
+    //     D3D12 是请求值，Vulkan 是 surface 决定的值，二者都由后端如实回报；
+    //   * 这是 `FrameContext.width/height` 的唯一合法来源（不能用请求值）。
+    // 【防住的具体失败】`correspondence` §八 第 2 条：同一句 resize 在
+    // 两个后端上尺寸不同，而公共层原本没有任何 API 能读到"实际"。
+    virtual SwapChainInfo GetSwapChainInfo(SwapChainHandle handle) const = 0;
+
     // ── 资源创建 ────────────────────────────────────────────────
     // 这里允许调用 Create*。CommandList 上不允许 —— 见 command_list.hpp 顶部说明。
     virtual BufferHandle CreateBuffer(const BufferDesc& desc) = 0;
@@ -118,7 +166,9 @@ public:
     virtual PipelineLayoutHandle CreatePipelineLayout(const PipelineLayoutDesc& desc) = 0;
     virtual PipelineHandle CreateRenderPipeline(const RenderPipelineDesc& desc) = 0;
     virtual BindGroupHandle CreateBindGroup(const BindGroupDesc& desc) = 0;
-    virtual FenceHandle CreateFence(uint64_t initial_value = 0) = 0;
+    // 【P1c：`FenceHandle CreateFence()` 已删除】两个后端都是 NotImplemented，
+    // 而它让 `DeviceCaps.timeline_fence` 有了一个"看起来能实现"的假承诺。
+    // 用户级 fence 是独立设计（蓝图 D-F），到时按 B2 四件套一次引入。
 
     // ── 资源查询 ────────────────────────────────────────────────
     //
@@ -161,6 +211,17 @@ public:
 
     // 把资源留在某个状态。用于跨帧的初始状态设定，不要在帧中间随意调用。
     virtual void SetResourceState(TextureHandle handle, ResourceState state) = 0;
+
+    // 与 Texture 版并列的 Buffer 版（P1c / R-05）。
+    //
+    // 【为什么需要它】`GetBufferInfo().current_state` 已经公开了 buffer 的
+    // 状态（可读），却没有对应的**写**入口 —— 跨帧初始状态（render graph
+    // 的地基）无法通过公共接口建立，调用方只能"伪造一次 Transition"绕过去。
+    //
+    // 【契约】前置：帧外 + 设备所有者线程；后置：`GetBufferInfo().current_state`
+    // 等于新状态；它**只更新记账、不插屏障**，帧内仍必须显式 Transition。
+    // 【防住的具体失败】M7 的 pass 声明需要把 buffer 设到期望初始状态再进图。
+    virtual void SetResourceState(BufferHandle handle, ResourceState state) = 0;
 
     // ── 回读所需大小的查询 ──────────────────────────────────────
     //
@@ -215,11 +276,13 @@ public:
     virtual void Destroy(PipelineHandle handle) = 0;
     virtual void Destroy(PipelineLayoutHandle handle) = 0;
     virtual void Destroy(BindGroupHandle handle) = 0;
-    virtual void Destroy(FenceHandle handle) = 0;
 
     // ── 命令录制 ────────────────────────────────────────────────
-    // 单队列阶段三类 queue 返回同一个列表；等到真正引入多队列时接口不变。
-    virtual CommandList* GetCommandList(QueueType type = QueueType::Graphics) = 0;
+    // 【P1c：原先的 `GetCommandList(QueueType)` 改为无参】公共层只有一个
+    // 命令列表类型；`Compute/Copy` 从来没有对应实现（没有 Dispatch、
+    // 没有 compute PSO，copy 也走同一个列表）。一个"看起来能选队列"的
+    // 参数是假概念（B4）。
+    virtual CommandList* GetCommandList() = 0;
 
     // ── 描述符与内存现状（用于 --dump-caps / 泄漏排查）────────────
     struct MemoryStats

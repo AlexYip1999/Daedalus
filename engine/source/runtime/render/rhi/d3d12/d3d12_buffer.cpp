@@ -317,6 +317,13 @@ void D3D12Device::SetTrackedBufferState(BufferHandle handle, ResourceState state
     entry->state = state;
 }
 
+void D3D12Device::SetResourceState(BufferHandle handle, ResourceState state)
+{
+    // 【P1c / R-05：公共写入口】与 Texture 版同义：只更新记账、不插屏障。
+    // 帧内真正的转换必须走 CommandList::Transition（那里才有阶段信息）。
+    SetTrackedBufferState(handle, state);
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // 映射 / 解除映射
 //

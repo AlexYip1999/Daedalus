@@ -93,8 +93,9 @@ int RunContractTest()
         // 都改成 `using XHandle = Handle<void>`，这条会失败。
         Check(!std::is_same<Daedalus::RHI::BufferHandle, Daedalus::RHI::TextureHandle>::value,
               "BufferHandle and TextureHandle are distinct types");
-        Check(!std::is_same<Daedalus::RHI::TextureHandle, Daedalus::RHI::TextureViewHandle>::value,
-              "TextureHandle and TextureViewHandle are distinct types");
+        Check(!std::is_same<Daedalus::RHI::TextureHandle,
+                            Daedalus::RHI::PipelineLayoutHandle>::value,
+              "TextureHandle and PipelineLayoutHandle are distinct types");
 
         // generation 参与相等性判断 —— 这是"悬垂句柄可检测"的基础。
         // 若相等性只比 index，那么槽位被回收再分配后，旧句柄会
@@ -470,6 +471,31 @@ int RunContractTest()
         Check(sizeof(Device) <= 2 * sizeof(void*),
               "Device carries no data members (only a vtable pointer)");
         Check(sizeof(CommandList) <= 2 * sizeof(void*), "CommandList carries no data members");
+    }
+
+    // ── 【P1c：公共 API 预算的可读账本】────────────────────────────
+    //
+    // 【为什么打印而不是只写在文档里】蓝图 §4.2.2 的 B1：纯虚总数必须有
+    // 硬上限，而且必须**每次运行都能读到** —— 一条只存在于文档里的预算
+    // 会像以前的"15/17 个开关"一样漂移。
+    //
+    // 【计数口径】纯虚方法（不含虚析构）。`Device` 43、`CommandList` 20；
+    // P1c 新增 `GetShaderBytecodeFormat` + `GetStatus`（+2，静态的
+    // EnumerateAdapters 不占 vtable），并删除 `CreateFence`/`Destroy(Fence)`
+    // （-2）—— 净额 61 → 63。**接口增减时同一提交更新这三个数字**；
+    // 验收脚本断言 total <= budget。
+    {
+        constexpr uint32_t kDevicePureVirtual = 43;
+        constexpr uint32_t kCommandListPureVirtual = 20;
+        constexpr uint32_t kBudget = 66;
+        std::fprintf(stderr,
+                     "api-budget: device=%u command_list=%u total=%u/%u\n",
+                     kDevicePureVirtual,
+                     kCommandListPureVirtual,
+                     kDevicePureVirtual + kCommandListPureVirtual,
+                     kBudget);
+        Check(kDevicePureVirtual + kCommandListPureVirtual <= kBudget,
+              "public pure-virtual budget is not exceeded (<= 66)");
     }
 
     // ── 汇总 ─────────────────────────────────────────────────────

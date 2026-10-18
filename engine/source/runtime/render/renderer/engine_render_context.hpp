@@ -44,7 +44,8 @@
 // （那是 D10 被修掉时扩了覆盖范围、但仍未覆盖方向的原因）。
 //
 #include "runtime/core/thread/thread.hpp"
-#include "runtime/frame/frame_packet.hpp"
+#include "runtime/frame/render_fence.hpp"
+#include "runtime/render/renderer/frame_packet.hpp"
 #include "runtime/render/renderer/render_mode.hpp"
 #include "runtime/render/renderer/renderer.hpp"
 #include "runtime/render/rhi/device.hpp"
@@ -85,6 +86,20 @@ struct FrameContext
     uint32_t width{0};
     uint32_t height{0};
 
+    // ── 【P1d / G2：帧身份单一真源】────────────────────────────────
+    //
+    // 这一份是**消费侧**的权威帧身份：同一个数字不在这里以外的地方
+    // 再从别处推导一遍。两条不变式在 RenderOnce 里逐帧断言：
+    //
+    //   * `frame_slot == frame_number % frames_in_flight`
+    //   * `width/height` = 交换链的**实际**尺寸（`GetSwapChainInfo`），
+    //     不是生产者请求的尺寸（Vulkan 的 surface 可以拒绝请求）
+    //
+    // 违反时计数（`FrameIdentityViolationCount()`）并打印，探针把它
+    // 变成退出码 —— 一条只打印的断言等于没有断言（S03）。
+    uint64_t frame_number{0};
+    uint32_t frames_in_flight{0};
+
     // ── 生产者请求的尺寸变化（D15）───────────────────────────────
     //
     // **0 表示没有请求**（"改成 0x0"不是有意义的请求，`Resize` 自己也会
@@ -103,6 +118,31 @@ struct FrameContext
     uint32_t requested_width{0};
     uint32_t requested_height{0};
 };
+
+// ── 【P1d / B5：上下文生命周期单状态机】─────────────────────────────
+//
+// 【为什么需要它】P1d 之前"这个上下文处于哪个阶段"散落在三个布尔
+// （`m_initialized`、`m_render_thread_ready`、`m_teardown_done`）里，
+// 于是"Initialize 两次"、"Shutdown 之后再 RenderFrame"、"未初始化就
+// Suspend"这些误用只能各自写一条 if，漏一条就是静默错误。显式状态机
+// 把这些误用变成**一处**可数、可注入的不变式违约。
+//
+// 合法转移：
+//   Uninitialized → Initializing → Running → Stopping → Stopped
+//                        ↓                                ↑
+//                    Uninitialized                    Suspended
+//   Running ⇄ Suspended（Suspend/Resume）
+enum class ContextState : uint8_t
+{
+    Uninitialized = 0,
+    Initializing,
+    Running,
+    Suspended,
+    Stopping,
+    Stopped,
+};
+
+const char* ToString(ContextState state);
 
 class EngineRenderContext
 {
@@ -288,7 +328,7 @@ public:
     // 【为什么把队列本身暴露出去】因为"双缓冲到底有没有换"是这条队列
     // 唯一的核心性质，而它**看不出来**：一个"永远生产到第 0 块、
     // 永远从第 0 块消费"的实现照样能把计数对得整整齐齐。
-    // 见 frame_packet.hpp 里 GetLastConsumedSlot 的说明。
+    // 见 frame_queue.hpp 里 GetLastConsumedSlot 的说明。
     const FramePacketQueue& GetPacketQueue() const
     {
         return m_queue;
@@ -321,7 +361,44 @@ public:
     //
     // 【`Immediate` 下它是空操作】那种模式没有线程，`RenderFrame()`
     // 返回时就已经满足了。
-    void WaitForRenderedFrames(uint64_t frame_index, uint32_t timeout_ms = 10000);
+    // 【P1d / B5：返回 WaitResult，而不是 void】
+    // 超时必须被调用方处理 —— 以前它只打印一行然后继续，调用方在
+    // "这一帧还没画完"的状态下读图（症状是读到另一张正确的图）。
+    // 这是对旧签名的兼容包装：等的是"第 N 帧画完"。
+    Frame::WaitResult WaitForRenderedFrames(uint64_t frame_index, uint32_t timeout_ms = 10000);
+
+    // ── 【P1d：RenderFence —— 可查询的跨线程等待】──────────────────
+    //
+    // 【这三个方法对应 UE 的哪一半】UE 的 `FRenderCommandFence` 把
+    // "插标记"（BeginFence）与 "查询/等待"（IsFenceComplete/Wait）分开。
+    // 我们这里：
+    //   * `BeginFence()` —— 取一个**值**，目标 = 当前已提交的帧数；
+    //   * `IsFenceComplete(fence)` —— 纯查询，任意线程可读；
+    //   * `WaitForFence(fence, timeout)` —— 阻塞等待，返回 WaitResult。
+    //
+    // 【为什么 fence 是值而不是对象】它只描述"等到第几帧"，没有任何
+    // 生命周期/所有权。做成对象会引入"fence 什么时候失效"这个我们
+    // 不需要回答的问题。
+    Frame::RenderFence BeginFence() const;
+    Frame::FrameProgress GetFrameProgress() const;
+    bool IsFenceComplete(const Frame::RenderFence& fence) const;
+    Frame::WaitResult WaitForFence(const Frame::RenderFence& fence,
+                                   uint32_t timeout_ms = 10000);
+
+    // 生产者领先渲染线程多少帧（瞬时值 / 历史最大值）。
+    // 【为什么要可查询】`WaitForFence` 只能回答"到没到"；卡住时还需要
+    // 回答"差多少"，否则只能取栈（D24 的教训）。
+    uint32_t FramesBehind() const;
+    uint32_t MaxFramesBehind() const;
+
+    // 等待超时的累计次数。**不等于故障**（低负载下可能自然超时），
+    // 但它必须可数，否则"卡住"与"还没到"无法区分。
+    uint64_t FenceTimeoutCount() const;
+    // 帧身份（G2）不变式违约次数；正常路径恒 0。
+    uint64_t FrameIdentityViolationCount() const;
+    // 上下文状态机非法转移次数；正常路径恒 0。
+    uint64_t ContextInvariantViolationCount() const;
+    ContextState GetContextState() const;
 
     // ── 【D09：让调用方取得设备的独占】────────────────────────────
     //
@@ -346,18 +423,20 @@ public:
     //
     // 【Immediate 下两者都是空操作】那种模式没有第二条线程，
     // 调用方本来就是归属者，独占天然成立。
-    void SuspendRenderThread();
-    void ResumeRenderThread();
+    // 【P1d / B5：返回 bool】超时不再静默放行：false 表示"没有取得独占"，
+    // 调用方必须据此放弃设备操作（以前只打印一行，调用方仍会碰设备 ——
+    // 那正是这套机制要防的事）。
+    bool SuspendRenderThread();
+    bool ResumeRenderThread();
 
-    // ── 【诊断：从调试器里读队列的守恒量】（D24）─────────────────
+    // ── 【诊断：从调试器里读队列状态】（D24）─────────────────────
     //
-    // 只在调试器里用（cdb 里 `?? ctx.DebugQueue().AvailableSlotCredits()`），
-    // **不要在代码里做控制流** —— 那种读法本身就是竞态的。
+    // 只在调试器里用，**不要在代码里做控制流** —— 那种读法本身就是竞态的。
     //
-    // 【不变式】`AvailableSlotCredits() + (Published - Consumed) == 2`。
-    // 生产者 Acquire 一份再 Publish，消费者在 TakeReadyLocked 里还**上一次**
-    // 那一份 —— 于是"已发布未消费"的每一帧正好占一份信用。任一侧算错，
-    // 这个和就漂移，而漂移的表现是**死锁**（生产者等信用、消费者等包）。
+    // 【P1a：原"守恒式" `Available + (Published - Consumed) == 2` 已删】
+    // 信用机制删除后它不再有意义；现在可读的是 `Published/Consumed`、
+    // `FramesBehind`、`MaxFramesBehind`、`InvariantViolationCount`、
+    // `OutOfOrderCount`（都在 `FramePacketQueue` 上，探针也在用）。
     const FramePacketQueue& DebugQueue() const
     {
         return m_queue;
@@ -495,8 +574,11 @@ private:
 
     // 渲染线程**画完**了多少帧。与队列的 `GetConsumedCount()`
     // （"取走了多少"）是两件事 —— 见 `WaitForRenderedFrames` 的说明。
-    // 由 `m_ready_mutex` / `m_ready_condition` 保护与唤醒。
-    uint64_t m_rendered_frames{0};
+    // 【P1d：改成原子】它会从主线程读（fence 查询 `GetFrameProgress`），
+    // 而写发生在渲染线程；普通 uint64_t 的跨线程读写是数据竞争（S19）。
+    // 条件变量的谓词在 `m_ready_mutex` 内读它 —— 原子量在最坏情况下
+    // 也只是被提前看到一次，随后 notify 会再检查一遍。
+    std::atomic<uint64_t> m_rendered_frames{0};
 
     void RenderThreadLoop();
     bool WaitForRenderThreadReady();
@@ -538,6 +620,23 @@ private:
     bool m_render_thread_ready{false};
     // 线程报告的结果。**无论成败都要报。**
     bool m_render_thread_ok{false};
+
+    // ── 【P1d：单状态机 + 三个计数】──────────────────────────────
+    //
+    // `m_context_state` 是"这个上下文处于哪个阶段"的**唯一**权威；
+    // 原来的三个布尔保留（它们仍是 C++ 层的快速判断与同步条件），
+    // 但任何**转移**都必须经过 `TransitionTo()`，非法转移只可能在
+    // 一处被计数。
+    ContextState m_context_state{ContextState::Uninitialized};
+    std::atomic<uint64_t> m_context_violations{0};
+    std::atomic<uint64_t> m_fence_timeouts{0};
+    std::atomic<uint64_t> m_frame_identity_violations{0};
+    // 生产者领先量的历史最大值（`submitted - completed`）。
+    std::atomic<uint32_t> m_max_frames_behind{0};
+
+    // 状态机转移：非法转移 → 计数 + 打印，**不改变当前状态**（调用方的
+    // 代码路径已经错了，继续假装转移成功只会让错误走得更远）。
+    bool TransitionTo(ContextState target, const char* why);
 };
 
 }  // namespace Daedalus::Renderer

@@ -149,11 +149,6 @@ void PrintCapsComparison(const RHI::DeviceCaps& a,
             {
                 return c.max_cbv_srv_uav_descriptors;
             });
-    row_num("timeline_fence",
-            [](const RHI::DeviceCaps& c)
-            {
-                return c.timeline_fence ? 1 : 0;
-            });
     row_num("enhanced_barriers",
             [](const RHI::DeviceCaps& c)
             {
@@ -379,25 +374,12 @@ int RunBackendProbe()
                 "Vulkan: its own max_push_constant_size is actually usable");
         }
         {
-            // ② timeline fence：声称支持就必须能创建出一个。
-            //
-            // 【这一条是被上面的教训逼出来的】`timeline_fence` 是 bool，
-            // 它唯一的含义就是"能拿到一个可用的 fence 句柄"。
-            // 只查它是不是 true，等于问后端"你觉得你行吗"。
-            const RHI::FenceHandle fa = d3d12->CreateFence(0);
-            const RHI::FenceHandle fb = vulkan->CreateFence(0);
-            const bool a_ok = fa.IsValid() || !ca.timeline_fence;
-            const bool b_ok = fb.IsValid() || !cb.timeline_fence;
-            ok &= Step(a_ok, "D3D12: timeline_fence claim matches a usable CreateFence");
-            ok &= Step(b_ok, "Vulkan: timeline_fence claim matches a usable CreateFence");
-            if (fa.IsValid())
-            {
-                d3d12->Destroy(fa);
-            }
-            if (fb.IsValid())
-            {
-                vulkan->Destroy(fb);
-            }
+            // 【P1c：原来这里有一条"timeline_fence 声称支持就必须能创建出
+            // 一个 fence"的断言 —— 随假能力字段与未实现接口一起删除了】
+            // 它记录的教训仍然成立，而且现在更强：能力字段必须**有真实
+            // 消费者**才能存在。`--backend-probe` 现在通过"能力为真就必须
+            // 能用出来"的通用规则覆盖 push constant / mesh / rt 等字段；
+            // 用户级 fence 在公共接口回来时，这条断言也要一起回来。
         }
 
         // ── 【这一组抓到了一个真实缺陷】────────────────────────────
@@ -494,6 +476,134 @@ int RunBackendProbe()
                    "Vulkan: GetFrameIndex rotates within [0, frames_in_flight)");
         ok &= Step(seq_d3d12 == seq_vulkan,
                    "both backends produce the SAME frame-index sequence");
+
+        // ── ④b3 FrameResult / DeviceStatus（P1c / C1）────────────────
+        //
+        // 【为什么要断言"帧号递增"而不是只断言 presented】一个恒返回
+        // `{Ok,true,0,0}` 的假结果能通过"presented==true"；而
+        // `submitted_frame_count` 来自后端真实记账（D3D12/Vulkan 都在
+        // EndFrame 里推进 m_absolute_frame），所以它的连续性证明
+        // "结果确实来自这一帧"。
+        {
+            const auto check_frame_results = [](RHI::Device* dev, const char* label) -> bool
+            {
+                uint64_t last_submitted = 0;
+                for (uint32_t i = 0; i < 3; ++i)
+                {
+                    dev->BeginFrame();
+                    const RHI::FrameResult r = dev->EndFrame();
+                    if (r.status != RHI::DeviceStatus::Ok || !r.presented)
+                    {
+                        std::fprintf(stderr,
+                                     "[backend-probe] %s: frame result not ok "
+                                     "(status=%s presented=%d)\n",
+                                     label,
+                                     RHI::ToString(r.status),
+                                     r.presented ? 1 : 0);
+                        return false;
+                    }
+                    if (i > 0 && r.submitted_frame_count != last_submitted + 1)
+                    {
+                        std::fprintf(stderr,
+                                     "[backend-probe] %s: submitted_frame_count is not contiguous "
+                                     "(%llu -> %llu)\n",
+                                     label,
+                                     static_cast<unsigned long long>(last_submitted),
+                                     static_cast<unsigned long long>(r.submitted_frame_count));
+                        return false;
+                    }
+                    last_submitted = r.submitted_frame_count;
+                }
+                if (dev->GetStatus() != RHI::DeviceStatus::Ok)
+                {
+                    std::fprintf(stderr, "[backend-probe] %s: GetStatus() != Ok\n", label);
+                    return false;
+                }
+                return true;
+            };
+
+            ok &= Step(check_frame_results(d3d12, "D3D12"),
+                       "D3D12: EndFrame() reports a real FrameResult and GetStatus() stays Ok");
+            ok &= Step(check_frame_results(vulkan, "Vulkan"),
+                       "Vulkan: EndFrame() reports a real FrameResult and GetStatus() stays Ok");
+        }
+
+        // ── ④c 适配器枚举 + 字节码格式（P1c / C3、C6）────────────────
+        //
+        // 【为什么这两条放一起】它们是同一类"后端知识必须由后端回答"的
+        // 查询：选卡前用 AdapterInfo 枚举，编译着色器前问格式。
+        // 两者都必须能在**不信任后端内部状态**的前提下被判据覆盖。
+        {
+            const auto check_adapters = [](RHI::BackendApi api,
+                                           RHI::Device* dev,
+                                           const char* label) -> bool
+            {
+                // ① capacity=0 只查询数量（允许 out=nullptr）。
+                const uint32_t total = RHI::Device::EnumerateAdapters(api, nullptr, 0);
+                if (total == 0)
+                {
+                    std::fprintf(stderr, "[backend-probe] %s: EnumerateAdapters returned 0\n", label);
+                    return false;
+                }
+
+                // ② 填充：返回值必须是总数（可能 > capacity）。
+                constexpr uint32_t kCap = 8;
+                RHI::AdapterInfo list[kCap]{};
+                const uint32_t filled = RHI::Device::EnumerateAdapters(api, list, kCap);
+                if (filled != total || !list[0].is_valid)
+                {
+                    std::fprintf(stderr,
+                                 "[backend-probe] %s: adapter enumeration inconsistent "
+                                 "(query=%u fill=%u valid0=%d)\n",
+                                 label,
+                                 total,
+                                 filled,
+                                 list[0].is_valid ? 1 : 0);
+                    return false;
+                }
+
+                // ③ 与 Create() 实际选中的那块对账：caps.adapter_name 必须
+                //    出现在枚举列表里（否则"枚举"与"创建"用了两套顺序/过滤）。
+                const uint32_t limit = filled < kCap ? filled : kCap;
+                bool found = false;
+                for (uint32_t i = 0; i < limit; ++i)
+                {
+                    if (std::strcmp(list[i].name, dev->GetCaps().adapter_name) == 0)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    std::fprintf(stderr,
+                                 "[backend-probe] %s: selected adapter '%s' is not in the "
+                                 "enumerated list (first='%s')\n",
+                                 label,
+                                 dev->GetCaps().adapter_name,
+                                 list[0].name);
+                    return false;
+                }
+
+                std::fprintf(stderr,
+                             "[backend-probe] %s adapters: total=%u first='%s' software=%d\n",
+                             label,
+                             total,
+                             list[0].name,
+                             list[0].is_software ? 1 : 0);
+                return true;
+            };
+
+            ok &= Step(check_adapters(RHI::BackendApi::D3D12, d3d12, "D3D12"),
+                       "D3D12: EnumerateAdapters lists the adapter that Create() selected");
+            ok &= Step(check_adapters(RHI::BackendApi::Vulkan, vulkan, "Vulkan"),
+                       "Vulkan: EnumerateAdapters lists the adapter that Create() selected");
+
+            ok &= Step(d3d12->GetShaderBytecodeFormat() == RHI::ShaderBytecodeFormat::DXIL,
+                       "D3D12: bytecode format is DXIL (device answers, not the caller)");
+            ok &= Step(vulkan->GetShaderBytecodeFormat() == RHI::ShaderBytecodeFormat::SPIRV,
+                       "Vulkan: bytecode format is SPIRV (device answers, not the caller)");
+        }
 
         // ── ⑤ 同一份 ResourcePool 在两个后端上的行为必须一致 ──────────
         //
@@ -877,6 +987,54 @@ int RunBackendProbe()
                        "upload + Transition(buffer) + CopyBuffer)");
             ok &= Step(backends_agree, "both backends copied the SAME bytes");
         }
+    }
+
+    // ── ④b2 SetResourceState(Buffer) 往返（P1c / R-05）──────────────
+    //
+    // 【为什么需要这条】`GetBufferInfo().current_state` 早就可读，却长期
+    // 没有**写**入口 —— 跨帧初始状态只能靠"伪造一次 Transition"绕过，
+    // 而 M7 的 pass 声明需要它作为地基。
+    //
+    // 【判据是往返】set → get 必须读到新状态；再设回原值必须恢复。
+    // 只断言"调用没崩"是没有信息量的（空实现也能过）。
+    {
+        const auto buffer_state_roundtrip = [](RHI::Device* dev, const char* label) -> bool
+        {
+            RHI::BufferDesc bd;
+            bd.size = 256;
+            bd.usage = RHI::BufferUsage::ShaderResource | RHI::BufferUsage::CopyDst;
+            bd.debug_name = "BufferStateProbe";
+            const RHI::BufferHandle b = dev->CreateBuffer(bd);
+            if (!b.IsValid())
+            {
+                std::fprintf(stderr, "[backend-probe] %s: CreateBuffer for state probe failed\n", label);
+                return false;
+            }
+
+            const RHI::ResourceState before = dev->GetBufferInfo(b).current_state;
+            dev->SetResourceState(b, RHI::ResourceState::ShaderResource);
+            const RHI::ResourceState after = dev->GetBufferInfo(b).current_state;
+            if (after != RHI::ResourceState::ShaderResource)
+            {
+                std::fprintf(stderr,
+                             "[backend-probe] %s: SetResourceState(Buffer) did not take effect "
+                             "(state=%s)\n",
+                             label,
+                             RHI::ToString(after));
+                dev->Destroy(b);
+                return false;
+            }
+
+            dev->SetResourceState(b, before);
+            const bool restored = dev->GetBufferInfo(b).current_state == before;
+            dev->Destroy(b);
+            return restored;
+        };
+
+        ok &= Step(buffer_state_roundtrip(d3d12, "D3D12"),
+                   "D3D12: SetResourceState(Buffer) round-trips through GetBufferInfo");
+        ok &= Step(buffer_state_roundtrip(vulkan, "Vulkan"),
+                   "Vulkan: SetResourceState(Buffer) round-trips through GetBufferInfo");
     }
 
     // ── ④ 后端注册表本身是可查询的运行时数据 ─────────────────────

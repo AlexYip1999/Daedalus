@@ -117,7 +117,9 @@ public:
     // 凡是要拿"本帧的东西"（后备缓冲、frame slot），都在 BeginFrame 之后。
     // ─────────────────────────────────────────────────────────────────
     void BeginFrame();
-    void EndFrame();
+    // 【P1c/C1】把后端的帧结果原样交回调用方：设备丢失/交换链失效
+    // 必须在**帧结束时**就能被读到，而不是靠下一帧行为诡异。
+    RHI::FrameResult EndFrame();
 
     // 本帧的 frame slot，[0, frames_in_flight)。
     // 每帧被写的资源（每物体常量缓冲等）按它分槽 —— 这是"N-buffering

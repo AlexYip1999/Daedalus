@@ -217,43 +217,20 @@ int RunSuspendShutdownProbe()
     // 跑几帧，让渲染线程真的在跑（而不是"还没起来"）。
     for (int i = 0; i < 4; ++i)
     {
-        // ── 【TEMP：在第 2 次与第 3 次之间停住，给调试器取数的时间】──
+        // ── 【历史：这里曾经有一个 600 秒的调试器窗口】──────────────
         //
-        // 【为什么位置必须是这里 —— 我在这上面错了两次】
+        // 第 22 轮删掉了 `Daedalus_HOLD_FOR_DEBUGGER=1`：它会在第 2 次
+        // `RenderFrame` 之后停住 600 秒，留时间给 cdb 读那组信用诊断值。
         //
-        //   第一次：放在 `SuspendRenderThread()` 之后
-        //           → **永不执行**（缺陷卡在第 3 次 `RenderFrame` 里，走不到挂起）
-        //   第二次：放在帧循环**之前**
-        //           → 执行了，**但那时死锁还没发生** —— 信用还是满的（2/2），
-        //             三个数读出来全是初始值，什么都证明不了
-        //
-        // 正确的位置是**死锁正在发生的那一刻**：前两次 `RenderFrame` 能过
-        // （信用 2 → 1 → 0），第 3 次会阻塞在 `Acquire()` 上。所以在第 2 次
-        // 之后停住，此时信用已经用光，而消费侧还没还 —— 三个数才有诊断力。
-        //
-        // 【它要读的不变式】
-        //     AvailableSlotCredits() + (Published - Consumed) == 2
-        // Available 是 0 而 Published 是 2、Consumed 是 0 → 消费者一个都没消费
-        // Available 是 0 而 Consumed 不是 0 → 还信用的那一侧算错了
-        // ── 【第 22 轮：这个"HOLD 600 秒"删掉了】────────────────────
-        //
-        // 【它原来是干什么的】`Daedalus_HOLD_FOR_DEBUGGER=1` 时在第 2 次
-        // `RenderFrame` 之后停住 600 秒，留一个窗口给 cdb 附加、读那一组
-        // 诊断值（`AvailableSlotCredits()` / `Published` / `Consumed`）。
-        //
-        // 【为什么删掉】
-        //   1. **它是一次 600 秒的挂起** —— 正是要消灭的那一类操作。
-        //      忘了设环境变量就跑，或者设了之后忘了有人在等，进程就挂在那里。
-        //   2. **它要读的那组值已经不需要这样读**：第 18 轮加了可观测性
-        //      （`WaitCount` / `WaitMicros` / `FramesBehind`），
-        //      第 21 轮加了 `kInjectSlotInvariantViolation` ——
-        //      诊断一条不变的属性不再需要"停下来用调试器读内存"。
-        //   3. 它依赖的信用机制**已经不在生产路径上**（第 16 轮换成显式状态机），
-        //      所以那段注释里说的"信用 2 → 1 → 0"也不再是当前的行为。
+        // 【为什么现在不需要了】
+        //   1. 它本身是一次 600 秒的挂起 —— 正是要消灭的那类操作；
+        //   2. 那组值已有累计可观测（`WaitCount`/`WaitMicros`/`FramesBehind`）
+        //      与可证伪注入（`kInjectSlotInvariantViolation`）；
+        //   3. 它依赖的信用机制已在 **P1a** 整体删除（显式四态状态机取代），
+        //      "信用 2 → 1 → 0"不再是当前行为。
         //
         // 【如果将来又需要这种窗口】正确的形状是**有界的**：
-        // `sleep_for(2s)` 加一个能在关停时被打断的条件变量，
-        // 而不是一个裸的 600 秒。
+        // `sleep_for(2s)` 加一个能在关停时被打断的条件变量。
         PROBE_TRACE("[trace] RenderFrame(%d) ...\n", i);
         context.RenderFrame();
         PROBE_TRACE("[trace] RenderFrame(%d) done\n", i);

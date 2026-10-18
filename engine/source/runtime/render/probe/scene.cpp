@@ -481,6 +481,35 @@ int RunScene(const char* shader_output_dir,
         scene_ok = scene_ok && queue_ok && mode_ok && invariant_clean && ordered && lead_bounded;
     }
 
+    // ── 【P1d：帧身份 / fence / 上下文状态 —— 累计判据】────────────
+    //
+    // 【为什么这些判据必须存在】P1d 之前，"帧号/slot/尺寸是否自洽"、
+    // "等待有没有超时"、"上下文状态转换有没有非法"都只体现在日志里。
+    // 三个计数把这三类事情变成会失败的检查。
+    //
+    // 【可证伪】把 `kInjectFrameIdentityViolation` 改成 true 重编，
+    // 第一条必然失败、进程退出码非 0；恢复后全绿。
+    {
+        const uint64_t frame_violations = scene.GetFrameIdentityViolations();
+        const uint64_t fence_timeouts = scene.GetFenceTimeouts();
+        const uint64_t context_violations = scene.GetContextViolations();
+
+        std::fprintf(stderr,
+                     "[scene] p1d: frame_identity_violations=%llu fence_timeouts=%llu "
+                     "context_violations=%llu context_state=%s max_frames_behind=%u\n",
+                     static_cast<unsigned long long>(frame_violations),
+                     static_cast<unsigned long long>(fence_timeouts),
+                     static_cast<unsigned long long>(context_violations),
+                     Daedalus::Renderer::ToString(scene.GetContextState()),
+                     scene.GetMaxFramesBehind());
+
+        const bool p1d_ok = Step(
+            "scene",
+            frame_violations == 0 && fence_timeouts == 0 && context_violations == 0,
+            "P1d: frame identity / fence timeouts / context transitions are all clean");
+        scene_ok = scene_ok && p1d_ok;
+    }
+
     // ── 材质切换 + 排序（R4c / R2）───────────────────────────────
     //
     // 【为什么"两种材质画出来了"不能只靠像素判】
@@ -575,7 +604,8 @@ int RunScene(const char* shader_output_dir,
             "scene",
             scene_ok,
             "mode=%s draws=%u switches=%u geometry=%u clear=%u all_zero=%u hues=%u "
-            "max_frames_behind=%u inv_violations=%llu out_of_order=%llu",
+            "max_frames_behind=%u inv_violations=%llu out_of_order=%llu "
+            "frame_violations=%llu fence_timeouts=%llu",
             Daedalus::Renderer::ToString(render_mode),
             stats.draw_calls,
             stats.pipeline_switches,
@@ -585,7 +615,9 @@ int RunScene(const char* shader_output_dir,
             readback.distinct_hues,
             final_queue.MaxFramesBehind(),
             static_cast<unsigned long long>(final_queue.InvariantViolationCount()),
-            static_cast<unsigned long long>(final_queue.OutOfOrderCount()));
+            static_cast<unsigned long long>(final_queue.OutOfOrderCount()),
+            static_cast<unsigned long long>(scene.GetFrameIdentityViolations()),
+            static_cast<unsigned long long>(scene.GetFenceTimeouts()));
     }
 
     if (scene_ok)

@@ -134,7 +134,8 @@ public:
 
     uint32_t GetFrameIndex() const override;
     void BeginFrame() override;
-    void EndFrame() override;
+    FrameResult EndFrame() override;
+    DeviceStatus GetStatus() const override;
     void WaitIdle() override;
 
     // 线程归属（T1）。语义与 D3D12 侧**逐字相同** —— 这正是它住在
@@ -149,6 +150,8 @@ public:
     void DestroySwapChain(SwapChainHandle handle) override;
     void ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height) override;
     TextureHandle GetCurrentBackBuffer(SwapChainHandle handle) override;
+    SwapChainInfo GetSwapChainInfo(SwapChainHandle handle) const override;
+    ShaderBytecodeFormat GetShaderBytecodeFormat() const override;
 
     BufferHandle CreateBuffer(const BufferDesc& desc) override;
     TextureHandle CreateTexture(const TextureDesc& desc) override;
@@ -156,11 +159,11 @@ public:
     PipelineLayoutHandle CreatePipelineLayout(const PipelineLayoutDesc& desc) override;
     PipelineHandle CreateRenderPipeline(const RenderPipelineDesc& desc) override;
     BindGroupHandle CreateBindGroup(const BindGroupDesc& desc) override;
-    FenceHandle CreateFence(uint64_t initial_value) override;
 
     BufferInfo GetBufferInfo(BufferHandle handle) const override;
     TextureInfo GetTextureInfo(TextureHandle handle) const override;
     void SetResourceState(TextureHandle handle, ResourceState state) override;
+    void SetResourceState(BufferHandle handle, ResourceState state) override;
 
     TextureCopyRequirements QueryTextureCopyRequirements(const TextureCopy& region) const override;
 
@@ -174,9 +177,8 @@ public:
     void Destroy(PipelineHandle handle) override;
     void Destroy(PipelineLayoutHandle handle) override;
     void Destroy(BindGroupHandle handle) override;
-    void Destroy(FenceHandle handle) override;
 
-    CommandList* GetCommandList(QueueType type) override;
+    CommandList* GetCommandList() override;
 
     MemoryStats GetMemoryStats() const override;
     PipelineStats GetPipelineStats() const override;
@@ -345,7 +347,8 @@ private:
     // 见 .cpp 里销毁顺序那段说明（视图要销毁、图像不能销毁）。
     void DestroySwapChainInternal(uint32_t index);
     bool AcquireNextImage();
-    void PresentSwapChainInternal();
+    // 【P1c/C1】返回这一帧是否真的呈现成功；失败原因写进 m_status。
+    bool PresentSwapChainInternal();
     VkSemaphore GetRenderFinishedSemaphore() const;
 
     // 帧槽的创建与销毁。放在私有是因为它们是初始化的内部步骤：
@@ -413,6 +416,10 @@ private:
         VkSurfaceKHR surface{VK_NULL_HANDLE};
         VkExtent2D extent{0, 0};
         VkFormat format{VK_FORMAT_UNDEFINED};
+        // 【P1c-1b】RHI 侧的格式。`VkFormat` 是后端私有类型，而
+        // `SwapChainInfo` 是公共结构 —— 反向翻译表不值得造一张，
+        // 创建时把调用方给的 RHI 格式记下来即可。
+        TextureFormat rhi_format{TextureFormat::B8G8R8A8_UNORM};
         VkPresentModeKHR present_mode{VK_PRESENT_MODE_FIFO_KHR};
         bool vsync{true};
 
@@ -505,6 +512,10 @@ private:
     // D3D12 那边不需要的职责：**保护命令池不被越界使用**。
     // 见 GetCommandList 里的检查。
     bool m_frame_open{false};
+
+    // 公共设备状态（P1c/C1）。DeviceLost sticky；OutOfDate 可由
+    // ResizeSwapChain 成功后清回 Ok。
+    DeviceStatus m_status{DeviceStatus::Ok};
 
     // 命令列表包装对象。与 D3D12 侧同构：one wrapper per frame slot，
     // 每帧复用（命令缓冲本身也是每 slot 一个）。

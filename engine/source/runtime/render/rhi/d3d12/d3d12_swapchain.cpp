@@ -966,6 +966,24 @@ TextureHandle D3D12Device::GetCurrentBackBuffer(SwapChainHandle handle)
     return chain.back_buffer_handles[index];
 }
 
+SwapChainInfo D3D12Device::GetSwapChainInfo(SwapChainHandle handle) const
+{
+    // 【P1c-1b：纯查询，任意线程】返回的是**实际**状态：
+    // ResizeSwapChain 成功之后这里就是新尺寸（D3D12 听请求）。
+    SwapChainInfo info;
+    if (!handle.IsValid() || handle.index >= m_swap_chains.size() || !m_swap_chains[handle.index])
+    {
+        return info;
+    }
+    const D3D12SwapChain& chain = *m_swap_chains[handle.index];
+    info.width = chain.width;
+    info.height = chain.height;
+    info.buffer_count = chain.buffer_count;
+    info.format = chain.format;
+    info.is_valid = chain.swap_chain != nullptr && chain.width > 0 && chain.height > 0;
+    return info;
+}
+
 bool D3D12Device::GetRTV(TextureHandle handle, D3D12_CPU_DESCRIPTOR_HANDLE& out) const
 {
     // 后备缓冲与离屏渲染目标走同一条路径 —— 它们的 RTV 都住在条目里。

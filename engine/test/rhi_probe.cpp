@@ -928,6 +928,12 @@ struct ProbeOptions
     bool scene_resize_at_given{false};
     bool scene_resize_width_given{false};
     bool scene_resize_height_given{false};
+
+    // 【P1c / C6 的证伪开关】强制把某个扩展名交给场景。
+    // 正常路径由后端决定（dxil/spv）；故意传错时，场景 setup 的设备格式
+    // 校验必须失败 —— 这是"设备回答格式，不由上层手填"这条判据的注入。
+    const char* scene_shader_extension{nullptr};
+    bool scene_shader_extension_given{false};
 };
 
 // 需要"置位之外的额外动作"的开关。其余的默认 None。
@@ -941,6 +947,7 @@ enum class FlagId : uint8_t
     SceneResizeAt,  // 必填帧号
     SceneResizeWidth,  // 必填像素宽
     SceneResizeHeight,  // 必填像素高
+    SceneShaderExtension,  // 必填扩展名（P1c/C6 注入用）
 };
 
 struct FlagDoc
@@ -1069,6 +1076,14 @@ constexpr FlagDoc kFlagDocs[] = {    {"--contract",
      "target height for --scene-resize-at",
      &ProbeOptions::scene_resize_height_given,
      FlagId::SceneResizeHeight},
+    // ── 【P1c/C6 的注入】正常不需要它；故意传错以证明场景会拒绝 ────
+    {"--scene-shader-extension",
+     nullptr,
+     " <dxil|spv>",
+     "force the shader extension handed to the scene (injection: a value that\n"
+     "does not match the backend bytecode format must fail scene setup)",
+     &ProbeOptions::scene_shader_extension_given,
+     FlagId::SceneShaderExtension},
     {"--swapchain-probe",
      nullptr,
      nullptr,
@@ -1355,6 +1370,25 @@ bool ParseProbeArgs(
                 }
                 ++i;
                 break;
+
+            case FlagId::SceneShaderExtension:
+                if (i + 1 >= argc)
+                {
+                    std::snprintf(err, err_size, "--scene-shader-extension needs a value");
+                    return false;
+                }
+                if (std::strcmp(argv[i + 1], "dxil") != 0 &&
+                    std::strcmp(argv[i + 1], "spv") != 0)
+                {
+                    std::snprintf(err,
+                                  err_size,
+                                  "unknown shader extension: %s (expected dxil or spv)",
+                                  argv[i + 1]);
+                    return false;
+                }
+                out.scene_shader_extension = argv[i + 1];
+                ++i;
+                break;
         }
     }
 
@@ -1458,6 +1492,11 @@ int RunHelpProbe()
                 // immediate 是默认值 —— 喂它进去，**即使解析分支整个没写**
                 // 结果也"对"。选一个与默认值不同的，才能证明值真的被吃进去了。
                 value = "threaded";
+            }
+            else if (doc.id == FlagId::SceneShaderExtension)
+            {
+                // 两个合法值都对：这里只验解析器接受它。
+                value = "spv";
             }
             else if (doc.id == FlagId::SceneResizeAt || doc.id == FlagId::SceneResizeWidth ||
                      doc.id == FlagId::SceneResizeHeight)
@@ -1813,13 +1852,20 @@ int main(int argc, char* argv[])
         //
         // 人看的：多物体场景，真实负载。
         const bool use_vulkan = (opts.backend == Daedalus::RHI::BackendApi::Vulkan);
+        // 【P1c / C6】正常由后端决定扩展名；`--scene-shader-extension`
+        // 是注入开关（故意传错时必须让场景 setup 失败）。
+        const char* scene_extension = use_vulkan ? "spv" : "dxil";
+        if (opts.scene_shader_extension != nullptr)
+        {
+            scene_extension = opts.scene_shader_extension;
+        }
         return Daedalus::Render::RunScene(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
                                                      : Daedalus_SHADER_OUTPUT_DIR,
                                           opts.scene_grid,
                                           false,
                                           opts.render_mode,
                                           opts.backend,
-                                          use_vulkan ? "spv" : "dxil",
+                                          scene_extension,
                                           use_vulkan ? "VSMain" : "main",
                                           use_vulkan ? "PSMain" : "main",
                                           opts.scene_resize_at,

@@ -760,16 +760,42 @@ void D3D12Device::BeginFrame()
     m_descriptor_allocator.ResetFrameSlot(slot);
 }
 
-void D3D12Device::EndFrame()
+FrameResult D3D12Device::EndFrame()
 {
     // 线程归属：与 BeginFrame 同理。放在最前面 —— 队列提交与
     // 命令列表的关闭都必须发生在所有者线程上。
     if (!DAEDALUS_REQUIRE_THREAD_AFFINITY(ThreadAffinity::RenderOwner, m_render_owner, "EndFrame"))
     {
-        return;
+        // 归属守卫拒绝：这一帧没有被提交/呈现。status 仍是设备状态，
+        // presented=false 让上层能区分"帧没画完"与"设备坏了"。
+        FrameResult refused;
+        refused.status = GetStatus();
+        refused.presented = false;
+        refused.submitted_frame_count = m_absolute_frame;
+        return refused;
     }
 
     const uint32_t slot = m_frame_index;
+
+    // ── 【P1c/C1 的可证伪注入】────────────────────────────────────
+    //
+    // 默认 false。改成 true 重编后，`--scene --render-mode threaded` 必须
+    // 观察到：渲染线程收到 DeviceLost → 请求停止 → 回读失败 → exit≠0。
+    // 这是"设备丢失会让上层停下来"这条判据的注入；恢复 false 后必须全绿。
+    // 与 `kInjectSlotInvariantViolation` 同一纪律：编译期常量、不做环境变量。
+    {
+        constexpr bool kInjectDeviceLost = false;
+        if (kInjectDeviceLost)
+        {
+            m_device_lost = true;
+            m_status = DeviceStatus::DeviceLost;
+            FrameResult lost;
+            lost.status = DeviceStatus::DeviceLost;
+            lost.presented = false;
+            lost.submitted_frame_count = m_absolute_frame;
+            return lost;
+        }
+    }
 
     // ① 关闭仍然打开的命令列表 —— 【必须在"是否提交"判断之前】
     //
@@ -830,7 +856,14 @@ void D3D12Device::EndFrame()
     if (FAILED(m_command_queue->Signal(m_frame_fence.Get(), signal_value)))
     {
         std::fprintf(stderr, "[RHI] Queue::Signal failed\n");
-        return;
+        // Signal 失败通常意味着设备已丢失：把状态记下来，让上层停下来。
+        m_status = DeviceStatus::DeviceLost;
+        m_device_lost = true;
+        FrameResult failed;
+        failed.status = m_status;
+        failed.presented = false;
+        failed.submitted_frame_count = m_absolute_frame;
+        return failed;
     }
     m_frame_slots[slot].fence_value = signal_value;
 
@@ -852,15 +885,42 @@ void D3D12Device::EndFrame()
     //    放在 Present 之前，BeginFrame 等待本 slot 时就不会顺带把呈现也等了 ——
     //    呈现本身带延迟（尤其开了 vsync），等它会让 CPU 被无谓地拖住，
     //    N-buffering 的 CPU/GPU 重叠就白做了。
+    FrameResult result;
+    result.submitted_frame_count = m_absolute_frame;
+    result.gpu_fence_value = signal_value;
+
     if (!PresentSwapChain())
     {
         // 设备丢失。不再推进 frame slot —— 继续跑只会不断报同一个错误。
-        return;
+        // `PresentSwapChain()` 已把 `m_device_lost` 置起；这里把它反映到
+        // 公共状态，并让 FrameResult 明确说"这一帧没有呈现"。
+        if (m_device_lost)
+        {
+            m_status = DeviceStatus::DeviceLost;
+        }
+        result.status = GetStatus();
+        result.presented = false;
+        return result;
     }
 
     m_frame_index = (m_frame_index + 1) % m_frames_in_flight;
     // 绝对帧号单调递增，仅在调试诊断里用（m_frame_index 会回绕）
     ++m_absolute_frame;
+
+    result.status = DeviceStatus::Ok;
+    result.presented = true;
+    return result;
+}
+
+DeviceStatus D3D12Device::GetStatus() const
+{
+    // 【sticky 的 DeviceLost】一次丢失之后不可能恢复；OutOfDate 由 Resize
+    // 成功后清回 Ok（本后端目前把 resize 失败直接报出来，状态由调用方读）。
+    if (m_device_lost)
+    {
+        return DeviceStatus::DeviceLost;
+    }
+    return m_status;
 }
 
 void D3D12Device::DumpDebugMessages(const char* context)
@@ -1618,9 +1678,74 @@ Device* CreateD3D12Device(const DeviceDesc& desc)
 }
 }
 
+namespace
+{
+// 【P1c / C3】返回适配器总数；capacity=0/out=nullptr 时只统计。
+// 与 `D3D12Device::ChooseAdapter` 使用同一个 GPU 偏好顺序，
+// 于是"枚举第 i 块"与"adapter_index=i"指向同一块卡。
+uint32_t EnumerateD3D12AdapterInfos(AdapterInfo* out, uint32_t capacity)
+{
+    ComPtr<IDXGIFactory6> factory;
+    if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))))
+    {
+        std::fprintf(stderr, "[RHI][D3D12] EnumerateAdapters: CreateDXGIFactory2 failed\n");
+        return 0;
+    }
+
+    uint32_t total = 0;
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; factory->EnumAdapterByGpuPreference(
+                         i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) !=
+                     DXGI_ERROR_NOT_FOUND;
+         ++i)
+    {
+        DXGI_ADAPTER_DESC1 desc{};
+        adapter->GetDesc1(&desc);
+
+        if (out != nullptr && total < capacity)
+        {
+            AdapterInfo& info = out[total];
+            info = AdapterInfo{};
+            info.index = static_cast<uint32_t>(i);
+            // 描述是 WCHAR；公共结构用 UTF-8。
+            WideCharToMultiByte(CP_UTF8,
+                                0,
+                                desc.Description,
+                                -1,
+                                info.name,
+                                static_cast<int>(sizeof(info.name)) - 1,
+                                nullptr,
+                                nullptr);
+            info.vendor_id = desc.VendorId;
+            info.device_id = desc.DeviceId;
+            info.dedicated_video_memory = desc.DedicatedVideoMemory;
+            info.is_software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+            info.is_valid = info.name[0] != '\0';
+        }
+        ++total;
+        adapter.Reset();
+    }
+    return total;
+}
+}  // namespace
+
 void Backend::RegisterD3D12()
 {
     Device::RegisterBackend(BackendApi::D3D12, "D3D12", &CreateD3D12Device);
+    Device::RegisterAdapterEnumerator(BackendApi::D3D12, &EnumerateD3D12AdapterInfos);
+}
+
+// ── 【P1c / C3：无设备适配器枚举】────────────────────────────────
+// 与旧的 `Backend::EnumerateD3D12Adapters()`（只打印）不同：这里返回
+// 公共结构，供上层"选卡前"查询。枚举顺序用 HIGH_PERFORMANCE 偏好，
+// 与 `ChooseAdapter` 的遍历顺序一致 —— 于是"枚举到的第几块"与
+// "adapter_index 选中的是同一块"可以互相对账。
+ShaderBytecodeFormat D3D12Device::GetShaderBytecodeFormat() const
+{
+    // 【P1c / C6】D3D12 构建的字节码是 DXIL（DXC）。
+    // DXBC 降级路径存在但当前构建不产出；若将来切换，这个函数与
+    // shader_loader 一起改，而不是让上层手填扩展名。
+    return ShaderBytecodeFormat::DXIL;
 }
 
 }  // namespace Daedalus::RHI

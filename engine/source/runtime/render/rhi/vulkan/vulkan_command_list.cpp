@@ -1179,15 +1179,21 @@ void VulkanCommandList::CopyTextureToBuffer(const TextureCopy& region)
         }
     }
 
-    // ── dst_offset 的对齐要求（两个后端不同，见 D3D12 侧的说明）──
-    // Vulkan：VkBufferImageCopy::bufferOffset 必须是 4 的倍数
-    // （更准确地说必须是纹素块大小的倍数；非压缩格式即 4）。
-    if ((region.dst_offset % 4u) != 0)
+    // ── dst_offset 的对齐要求（P1c-1：来自公共结构，不再写死 4）──
+    // Vulkan：VkBufferImageCopy::bufferOffset 必须是纹素块大小的倍数
+    // （非压缩格式即 4）；D3D12 是 512。同一个 offset 在两边合法性不同，
+    // 所以规则由 `QueryTextureCopyRequirements().dst_offset_alignment`
+    // 回报，本函数用同一份规则校验。
+    const uint32_t dst_alignment =
+        m_device->QueryTextureCopyRequirements(region).dst_offset_alignment;
+    if (dst_alignment != 0 && (region.dst_offset % dst_alignment) != 0)
     {
         std::fprintf(stderr,
-                     "[RHI][Vulkan] CopyTextureToBuffer: dst_offset %llu is not a multiple of 4, "
-                     "which VkBufferImageCopy::bufferOffset requires.\n",
-                     static_cast<unsigned long long>(region.dst_offset));
+                     "[RHI][Vulkan] CopyTextureToBuffer: dst_offset %llu is not a multiple of %u "
+                     "(%s requires it).\n",
+                     static_cast<unsigned long long>(region.dst_offset),
+                     dst_alignment,
+                     "VkBufferImageCopy::bufferOffset");
         return;
     }
 

@@ -143,10 +143,36 @@ public:
     //
     // 【为什么把内部结构透出来】因为"双缓冲到底有没有换块"**像素验不出来**
     // —— 生产者与消费者同线程时，"永远用同一块"也能画出正确的画面。
-    // 见 frame_packet.hpp 里 GetSlotAlternations 的说明。
+    // 见 frame_queue.hpp 里 GetSlotAlternations 的说明。
     const Daedalus::Renderer::FramePacketQueue& GetPacketQueue() const
     {
         return m_render.GetPacketQueue();
+    }
+
+    // ── 【P1d：帧身份 / fence / 上下文状态的验收接口】───────────────
+    //
+    // 这三个计数是"判据必须进入退出码"那条纪律的落点：它们正常为 0，
+    // 任何一条非 0 都说明对应不变式被违反了。探针把它们放进结果行，
+    // 于是失败不可能只停留在日志里（S03 的教训）。
+    uint64_t GetFrameIdentityViolations() const
+    {
+        return m_render.FrameIdentityViolationCount();
+    }
+    uint64_t GetFenceTimeouts() const
+    {
+        return m_render.FenceTimeoutCount();
+    }
+    uint64_t GetContextViolations() const
+    {
+        return m_render.ContextInvariantViolationCount();
+    }
+    Daedalus::Renderer::ContextState GetContextState() const
+    {
+        return m_render.GetContextState();
+    }
+    uint32_t GetMaxFramesBehind() const
+    {
+        return m_render.MaxFramesBehind();
     }
 
     // 渲染器本身（验收用）。**只读** —— 返回 const 指针，

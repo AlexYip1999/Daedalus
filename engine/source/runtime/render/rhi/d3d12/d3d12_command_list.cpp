@@ -1440,6 +1440,13 @@ TextureCopyRequirements D3D12Device::QueryTextureCopyRequirements(const TextureC
     }
     requirements.total_bytes =
         static_cast<uint64_t>(requirements.row_pitch) * region.height * region.depth;
+
+    // 【P1c-1 / R-06：把 dst_offset 对齐要求回报给公共层】
+    // D3D12 的 PlacedFootprint.Offset 必须是 512 的倍数
+    // （D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT）。Vulkan 只要求 4 ——
+    // 同一个 offset 在两边合法性不同，所以这个数必须由后端报出来，
+    // 而不是让上层写死某一个后端的值。
+    requirements.dst_offset_alignment = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
     return requirements;
 }
 
@@ -1550,16 +1557,26 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
     // 现在的做法是**两侧各自按自己的规则拒绝，并把数字写进报错**，
     // 于是调用方一眼能知道该改成什么。建议记在
     // docs/ue-and-modern-api-correspondence.md 的未决项里（暴露对齐要求）。
-    if ((region.dst_offset % 512u) != 0)
+    // 【P1c-1：对齐要求现在来自公共结构，不再写死 512】
+    //
+    // 原来这里直接 `% 512`，注释写着"做成公共层常量需要改接口，先各自拒绝"。
+    // 现在 `TextureCopyRequirements.dst_offset_alignment` 已由后端回报，
+    // 于是两件事合成一件：**上层能从查询拿到规则，RHI 能用同一份规则校验**。
+    // 两个后端的数值仍相差 128 倍（D3D12 512 / Vulkan 4），这是 API 差异，
+    // 不是抽象能消除的 —— 但现在是**被表达出来的差异**，不是隐形的。
+    const uint32_t dst_alignment =
+        m_device->QueryTextureCopyRequirements(region).dst_offset_alignment;
+    if (dst_alignment != 0 && (region.dst_offset % dst_alignment) != 0)
     {
         std::fprintf(stderr,
                      "[RHI][D3D12] %s: dst_offset %llu is not a multiple of %u "
-                     "(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT). Note that Vulkan only requires "
-                     "4, so this offset would work there -- that is exactly why it is checked "
-                     "here rather than left to the debug layer.\n",
+                     "(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, reported by "
+                     "QueryTextureCopyRequirements). Vulkan only requires 4, so this offset "
+                     "would work there -- that is exactly why it is checked here rather than "
+                     "left to the debug layer.\n",
                      Daedalus_CMD_WHERE(),
                      static_cast<unsigned long long>(region.dst_offset),
-                     D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+                     dst_alignment);
         return;
     }
 

@@ -231,6 +231,25 @@ int RunFormatProbe(Daedalus::RHI::BackendApi api)
         ok &= Step(req.row_pitch >= tight_pitch && req.row_pitch < tight_pitch + 256u,
                    "row_pitch is width*bpp rounded up to alignment, not a guess");
 
+        // ── 【P1c-1 / R-06：dst_offset 对齐必须由后端回报】────────────
+        //
+        // 【为什么这条必须在两后端上分别校验】
+        // 同一个 dst_offset 在 D3D12 上要求 512 的倍数、在 Vulkan 上只要 4
+        // —— 差 128 倍。公共层若没有这个字段，上层只能"在某个后端上被拒绝"
+        // 才发现；而 D3D12 侧那条拒绝在 release 下可能根本不存在。
+        //
+        // 【判据不是"非零"】非零只证明填了数字；这里要求它**正好等于**
+        // 该 API 的硬约束：这是"后端如实报告"而不是"看起来有个值"。
+        const uint32_t expected_alignment =
+            (api == Daedalus::RHI::BackendApi::D3D12) ? 512u : 4u;
+        std::fprintf(stderr,
+                     "[format-probe] dst_offset_alignment=%u (expected %u for %s)\n",
+                     req.dst_offset_alignment,
+                     expected_alignment,
+                     (api == Daedalus::RHI::BackendApi::D3D12) ? "D3D12" : "Vulkan");
+        ok &= Step(req.dst_offset_alignment == expected_alignment,
+                   "dst_offset_alignment reported by the backend (D3D12 512 / Vulkan 4)");
+
         BufferDesc rb_desc;
         rb_desc.usage = BufferUsage::CpuWritable | BufferUsage::CopyDst;
         rb_desc.size = req.total_bytes;

@@ -4,18 +4,19 @@
   "head": "f71ac29",
   "note": "Single baseline source. Acceptance scripts, doc-number checks and the human-readable --scene signature all read from here. An intentional change must update this file in the same commit and record why.",
   "probe": {
-    "option_lines": 22,
-    "flag_spellings": 23,
-    "contract_checks": 64,
+    "option_lines": 23,
+    "flag_spellings": 24,
+    "contract_checks": 65,
     "thread_probe_checks": 4,
-    "backend_probe_steps": 34,
+    "backend_probe_steps": 45,
     "selftest_assertions": 16,
     "selftest_script_assertions": 16,
     "suspend_shutdown_runs": 5
   },
   "boundary": {
-    "public_files": 27,
-    "probe_files": 14
+    "public_files": 29,
+    "probe_files": 14,
+    "test_files": 6
   },
   "test_all": {
     "d3d12_runs": 14,
@@ -40,7 +41,9 @@
       "all_zero": 0,
       "hues": 6,
       "draws": 16,
-      "switches": 2
+      "switches": 2,
+      "frame_violations": 0,
+      "fence_timeouts": 0
     },
     "resize_800x450": {
       "width": 800,

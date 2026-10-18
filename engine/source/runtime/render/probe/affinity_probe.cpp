@@ -193,12 +193,12 @@ int RunAffinityProbe(Daedalus::RHI::BackendApi api)
     // **恒拒绝**的（那样 ④ 照样通过，而设备在关停路径上会直接坏掉）。
     // 一条只验"拒绝"的检查与一条恒真的检查是同一类问题。
     //
-    // 【为什么这两步只需要 5 次调用】`Destroy` 有 8 个重载，但归属检查
-    // 在**每个重载的第一条语句**上（逐个核对过），所以随便挑一个重载就
-    // 能代表这一类。这里挑 `Destroy(FenceHandle)`：它**没有 GPU 资源**
-    // （用户级 fence 还没实现，见那里的说明），所以在任何线程上调用都
-    // 不会碰到设备内存 —— 于是这两步验的是**守卫本身**，而不是"销毁是否
-    // 安全"。这很重要：否则 ⑤ 就会变成一次真的越界销毁。
+    // 【为什么这两步只需要 5 次调用】`Destroy` 有 7 个重载（P1c 删掉了
+    // `Destroy(FenceHandle)`），但归属检查在**每个重载的第一条语句**上
+    // （逐个核对过），所以随便挑一个重载就能代表这一类。这里挑
+    // `Destroy(BufferHandle{})`：句柄无效，销毁路径不会碰到真实设备内存
+    // —— 于是这两步验的是**守卫本身**，而不是"销毁是否安全"。
+    // 这很重要：否则 ⑤ 就会变成一次真的越界销毁。
     {
         Daedalus::ResetThreadAffinityRefusalCount();
 
@@ -213,7 +213,7 @@ int RunAffinityProbe(Daedalus::RHI::BackendApi api)
                                                           device->UnmapBuffer(
                                                               Daedalus::RHI::BufferHandle{});
                                                           device->Destroy(
-                                                              Daedalus::RHI::FenceHandle{});
+                                                              Daedalus::RHI::BufferHandle{});
                                                           device->DestroySwapChain(
                                                               Daedalus::RHI::SwapChainHandle{});
                                                       });
@@ -251,7 +251,7 @@ int RunAffinityProbe(Daedalus::RHI::BackendApi api)
                                                           device->UnmapBuffer(
                                                               Daedalus::RHI::BufferHandle{});
                                                           device->Destroy(
-                                                              Daedalus::RHI::FenceHandle{});
+                                                              Daedalus::RHI::BufferHandle{});
                                                           device->DestroySwapChain(
                                                               Daedalus::RHI::SwapChainHandle{});
                                                       });

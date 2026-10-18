@@ -42,8 +42,22 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$RenderDir,
 
-    [ValidateSet('renderer', 'probe')]
-    [string]$Layer = 'renderer'
+    [ValidateSet('renderer', 'probe', 'test')]
+    [string]$Layer = 'renderer',
+
+    # Test-layer root (engine/test). Only required when -Layer test.
+    [string]$TestDir = '',
+
+    # Count baselines (P1a boundary v2).
+    #
+    # WHY COUNTS ARE PART OF THE CHECK: every rule above is a per-line rule.
+    # Deleting a file, or moving it out of the scanned tree, makes the check
+    # pass while covering less. A count baseline turns "the check scanned
+    # fewer files" into a build failure. -1 disables the comparison (used when
+    # running the script by hand).
+    [int]$ExpectedPublicFiles = -1,
+    [int]$ExpectedProbeFiles = -1,
+    [int]$ExpectedTestFiles = -1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,19 +81,38 @@ if (-not (Test-Path $RenderDir)) {
     exit 1
 }
 
-if ($Layer -eq 'probe') {
+if ($Layer -eq 'probe' -or $Layer -eq 'test') {
     # ------------------------------------------------------------------
-    # Probe layer: container types allowed, raw API calls forbidden.
+    # Probe / test layer: container types allowed, raw API calls forbidden.
+    #
+    # engine/test is scanned with the same rule as render/probe since P1a
+    # boundary v2. A test that calls the raw backend API stops testing the
+    # engine and starts testing the driver -- the same failure mode as a
+    # probe that does it. `rhi_clear` / `rhi_probe` are the executable
+    # acceptance harness, so they belong inside the boundary.
     # ------------------------------------------------------------------
-    $probeDir = Join-Path $RenderDir 'probe'
-    if (-not (Test-Path $probeDir)) {
-        Write-Host "[boundary] no probe directory to check"
-        exit 0
+    if ($Layer -eq 'test') {
+        if ($TestDir -eq '') {
+            Write-Host "[boundary] FAILED: -Layer test requires -TestDir"
+            exit 1
+        }
+        if (-not (Test-Path $TestDir)) {
+            Write-Host ("[boundary] FAILED: test dir not found: {0}" -f $TestDir)
+            Write-Host "[boundary] A missing directory means this check would verify NOTHING."
+            exit 1
+        }
+        $scanDir = $TestDir
+    } else {
+        $scanDir = Join-Path $RenderDir 'probe'
+        if (-not (Test-Path $scanDir)) {
+            Write-Host "[boundary] no probe directory to check"
+            exit 0
+        }
     }
 
-    $candidates = Get-ChildItem -Path $probeDir -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inl'
+    $candidates = Get-ChildItem -Path $scanDir -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inl'
     if ($candidates.Count -eq 0) {
-        Write-Host "[boundary] no probe-layer files to check"
+        Write-Host ("[boundary] no {0}-layer files to check" -f $Layer)
         exit 0
     }
 
@@ -172,8 +205,8 @@ if ($Layer -eq 'probe') {
 
     if ($violations.Count -gt 0) {
         Write-Host ""
-        Write-Host "[boundary] FAILED: probe layer calls the raw backend API"
-        Write-Host "[boundary] Probes may name backend types, but every resource operation"
+        Write-Host ("[boundary] FAILED: {0} layer calls the raw backend API" -f $Layer)
+        Write-Host "[boundary] Probes/tests may name backend types, but every resource operation"
         Write-Host "[boundary] must go through the RHI -- otherwise the probe tests D3D12"
         Write-Host "[boundary] instead of testing the RHI."
         Write-Host ""
@@ -184,7 +217,17 @@ if ($Layer -eq 'probe') {
         exit 1
     }
 
-    Write-Host ("[boundary] OK (probe layer): {0} file(s) checked, no raw backend calls" -f $candidates.Count)
+    $expected = -1
+    if ($Layer -eq 'test') { $expected = $ExpectedTestFiles } else { $expected = $ExpectedProbeFiles }
+    if ($expected -ge 0 -and $candidates.Count -ne $expected) {
+        Write-Host ("[boundary] FAILED: {0} layer has {1} file(s); the baseline says {2}" -f `
+            $Layer, $candidates.Count, $expected)
+        Write-Host "[boundary] Adding/removing/moving a file must update the baseline in"
+        Write-Host "[boundary] engine/source/runtime/CMakeLists.txt (and engine/test/baseline.json)."
+        exit 1
+    }
+
+    Write-Host ("[boundary] OK ({0} layer): {1} file(s) checked, no raw backend calls" -f $Layer, $candidates.Count)
     exit 0
 }
 
@@ -305,6 +348,14 @@ if ($violations.Count -gt 0) {
     Write-Host ("[boundary] {0} violation(s). Move the code into the backend directory," -f $violations.Count)
     Write-Host "[boundary] or express it with RHI handles / descriptors / enums instead."
     Write-Host ""
+    exit 1
+}
+
+if ($ExpectedPublicFiles -ge 0 -and $candidates.Count -ne $ExpectedPublicFiles) {
+    Write-Host ("[boundary] FAILED: public layer has {0} file(s); the baseline says {1}" -f `
+        $candidates.Count, $ExpectedPublicFiles)
+    Write-Host "[boundary] Adding/removing/moving a file must update the baseline in"
+    Write-Host "[boundary] engine/source/runtime/CMakeLists.txt (and engine/test/baseline.json)."
     exit 1
 }
 

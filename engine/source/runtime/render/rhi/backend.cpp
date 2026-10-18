@@ -24,6 +24,10 @@ struct BackendEntry
     BackendApi api{BackendApi::Null};
     const char* name{nullptr};
     Device::BackendFactory factory{nullptr};
+    // 【P1c / C3】无设备枚举适配器。可以在 RegisterBackend 之后单独登记，
+    // 因为"能建设备"与"能枚举适配器"是两件独立的能力（例如诊断构建
+    // 可能只登记前者）。未登记时 EnumerateAdapters 返回 0。
+    Device::AdapterEnumerator enumerate_adapters{nullptr};
 };
 
 // 后端数量很少（Null / D3D12 / Vulkan），线性数组足够，别上 map
@@ -69,6 +73,53 @@ Device* Device::Create(const DeviceDesc& desc)
 
     std::fprintf(stderr, "[RHI] no backend registered for api=%s\n", ToString(desc.api));
     return nullptr;
+}
+
+void Device::RegisterAdapterEnumerator(BackendApi api, AdapterEnumerator fn)
+{
+    if (fn == nullptr)
+    {
+        std::fprintf(stderr, "[RHI] RegisterAdapterEnumerator(nullptr) for api=%s\n",
+                     ToString(api));
+        return;
+    }
+    for (uint32_t i = 0; i < g_backend_count; ++i)
+    {
+        if (g_backends[i].api == api)
+        {
+            g_backends[i].enumerate_adapters = fn;
+            return;
+        }
+    }
+    // 【为什么要求先 RegisterBackend】枚举器是后端表的一项，不是独立注册表。
+    // 一个"只有枚举器没有工厂"的后端在 Create 时仍会失败 —— 那会让
+    // "能列出适配器但不能用"成为一个可进入的状态，没有意义。
+    std::fprintf(stderr,
+                 "[RHI] RegisterAdapterEnumerator: backend api=%s is not registered yet\n",
+                 ToString(api));
+}
+
+uint32_t Device::EnumerateAdapters(BackendApi api, AdapterInfo* out, uint32_t capacity)
+{
+    InitializeRHI();
+    for (uint32_t i = 0; i < g_backend_count; ++i)
+    {
+        if (g_backends[i].api != api)
+        {
+            continue;
+        }
+        if (g_backends[i].enumerate_adapters == nullptr)
+        {
+            std::fprintf(stderr,
+                         "[RHI] EnumerateAdapters: backend '%s' has no adapter enumerator\n",
+                         g_backends[i].name ? g_backends[i].name : "?");
+            return 0;
+        }
+        return g_backends[i].enumerate_adapters(out, capacity);
+    }
+    std::fprintf(stderr, "[RHI] EnumerateAdapters: no backend registered for api=%s\n",
+                 ToString(api));
+    return 0;
 }
 
 void Device::Destroy(Device* device)
@@ -208,6 +259,18 @@ uint32_t GetFormatByteSize(TextureFormat format)
 bool IsDepthFormat(TextureFormat format)
 {
     return format == TextureFormat::D32_FLOAT || format == TextureFormat::D24_UNORM_S8_UINT;
+}
+
+const char* ToString(DeviceStatus status)
+{
+    switch (status)
+    {
+        case DeviceStatus::Ok: return "Ok";
+        case DeviceStatus::SwapChainOutOfDate: return "SwapChainOutOfDate";
+        case DeviceStatus::DeviceLost: return "DeviceLost";
+        case DeviceStatus::Suspended: return "Suspended";
+    }
+    return "Unknown";
 }
 
 void LogDeviceCaps(const DeviceCaps& caps)

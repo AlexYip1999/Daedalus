@@ -184,6 +184,35 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
 
     bool resized = false;
 
+    // ── 【P1c-1b：交换链的"实际"状态必须可查询】──────────────────
+    //
+    // 【为什么需要它】`resize` 的实际尺寸在 D3D12 上=请求值、在 Vulkan 上
+    // 由 surface 决定（可能保持 640x360）。没有这个查询之前，上层只能把
+    // 请求值当实际值 —— Vulkan 上那是一个假事实。
+    {
+        const Daedalus::RHI::SwapChainInfo created = device->GetSwapChainInfo(swap_chain);
+        const bool created_ok = created.is_valid && created.width == swap_desc.width &&
+                                created.height == swap_desc.height &&
+                                created.format == swap_desc.format;
+        if (!Step(created_ok, "GetSwapChainInfo reports the created size/format"))
+        {
+            device->DestroySwapChain(swap_chain);
+            Daedalus::RHI::Device::Destroy(device);
+            window->ShutdownSystem();
+            return 1;
+        }
+
+        const bool invalid_ok =
+            !device->GetSwapChainInfo(Daedalus::RHI::SwapChainHandle{}).is_valid;
+        if (!Step(invalid_ok, "GetSwapChainInfo(invalid handle) reports is_valid=false"))
+        {
+            device->DestroySwapChain(swap_chain);
+            Daedalus::RHI::Device::Destroy(device);
+            window->ShutdownSystem();
+            return 1;
+        }
+    }
+
     // ── 零尺寸的交换链必须被拒绝（两个后端）──────────────────────
     //
     // 【为什么要主动打这一次】D3D12 的创建路径本轮才补上这条检查
@@ -457,6 +486,24 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     std::fflush(stderr);
 
     const bool frame_after_resize_ok = back_buffer_ok && bb_width > 0 && bb_height > 0;
+
+    // ── 【P1c-1b：resize 之后"实际尺寸"与后备缓冲一致】────────────
+    //
+    // 两条数字来自两个独立查询：`GetSwapChainInfo`（链记账）与
+    // `GetTextureInfo(back_buffer)`（池条目）。它们必须相等 ——
+    // 否则就是"链认为的尺寸"与"真实后备缓冲"分叉，而这正是 D22 那种
+    // 只会表现为"回读缓冲 size=0"的远离根因的症状。
+    {
+        const Daedalus::RHI::SwapChainInfo after = device->GetSwapChainInfo(swap_chain);
+        if (!Step(after.is_valid && after.width == bb_width && after.height == bb_height,
+                  "GetSwapChainInfo matches the back buffer AFTER resize (actual, not requested)"))
+        {
+            device->DestroySwapChain(swap_chain);
+            Daedalus::RHI::Device::Destroy(device);
+            window->ShutdownSystem();
+            return 1;
+        }
+    }
     if (!Step(frame_after_resize_ok,
               "a frame renders after resize (the swap chain is still usable)"))
     {

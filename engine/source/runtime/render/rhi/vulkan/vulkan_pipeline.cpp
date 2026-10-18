@@ -216,7 +216,6 @@ const char* ShaderStageName(ShaderStage stage)
     {
         case ShaderStage::Vertex: return "vertex";
         case ShaderStage::Pixel: return "pixel";
-        case ShaderStage::Compute: return "compute";
         default: return "?";
     }
 }

@@ -169,11 +169,14 @@ void Renderer::CountPipelineSwitch()
     ++m_stats.pipeline_switches;
 }
 
-void Renderer::EndFrame()
+RHI::FrameResult Renderer::EndFrame()
 {
     if (!m_initialized)
     {
-        return;
+        RHI::FrameResult not_initialized;
+        not_initialized.status = RHI::DeviceStatus::Suspended;
+        not_initialized.presented = false;
+        return not_initialized;
     }
 
     // 【平衡检查，不是完整断言】
@@ -191,7 +194,7 @@ void Renderer::EndFrame()
         // 而这正是本条检查要暴露的东西。
     }
 
-    m_device->EndFrame();
+    return m_device->EndFrame();
 }
 
 uint32_t Renderer::GetFrameSlot() const

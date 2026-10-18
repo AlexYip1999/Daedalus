@@ -99,6 +99,18 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 | **P0-A5** | `DAEDALUS_RESULT` 机器可读结果行（`--scene` / `--test-all`）+ `probe/result_line.hpp` | 两个入口各恰好一行，字段与基线一致；验收从此不依赖人类文本格式 | 未提交（2026-10-17） |
 | **P0-A6** | `engine/test/baseline.json` 单一基线源 + `scripts/check_docs_numbers.ps1` | 脚本 exit 0；注入错误数字 → exit 1（已实测） | 未提交（2026-10-17） |
 | **P0-A7** | 文档止血：known-issue ×2、registry（D24 结案/批次表）、根 README、render/cmake README、`frame/README.md`、渲染设计文档过期段 | 12 类过期字符串 0 命中；markdown 相对链接 0 失效 | 未提交（2026-10-17） |
+| **P1c-1** | `TextureCopyRequirements.dst_offset_alignment` 由后端回报，两个后端用**同一字段**校验（R-06） | `--format-probe` 两后端各 3 条断言（D3D12=512 / Vulkan=4）；四组合签名不变 | 未提交（2026-10-17） |
+| **P1a-部分** | 删除已死信用机制：`CountedSemaphore`、`ReturnAllCredits`、`AvailableSlotCredits`、`PRODUCER BLOCKING`、假不变式（S04；约 −200 行 + 一个竞态面） | 四组合签名不变；`--suspend-shutdown-probe` 5/5；`--test-all` 14/22；`git grep` 机制零命中（仅注释） | 未提交（2026-10-17） |
+| **P1c-1b** | 新增 `rhi/diagnostics.hpp` + `Device::GetSwapChainInfo()`（C1b）：交换链**实际**尺寸/格式/缓冲数 | `--swapchain-probe` 两后端新增 3 条断言；Vulkan 实测请求 1024x576 而实际 640x360，被如实回报且与后备缓冲一致 | 未提交（2026-10-17） |
+| **P1c-C4** | `Device::SetResourceState(BufferHandle)`（R-05）：buffer 跨帧初始状态终于有公共**写**入口 | `--backend-probe` 两后端各一条 set→get 往返断言；`--contract` 65/0（新增预算检查） | 未提交（2026-10-17） |
+| **P1c-B2/B4** | 删除四类"虚胖"公共面：`FenceHandle/CreateFence/Destroy(Fence)`、`TextureViewHandle`、`QueueType`（`GetCommandList(QueueType)` → 无参）、`ShaderStage::Compute`/`ShaderVisibility::Compute`、`DeviceCaps.timeline_fence`；`--contract` 打印 `api-budget` | `api-budget: device=41 command_list=20 total=61/66`；`--affinity-probe` 两后端 5/5；`--backend-probe` 删掉假能力断言后仍 DONE；四组合签名不变 | 未提交（2026-10-17） |
+| **P1c-C3** | 静态 `Device::EnumerateAdapters(api, out, capacity)`（registry 函数表；D3D12 临时 factory / Vulkan 临时 instance） | `--backend-probe` 两后端：cap=0 查询、填充返回总数、枚举列表包含 `Create()` 选中的那块（实测 D3D12 6 块 / Vulkan 5 块） | 未提交（2026-10-17） |
+| **P1c-C6** | `Device::GetShaderBytecodeFormat()`；场景 setup 用它校验 `shader_extension`（设备为真源）；新增注入开关 `--scene-shader-extension` | 正常四组合绿；故意错配扩展名时两后端均 exit=1 + 明确报错；`--help-probe` 24 拼写（`api-budget` 62/66） | 未提交（2026-10-17） |
+| **P1c-C1** | `DeviceStatus` + `FrameResult`：`EndFrame()` 返回帧结果（presented/status/提交帧号/fence 值）；`Renderer::EndFrame` 原样上交；`EngineRenderContext` 消费 DeviceLost → 停渲染线程、OutOfDate → 报告继续 | 注入 `kInjectDeviceLost=true`（编译期）→ threaded 场景 `exit=1` 且打印 "device lost ... stopping the render thread"；恢复后四组合全绿；`--backend-probe` 两后端帧结果连续性断言 ok | 未提交（2026-10-17） |
+| **P1a-边界 v2** | `engine/test` 纳入边界检查（第 3 层）；三层文件计数基线（28/14/6）由 CMake 传入；新增 `scripts/check_layering.ps1` 层方向检查（蓝图 §4.2），两条带缺陷号的待迁移边（S12/P1a、D16/P5）且消失即失败 | 构建期四目标全绿；注入 core→renderer → 退出码 1；伪造豁免 → `no longer exists` + 退出码 1；计数传错 → 失败（实测 27 vs 28） | 未提交（2026-10-17） |
+| **P1a-队列拆分** | `frame/frame_queue.hpp`：`FrameQueue<Payload, MaxReady>` 模板（槽位=MaxReady+2，当前 3）；载荷 `FramePacket` 移到 `render/renderer/frame_packet.hpp` + 一行别名；帧序判据改由队列维护发布序号 | 包大小 **106688 B ×4 = 426752**、槽位 3、四组合签名逐字节不变；`--scene --render-mode threaded` 注入不变式开关 → exit 1 + `SLOT INVARIANT VIOLATED`，恢复全绿；layering 待迁移边 2→1（`frame->renderer` 消失，脚本当场要求删除） | 未提交（2026-10-17） |
+| **P1d-1** | `frame/render_fence.hpp`：`FrameProgress` / `WaitStatus` / `WaitResult` / `RenderFence`；`EngineRenderContext` 提供 `BeginFence / IsFenceComplete / WaitForFence / FramesBehind / MaxFramesBehind`，`WaitForRenderedFrames` 改为返回 `WaitResult`，`Suspend/Resume` 返回 bool；回读路径超时/未取得独占 → 放弃回读（`valid=false`） | 四组合签名不变；回读路径改用 fence（threaded 正常）；`fence_timeouts=0` 进入结果行；`--suspend-shutdown-probe` 3/3 | 未提交（2026-10-17） |
+| **P1d-2** | `FrameContext` 帧身份单一真源：新增 `frame_number`/`frames_in_flight`；尺寸改用交换链**实际值**；G2 断言 `slot == frame_number % fif`；`ContextState` 单状态机（6 态）+ 非法转移计数；两处 `kInject*` 注入（帧身份 / 状态机） | 正常路径 `frame_violations=0 context_violations=0`、结果行新增字段；注入帧身份 → `--scene` exit=1 + `FRAME IDENTITY VIOLATED`；注入状态机 → exit=1 + `CONTEXT STATE VIOLATION`；恢复全绿 | 未提交（2026-10-17） |
 
 > **T3 落地时发现两条设计文档没预料到的事**（都写进 `render-thread-design.md` §5.0f）：
 >
@@ -184,9 +196,21 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 
 **下一步 = P1「体系骨架」**（定义见蓝图 §8.2；两组可并行）：
 
+> **P1 进度（2026-10-17）**：`P1c-1`（dst_offset 对齐，R-06）✅；`P1a` 的
+> **信用机制删除**（S04）✅；`P1c-1b`（`GetSwapChainInfo`，C1b）✅；
+> `P1c-C4`（`SetResourceState(Buffer)`，R-05）✅；`P1c-B2/B4`（删四类虚胖 +
+> `api-budget`）✅；`P1c-C3`（`EnumerateAdapters`）✅；`P1c-C6`
+> （`GetShaderBytecodeFormat` + 场景格式校验 + 注入开关）✅；
+> `P1c-C1`（`DeviceStatus`/`FrameResult` + 设备丢失停止渲染线程）✅；
+> **边界 v2**（test 层 + 计数基线 + 层方向检查）✅；
+> **P1a-队列拆分**（模板 `FrameQueue<Payload,MaxReady>` + 载荷移回 renderer）✅；
+> **P1d**（`RenderFence`/`WaitResult`、FrameContext 帧身份单一真源、`ContextState`
+> 单状态机、等待/暂停失败传播）✅。**P1 完成**。下一步 P2（M6a 多 pass）。
+
 1. **P1a Frame 层拆分**（`runtime/frame/` 与 `renderer/` 解耦）：
    `FrameQueue<Payload, MaxReady>` 模板 + 载荷移到 `renderer/frame_packet.hpp`；
-   删除整套已死信用机制（`Available` 实测 2→601）；边界检查 v2（层方向 / test 层 / 相对路径 / 计数基线）。
+   边界检查 v2（层方向 / test 层 / 相对路径 / 计数基线）。
+   *（信用机制删除已完成；剩余部分跨线程契约，改动面最大。）*
 2. **P1c RHI 最小加厚包**：`rhi/diagnostics.hpp`；`GetStatus()` + `EndFrame()->FrameResult`、
    `GetSwapChainInfo()`、`EnumerateAdapters()`、`SetResourceState(Buffer)`、
    `TextureCopyRequirements.dst_offset_alignment`、`GetShaderBytecodeFormat()`；

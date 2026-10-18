@@ -12,6 +12,85 @@
 namespace Daedalus::Renderer
 {
 
+// ── 【P1d / G2 的可证伪注入】────────────────────────────────────────
+//
+// 默认 false。改成 true 重编后，`--scene` 必须失败（帧身份断言不成立 →
+// 探针读到 frame_violations != 0 → exit≠0）。恢复 false 后必须全绿。
+// 与仓库里其它注入同一纪律：编译期常量、不做环境变量。
+namespace
+{
+constexpr bool kInjectFrameIdentityViolation = false;
+// 【P1d / B5 的可证伪注入】把每一条状态转移都判为非法，用来验证
+// "非法转移会计数并让 Initialize 失败"这条判据真的会失败。
+constexpr bool kInjectContextStateViolation = false;
+}  // namespace
+
+const char* ToString(ContextState state)
+{
+    switch (state)
+    {
+        case ContextState::Uninitialized: return "Uninitialized";
+        case ContextState::Initializing: return "Initializing";
+        case ContextState::Running: return "Running";
+        case ContextState::Suspended: return "Suspended";
+        case ContextState::Stopping: return "Stopping";
+        case ContextState::Stopped: return "Stopped";
+    }
+    return "Unknown";
+}
+
+bool EngineRenderContext::TransitionTo(ContextState target, const char* why)
+{
+    // 合法转移表（蓝图 B5 / P1d）。**只有这一处**决定什么是合法的 ——
+    // 多写一份判定就会分叉，而分叉的症状是"某个误用只在某条路径上被放过"。
+    const ContextState from = m_context_state;
+    bool legal = false;
+    switch (from)
+    {
+        case ContextState::Uninitialized:
+            legal = (target == ContextState::Initializing) || (target == ContextState::Stopping);
+            break;
+        case ContextState::Initializing:
+            legal = (target == ContextState::Running) || (target == ContextState::Uninitialized);
+            break;
+        case ContextState::Running:
+            legal = (target == ContextState::Suspended) || (target == ContextState::Stopping);
+            break;
+        case ContextState::Suspended:
+            legal = (target == ContextState::Running) || (target == ContextState::Stopping);
+            break;
+        case ContextState::Stopping:
+            legal = (target == ContextState::Stopped);
+            break;
+        case ContextState::Stopped:
+            legal = false;  // 已停止的上下文不能复活（要重新 Initialize 一个新对象）
+            break;
+    }
+
+    if constexpr (kInjectContextStateViolation)
+    {
+        legal = false;  // 注入：每一条转移都被判非法
+    }
+
+    if (!legal)
+    {
+        const uint64_t count = m_context_violations.fetch_add(1) + 1;
+        std::fprintf(stderr,
+                     "[render-context] CONTEXT STATE VIOLATION (%s): %s -> %s illegal "
+                     "(violations=%llu)%s\n",
+                     why != nullptr ? why : "?",
+                     ToString(from),
+                     ToString(target),
+                     static_cast<unsigned long long>(count),
+                     kInjectContextStateViolation ? " [INJECTED]" : "");
+        std::fflush(stderr);
+        return false;
+    }
+
+    m_context_state = target;
+    return true;
+}
+
 EngineRenderContext::~EngineRenderContext()
 {
     // 【析构不能负责全部收尾，但**必须**停线程 —— 这两件事的原因不同】
@@ -159,6 +238,25 @@ bool EngineRenderContext::Initialize(const Desc& desc)
         return false;
     }
 
+    // ── 【P1d：单状态机】────────────────────────────────────────
+    // 从这里开始是 Initializing；任何一条失败路径都由下面的 guard
+    // 把状态退回 Uninitialized —— 失败路径有 8 条，逐条手写一定会漏。
+    if (!TransitionTo(ContextState::Initializing, "Initialize"))
+    {
+        return false;
+    }
+    struct InitStateGuard
+    {
+        EngineRenderContext* self;
+        ~InitStateGuard()
+        {
+            if (self->m_context_state == ContextState::Initializing)
+            {
+                self->TransitionTo(ContextState::Uninitialized, "Initialize failed");
+            }
+        }
+    } init_state_guard{this};
+
     m_width = desc.width;
     m_height = desc.height;
     m_frames_in_flight = desc.frames_in_flight;
@@ -185,24 +283,24 @@ bool EngineRenderContext::Initialize(const Desc& desc)
 
     // ── 帧数据的存放（T3）────────────────────────────────────────
     //
-    // kSlotCount 块包缓冲（队列）+ 1 块 immediate 包，**在堆上**。
-    // 见 frame_packet.hpp 的文件头：一个包约 100 KB，而
-    // `EngineRenderContext` 会被放在栈上（`SceneContext` 就是栈上的
+    // FramePacketQueue::kSlotCount 块包缓冲（队列）+ 1 块 immediate 包，
+    // **在堆上**。见 renderer/frame_packet.hpp 的文件头：一个包约 106 KB，
+    // 而 `EngineRenderContext` 会被放在栈上（`SceneContext` 就是栈上的
     // 局部变量）—— 内联进去会把栈打爆，而且是在运行期、在别人的机器上。
     //
     // 【把大小打印出来】它是一份文档会引用的数字，也是"容量是不是
     // 悄悄变大了"的第一手证据。这类数字不打印出来，就只能靠人去算。
     //
     // 【P0-A4：这里的 "x3" 是过期数字】队列已从 2 块改成 3 块
-    // （kSlotCount=3，第 14 轮），加上 immediate 那份一共 4 块。
+    // （MaxReady=1 → MaxReady+2=3），加上 immediate 那份一共 4 块。
     // 数字改成从常量算：**能自动生成的就别手写**。
     const size_t packet_bytes = FramePacketQueue::PacketBytes();
-    const size_t total_packets = 1 + kSlotCount;
+    const size_t total_packets = 1 + FramePacketQueue::kSlotCount;
     std::fprintf(stderr,
                  "[render] frame packet: %zu bytes each, x%zu (immediate x1 + queue x%u) = %zu bytes\n",
                  packet_bytes,
                  total_packets,
-                 kSlotCount,
+                 FramePacketQueue::kSlotCount,
                  packet_bytes * total_packets);
 
     // 【P0-A4：`make_unique` 抛异常，不会返回 nullptr】原来的
@@ -282,6 +380,7 @@ bool EngineRenderContext::Initialize(const Desc& desc)
         std::fprintf(
             stderr, "[render-context] up: device owned by render thread %u\n", m_render_thread_id);
 
+        TransitionTo(ContextState::Running, "Initialize ok (threaded)");
         return true;
     }
 
@@ -292,6 +391,7 @@ bool EngineRenderContext::Initialize(const Desc& desc)
     }
 
     m_initialized = true;
+    TransitionTo(ContextState::Running, "Initialize ok (immediate)");
     return true;
 }
 
@@ -488,7 +588,21 @@ void EngineRenderContext::RenderThreadLoop()
     {
         {
             const std::lock_guard<std::mutex> lock(m_ready_mutex);
-            ++m_rendered_frames;
+            m_rendered_frames.fetch_add(1, std::memory_order_release);
+        }
+        // 【P1d：更新"最大领先"高水位】领先量 = 提交数 - 已完成数。
+        // 峰值只可能出现在"刚画完一帧"这一刻之后的一瞬；放进这个
+        // 已加锁的位置，把它变成累计、可事后查询的事实（与队列的
+        // MaxFramesBehind 同源判据，后者量的是队列深度）。
+        {
+            const uint64_t submitted = m_queue.GetPublishedCount();
+            const uint64_t completed = m_rendered_frames.load(std::memory_order_acquire);
+            const uint32_t behind =
+                submitted > completed ? static_cast<uint32_t>(submitted - completed) : 0;
+            if (behind > m_max_frames_behind.load(std::memory_order_relaxed))
+            {
+                m_max_frames_behind.store(behind, std::memory_order_relaxed);
+            }
         }
         m_ready_condition.notify_all();
     };
@@ -560,7 +674,7 @@ void EngineRenderContext::RenderThreadLoop()
         RenderOnce(*packet);
         // 【P1：读完必须显式释放】（第 10 轮）
         // 漏掉这一行会让那一块永远停在 Reading，症状是生产者卡住 ——
-        // 而那正是 D24 ② 的形态。见 frame_packet.hpp 里 `ReleaseSlot()` 的说明。
+        // 而那正是 D24 ② 的形态。见 frame_queue.hpp 里 `ReleaseSlot()` 的说明。
         m_queue.ReleaseSlot();
         note_rendered();
     }
@@ -589,9 +703,11 @@ void EngineRenderContext::RenderThreadLoop()
         note_rendered();
     }
 
-    // ⑥ 把槽位信用还给生产者。
-    // 主线程此刻可能正阻塞在 `BeginProduce()` 里等它。
-    m_queue.ReturnAllCredits();
+    // ⑥ 【P1a：归还槽位信用已删除】
+    // 那一步存在的理由是"主线程可能阻塞在 BeginProduce 的信用上"。
+    // 信用机制删除后，生产者只等"这一块是 Free"；线程退出前已经
+    // drain 完所有已发布帧，生产者要么拿到 Free 槽位，要么收到 stop。
+    m_queue.RequestStop();
 
     // ⑦ 设备是本线程的，所以渲染层资源也由本线程释放。
     m_renderer.Shutdown();
@@ -646,14 +762,23 @@ void EngineRenderContext::ParkUntilResumed()
     m_render_thread_parked = false;
 }
 
-void EngineRenderContext::SuspendRenderThread()
+bool EngineRenderContext::SuspendRenderThread()
 {
     // 【为什么 Immediate 下是空操作】那种模式**没有第二条线程** ——
     // 调用方本来就是设备的归属者，独占已经天然成立。
     // 让它也走一遍暂停/放行只会多出两个无意义的状态转换。
     if (m_render_mode != RenderMode::Threaded || !m_render_thread.IsRunning())
     {
-        return;
+        return true;
+    }
+
+    if (m_context_state != ContextState::Running)
+    {
+        m_context_violations.fetch_add(1);
+        std::fprintf(stderr,
+                     "[render-context] SuspendRenderThread REFUSED: context is %s\n",
+                     ToString(m_context_state));
+        return false;
     }
 
     {
@@ -680,12 +805,15 @@ void EngineRenderContext::SuspendRenderThread()
     if (!m_render_thread_parked)
     {
         // 【说出来，而不是静默放行】静默放行会让调用方在"以为独占"的
-        // 情况下碰设备 —— 那正是这一整套机制要防的。
+        // 情况下碰设备 —— 那正是这一整套机制要防的。P1d 起返回 false，
+        // 调用方**必须**据此放弃设备操作（以前只打印，调用方照样碰）。
+        m_fence_timeouts.fetch_add(1);
         std::fprintf(stderr,
                      "[render-context] SuspendRenderThread: the render thread did not park "
-                     "within 2s. Proceeding WITHOUT exclusive access -- device calls from "
-                     "this thread may race with the render thread.\n");
-        return;
+                     "within 2s (timeouts=%llu). Returning false -- the caller must NOT touch "
+                     "the device; it does not have exclusive access.\n",
+                     static_cast<unsigned long long>(m_fence_timeouts.load()));
+        return false;
     }
 
     // ── 【告诉设备"渲染停了"，这样销毁类入口的判据才成立】（D09）──
@@ -700,13 +828,26 @@ void EngineRenderContext::SuspendRenderThread()
     {
         m_device->SetRenderStopped(true);
     }
+
+    TransitionTo(ContextState::Suspended, "SuspendRenderThread");
+    return true;
 }
 
-void EngineRenderContext::ResumeRenderThread()
+bool EngineRenderContext::ResumeRenderThread()
 {
     if (m_render_mode != RenderMode::Threaded || !m_render_thread.IsRunning())
     {
-        return;
+        return true;
+    }
+    if (m_context_state != ContextState::Suspended)
+    {
+        // 【重复 Resume 是有害的静默操作】它会把"已停"提前收回，
+        // 让渲染线程在调用方仍以为独占时开始跑帧。
+        m_context_violations.fetch_add(1);
+        std::fprintf(stderr,
+                     "[render-context] ResumeRenderThread REFUSED: context is %s\n",
+                     ToString(m_context_state));
+        return false;
     }
 
     // 【先收回"已停"，再放行渲染线程】顺序不能反：反过来的话，
@@ -722,6 +863,8 @@ void EngineRenderContext::ResumeRenderThread()
         m_suspend_requested.store(false, std::memory_order_release);
     }
     m_suspend_condition.notify_all();
+    TransitionTo(ContextState::Running, "ResumeRenderThread");
+    return true;
 }
 
 void EngineRenderContext::StopRenderThread()
@@ -730,10 +873,10 @@ void EngineRenderContext::StopRenderThread()
     {
         return;
     }
-    // 顺序不能反：先让**生产侧**不再等待，再要求消费侧退出。
-    // 只 `RequestStop()` 不够 —— 它唤醒的是等在消费侧的线程，
-    // 而主线程可能正等在 `BeginProduce()` 的信用上。
-    m_queue.ReturnAllCredits();
+    // 顺序不能反：先让**生产侧**醒来，再要求消费侧退出。
+    // 【P1a：原来这里先调 `ReturnAllCredits()`】信用机制删除后，生产者
+    // 等的是"这一块是 Free"，下面锁内的 `RequestStop()`（含 `WakeAll()`）
+    // 已经能唤醒它；并且它还必须同时通知挂起中的渲染线程（见下）。
 
     // ── 【D24 ② 的第二半：请求停止必须**也**唤醒一个挂起的渲染线程】──
     //
@@ -840,6 +983,10 @@ void EngineRenderContext::Shutdown()
         return;
     }
 
+    // 【P1d：单状态机】Stopping 覆盖"清理中"；结束后才 Stopped。
+    // 允许从 Uninitialized 进入 Stopping：失败初始化留下的资源必须能收。
+    TransitionTo(ContextState::Stopping, "Shutdown");
+
     // 【顺序是有依据的，不是随手排的】
     //
     //   ⓪ 渲染线程**必须最先停**：它拥有设备，所以后面每一步都要在
@@ -906,6 +1053,8 @@ void EngineRenderContext::Shutdown()
     // 【`m_depth_owned` 也要一起复位】否则下一次（失败的）`Initialize`
     // 会以为深度缓冲还在自己手上。
     m_depth_owned = false;
+
+    TransitionTo(ContextState::Stopped, "Shutdown done");
 }
 
 bool EngineRenderContext::Resize(uint32_t width, uint32_t height)
@@ -965,62 +1114,166 @@ void EngineRenderContext::SetFrameCallbacks(const FrameCallbacks& callbacks)
     m_callbacks = callbacks;
 }
 
-void EngineRenderContext::WaitForRenderedFrames(uint64_t frame_index, uint32_t timeout_ms)
+Frame::RenderFence EngineRenderContext::BeginFence() const
 {
-    if (m_render_mode != RenderMode::Threaded)
+    // 目标 = "到目前为止提交的帧数"（1 基）。Immediate 下生产即完成，
+    // 所以这个 fence 立刻满足 —— 语义与"没有线程"一致。
+    const uint64_t submitted = (m_render_mode == RenderMode::Threaded)
+                                   ? m_queue.GetPublishedCount()
+                                   : m_packet_frame_index;
+    return Frame::RenderFence(submitted, submitted);
+}
+
+Frame::FrameProgress EngineRenderContext::GetFrameProgress() const
+{
+    Frame::FrameProgress progress;
+    const bool threaded = (m_render_mode == RenderMode::Threaded);
+    progress.submitted = threaded ? m_queue.GetPublishedCount() : m_packet_frame_index;
+    progress.consumed = threaded ? m_queue.GetConsumedCount() : m_packet_frame_index;
+    // `m_rendered_frames` 是原子量：它会被主线程读（fence 查询），
+    // 而写发生在渲染线程 —— 原来的普通成员是 S19 那类跨线程数据竞争。
+    progress.completed =
+        threaded ? m_rendered_frames.load(std::memory_order_acquire) : m_packet_frame_index;
+    return progress;
+}
+
+bool EngineRenderContext::IsFenceComplete(const Frame::RenderFence& fence) const
+{
+    if (!fence.IsValid())
     {
-        // 没有线程 —— `RenderFrame()` 返回时这一帧已经做完了。
-        return;
+        return true;
+    }
+    return fence.IsComplete(GetFrameProgress());
+}
+
+Frame::WaitResult EngineRenderContext::WaitForFence(const Frame::RenderFence& fence,
+                                                    uint32_t timeout_ms)
+{
+    Frame::WaitResult result;
+    result.frame_number = fence.FrameNumber();
+    result.waited_ms = timeout_ms;
+
+    if (!fence.IsValid())
+    {
+        result.status = Frame::WaitStatus::Ok;
+        return result;
     }
 
+    if (m_render_mode != RenderMode::Threaded)
+    {
+        // 没有线程：`RenderFrame()` 返回时这一帧已经做完了。
+        result.status = Frame::WaitStatus::Ok;
+        return result;
+    }
+
+    // ① 等"这一帧画完"。等的是 completed，不是 consumed —— 消费者取走
+    //    第 N 帧时 `RenderOnce` 可能才刚开头（见 hpp 里的实测记录）。
     {
         std::unique_lock<std::mutex> lock(m_ready_mutex);
-        const bool reached = m_ready_condition.wait_for(lock,
-                                                        std::chrono::milliseconds(timeout_ms),
-                                                        [this, frame_index]
-                                                        {
-                                                            return m_rendered_frames >= frame_index;
-                                                        });
+        const bool reached =
+            m_ready_condition.wait_for(lock,
+                                       std::chrono::milliseconds(timeout_ms),
+                                       [this, &fence]
+                                       {
+                                           return m_rendered_frames.load(std::memory_order_acquire) >=
+                                                  fence.FrameNumber();
+                                       });
         if (!reached)
         {
-            // 【超时要说出来，不能静默继续】静默继续会让调用方读到一张
-            // 没画完的图，而那看起来像渲染 bug，不像同步 bug。
-            std::fprintf(
-                stderr,
-                "[render-context] WaitForRenderedFrames(%llu) timed out at %llu rendered\n",
-                static_cast<unsigned long long>(frame_index),
-                static_cast<unsigned long long>(m_rendered_frames));
+            m_fence_timeouts.fetch_add(1);
+            // 【超时必须能被调用方看到】这是 P1d 的核心改动：以前这里
+            // 只打印一行就继续，调用方接着去读一张没画完的图。
+            std::fprintf(stderr,
+                         "[render-context] WaitForFence(%llu) timed out after %u ms at %llu "
+                         "rendered (timeouts=%llu)\n",
+                         static_cast<unsigned long long>(fence.FrameNumber()),
+                         timeout_ms,
+                         static_cast<unsigned long long>(
+                             m_rendered_frames.load(std::memory_order_acquire)),
+                         static_cast<unsigned long long>(m_fence_timeouts.load()));
+            result.status = m_queue.IsStopRequested() ? Frame::WaitStatus::Stopped
+                                                      : Frame::WaitStatus::Timeout;
+            return result;
         }
     }
 
-    // ── 【还要等"已发布的包都被消费掉"】（D24 ② 第 3 轮）──────────
-    //
-    // 【为什么上面的等待不够 —— 实测，不是推理】
-    // `m_rendered_frames >= frame_index` 说的是"消费者追上了某个**绝对帧号**"。
-    // 而生产者发完 N 帧时，消费者可能正停在 N-1 上（它落后一帧是**正常**的：
-    // 一次只消费一个包）。于是上面那个等待**永远不满足**，超时之后调用方在
-    // "还有一帧没画"的状态下去回读。
-    //
-    // 第 2 轮的实测（两个判据互斥）：
-    //     --suspend-shutdown-probe   通过      --scene threaded  published=600 consumed=599
-    //     修好一边，另一边就变成 `WaitForRenderedFrames(600) timed out at 599 rendered`
-    //
-    // 【为什么"已发布 == 已消费"是对的条件】
-    // 它说的是与**领先量无关**的事实：生产者交出去的每一帧，消费者都处理完了。
-    // 这正是"回读之前"需要的保证 —— 而"渲染了 N 帧"不是。
-    //
-    // 【为什么两个都要等】上面的等待保证"那一帧真的被渲染过"（时序上先满足），
-    // 这一个保证"队列排空"。分开写会让读的人以为只有一条判据。
+    // ② 再等"已发布的包都被消费掉"。为什么两个都要等：上面的等待保证
+    //    "那一帧真的被渲染过"，这一个保证队列排空（生产者领先一帧是常态，
+    //    只看后者会在生产者还在跑时永远不成立）。
     if (!m_queue.WaitForAllConsumed(timeout_ms))
     {
+        m_fence_timeouts.fetch_add(1);
         std::fprintf(stderr,
-                     "[render-context] WaitForRenderedFrames(%llu): the queue did not drain within "
-                     "%u ms (published=%llu consumed=%llu)\n",
-                     static_cast<unsigned long long>(frame_index),
+                     "[render-context] WaitForFence(%llu): the queue did not drain within %u ms "
+                     "(published=%llu consumed=%llu, timeouts=%llu)\n",
+                     static_cast<unsigned long long>(fence.FrameNumber()),
                      timeout_ms,
                      static_cast<unsigned long long>(m_queue.GetPublishedCount()),
-                     static_cast<unsigned long long>(m_queue.GetConsumedCount()));
+                     static_cast<unsigned long long>(m_queue.GetConsumedCount()),
+                     static_cast<unsigned long long>(m_fence_timeouts.load()));
+        result.status = m_queue.HasFatalError()
+                            ? Frame::WaitStatus::Fatal
+                            : (m_queue.IsStopRequested() ? Frame::WaitStatus::Stopped
+                                                         : Frame::WaitStatus::Timeout);
+        return result;
     }
+
+    if (m_queue.HasFatalError() || m_context_violations.load() != 0)
+    {
+        result.status = Frame::WaitStatus::Fatal;
+        return result;
+    }
+    if (m_context_state == ContextState::Stopping || m_context_state == ContextState::Stopped)
+    {
+        result.status = Frame::WaitStatus::Stopped;
+        return result;
+    }
+    result.status = Frame::WaitStatus::Ok;
+    return result;
+}
+
+Frame::WaitResult EngineRenderContext::WaitForRenderedFrames(uint64_t frame_index,
+                                                            uint32_t timeout_ms)
+{
+    // 兼容包装：等"第 N 帧画完"。
+    const Frame::RenderFence fence(frame_index, m_queue.GetPublishedCount());
+    return WaitForFence(fence, timeout_ms);
+}
+
+uint32_t EngineRenderContext::FramesBehind() const
+{
+    const Frame::FrameProgress progress = GetFrameProgress();
+    if (progress.submitted <= progress.completed)
+    {
+        return 0;
+    }
+    const uint64_t behind = progress.submitted - progress.completed;
+    return behind > 0xFFFFFFFFu ? 0xFFFFFFFFu : static_cast<uint32_t>(behind);
+}
+
+uint32_t EngineRenderContext::MaxFramesBehind() const
+{
+    return m_max_frames_behind.load(std::memory_order_acquire);
+}
+
+uint64_t EngineRenderContext::FenceTimeoutCount() const
+{
+    return m_fence_timeouts.load(std::memory_order_acquire);
+}
+
+uint64_t EngineRenderContext::FrameIdentityViolationCount() const
+{
+    return m_frame_identity_violations.load(std::memory_order_acquire);
+}
+
+uint64_t EngineRenderContext::ContextInvariantViolationCount() const
+{
+    return m_context_violations.load(std::memory_order_acquire);
+}
+
+ContextState EngineRenderContext::GetContextState() const
+{
+    return m_context_state;
 }
 
 void EngineRenderContext::SetSetupCallbacks(const SetupCallbacks& callbacks)
@@ -1057,9 +1310,9 @@ void EngineRenderContext::SetRenderMode(RenderMode mode)
     //
     // 【为什么必须先拒绝：两个方向都会坏，而且坏法不同】
     //   I -> T：`Initialize` 只在模式为 Threaded 时起线程（本文件 :133），
-    //           所以**没有任何消费者**。生产者每帧取一份信用，两块缓冲
-    //           写满后第 3 帧永久阻塞在 `CountedSemaphore::Acquire()`
-    //           （**它没有超时**）—— 症状是挂起，不是崩溃。
+    //           所以**没有任何消费者**。生产者在发完第一帧后就会等在
+    //           "没有待取的包"这个条件上（`BeginProduce` 按设计无超时），
+    //           症状是挂起，不是崩溃。
     //   T -> I：渲染线程仍活着，主线程同时走 Immediate 分支 → 两条线程
     //           同时进 `Renderer::BeginFrame/RenderOnce`。Debug 下主线程的
     //           `GetCommandList()` 被归属断言拒绝返回 nullptr（Release 下
@@ -1111,6 +1364,19 @@ void EngineRenderContext::SetRenderMode(RenderMode mode)
 // ─────────────────────────────────────────────────────────────────────
 void EngineRenderContext::RenderFrame()
 {
+    // 【P1d / 单状态机】只有在 Running 时才能画帧。
+    // Suspended 是调用方显式暂停的状态（它可能正握着设备独占），
+    // 此时生产新帧会让"暂停"的语义失效；Stopping/Stopped 同理。
+    if (m_context_state != ContextState::Running)
+    {
+        m_context_violations.fetch_add(1);
+        std::fprintf(stderr,
+                     "[render-context] RenderFrame REFUSED: context is %s (violations=%llu)\n",
+                     ToString(m_context_state),
+                     static_cast<unsigned long long>(m_context_violations.load()));
+        std::fflush(stderr);
+        return;
+    }
     if (!m_initialized)
     {
         return;
@@ -1147,7 +1413,7 @@ void EngineRenderContext::RenderFrame()
             // 调用 —— 而它调的是**同一个函数**，一字不差。
             //
             // 【`BeginProduce()` 现在可能阻塞】只有两块缓冲，生产者领先
-            // 两帧之后必须等消费者还回一块。见 frame_packet.hpp 里
+            // 两帧之后必须等消费者还回一块。见 frame_queue.hpp 里
             // `m_slot_credits` 的说明 —— 这条背压在 T3 下永远不触发，
             // 到这里才第一次真的工作。
             BuildPacket(m_queue.BeginProduce());
@@ -1201,7 +1467,7 @@ void EngineRenderContext::BuildPacket(FramePacket& packet)
         std::fprintf(stderr,
                      "[render] FATAL: %u object(s) did not fit in the frame packet "
                      "(FramePacket::kMaxObjects = %u, %u kept). Raise the cap in "
-                     "frame_packet.hpp -- silently dropping draws would look like a scene bug.\n",
+                     "renderer/frame_packet.hpp -- silently dropping draws would look like a scene bug.\n",
                      packet.overflow_count,
                      FramePacket::kMaxObjects,
                      packet.object_count);
@@ -1290,7 +1556,8 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
                      "[render] RenderOnce: GetCommandList() returned null (device lost, or the "
                      "caller is not the render-owner thread). Closing the renderer frame that "
                      "BeginFrame() just opened, and skipping this frame entirely.\n");
-        m_renderer.EndFrame();
+        // 拿不到命令列表：这一帧不呈现，但必须配对收尾（结果忽略）。
+        (void)m_renderer.EndFrame();
         return;
     }
 
@@ -1312,7 +1579,7 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
                      frame_slot,
                      FramePacket::kMaxFrameSlots);
         cmd->End();
-        m_renderer.EndFrame();
+        (void)m_renderer.EndFrame();
         return;
     }
 
@@ -1325,8 +1592,68 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
     m_frame.back_buffer = back_buffer;
     m_frame.depth_buffer = m_depth_buffer;
     m_frame.frame_slot = frame_slot;
-    m_frame.width = m_width;
-    m_frame.height = m_height;
+
+    // ── 【P1d / G2：帧身份单一真源】───────────────────────────────
+    //
+    // 帧号来自包（生产方推进的单调序号），slot 来自设备（本帧实际用的），
+    // 尺寸来自交换链的**实际值** —— 三者在这里一次性写进 FrameContext，
+    // 之后本函数的每一处都只读这一份，不再从别处推导。
+    m_frame.frame_number = packet.frame_index;
+    m_frame.frames_in_flight = m_frames_in_flight;
+
+    const RHI::SwapChainInfo swap_chain_info = m_device->GetSwapChainInfo(m_swap_chain);
+    if (swap_chain_info.is_valid)
+    {
+        // 【为什么要用实际值】Vulkan 的交换链尺寸归 surface 所有：
+        // 请求 1024x576 实际可能仍是 640x360（见 `GetSwapChainInfo`）。
+        // P1d 之前这里用的是 `m_width/m_height`（请求值），于是
+        // `FrameContext.width/height` 在 Vulkan 上是一个假事实。
+        m_frame.width = swap_chain_info.width;
+        m_frame.height = swap_chain_info.height;
+        // 单一真源同步：`GetWidth()/GetHeight()` 也返回实际值。
+        m_width = swap_chain_info.width;
+        m_height = swap_chain_info.height;
+    }
+    else
+    {
+        m_frame.width = m_width;
+        m_frame.height = m_height;
+    }
+
+    // ── 【G2 的两条不变式：违反必须计数并被探针变成退出码】──────────
+    //
+    //  ① 帧号与 slot 的一致性：`slot == frame_number % frames_in_flight`。
+    //     它是"帧身份唯一"的可检验形式；注入方式是把等式右端故意改错
+    //     （`kInjectFrameIdentityViolation`）。
+    //  ② 尺寸非零且来自实际交换链（上面的写法保证；这里断言它真的成立）。
+    //
+    // 【为什么失败不是中止渲染】计数 + 打印让这一帧继续跑完（诊断信息
+    // 更完整），由探针读取计数并决定退出码 —— 与不变式违约同一纪律。
+    {
+        const uint32_t injected_frame_number =
+            static_cast<uint32_t>(m_frame.frame_number +
+                                  (kInjectFrameIdentityViolation ? 1u : 0u));
+        const bool slot_ok =
+            m_frames_in_flight != 0 &&
+            frame_slot == (injected_frame_number % m_frames_in_flight);
+        const bool size_ok = m_frame.width > 0 && m_frame.height > 0;
+        if (!slot_ok || !size_ok)
+        {
+            const uint64_t violations = m_frame_identity_violations.fetch_add(1) + 1;
+            std::fprintf(stderr,
+                         "[render] FRAME IDENTITY VIOLATED (frame=%llu slot=%u fif=%u w=%u h=%u "
+                         "swapchain_valid=%d violations=%llu)%s\n",
+                         static_cast<unsigned long long>(m_frame.frame_number),
+                         frame_slot,
+                         m_frames_in_flight,
+                         m_frame.width,
+                         m_frame.height,
+                         swap_chain_info.is_valid ? 1 : 0,
+                         static_cast<unsigned long long>(violations),
+                         kInjectFrameIdentityViolation ? " [INJECTED]" : "");
+            std::fflush(stderr);
+        }
+    }
 
     // 【把生产方的尺寸请求搬进 `FrameContext`】（D15）
     //
@@ -1368,7 +1695,7 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
     //
     // 【为什么这一步必须在这里、而不能在生产方】
     // 因为 frame slot 只有这一刻才知道。生产方要是在生产时就需要它，
-    // 生产就被逼回渲染线程，队列白建。见 frame_packet.hpp 的文件头。
+    // 生产就被逼回渲染线程，队列白建。见 renderer/frame_packet.hpp 的文件头。
     //
     // 安全性来自 frame slot 的纪律：BeginFrame 已经等过本 slot 上一帧的
     // fence，所以这块缓冲早就不再被 GPU 引用。
@@ -1407,7 +1734,30 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
     cmd->Transition(back_buffer, RHI::ResourceState::CopySrc, RHI::ResourceState::Present);
 
     cmd->End();
-    m_renderer.EndFrame();
+
+    // ── 【P1c / C1：帧结果必须被消费，而不是丢弃】──────────────────
+    //
+    // 设备丢失/交换链失效此前只在后端内部打印；上层继续跑帧循环，
+    // 表现是"画面卡住但进程看起来正常"。现在：
+    //   * DeviceLost      → 停渲染线程（继续提交只会刷同一条错误）；
+    //   * SwapChainOutOfDate → 报出来；Resize 路径会重建，下一帧继续；
+    //   * Suspended/归属拒绝 → 这一帧未呈现，但不算设备故障。
+    const RHI::FrameResult frame_result = m_renderer.EndFrame();
+    if (frame_result.status == RHI::DeviceStatus::DeviceLost)
+    {
+        std::fprintf(stderr,
+                     "[render] FATAL: device lost while ending frame %llu -- stopping the "
+                     "render thread (recreating the device is the only recovery, not implemented).\n",
+                     static_cast<unsigned long long>(frame_result.submitted_frame_count));
+        m_queue.RequestStop();
+    }
+    else if (frame_result.status == RHI::DeviceStatus::SwapChainOutOfDate)
+    {
+        std::fprintf(stderr,
+                     "[render] note: swap chain is out of date after frame %llu -- it must be "
+                     "rebuilt (ResizeSwapChain); continuing until then.\n",
+                     static_cast<unsigned long long>(frame_result.submitted_frame_count));
+    }
 }
 
 }  // namespace Daedalus::Renderer

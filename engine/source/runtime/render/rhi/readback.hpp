@@ -70,6 +70,20 @@ struct TextureCopyRequirements
 {
     uint32_t row_pitch{0};  // 后端实际会用的行距
     uint64_t total_bytes{0};  // 从 dst_offset 起需要的字节数
+
+    // dst_offset 必须满足的对齐（P1c-1 / R-06）。
+    //
+    // 【为什么这个字段必须进公共结构，而不能让两个后端各自报错】
+    // 同一个 `dst_offset` 在两个 API 上的合法性不同：
+    //     D3D12  512  （D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT）
+    //     Vulkan   4  （VkBufferImageCopy::bufferOffset）
+    // **差 128 倍**。在公共层没有这个数之前，上层只能靠"在某一个后端上
+    // 被拒绝"来发现，而 D3D12 release 下那一刻可能只由调试层报（甚至没有）。
+    //
+    // `QueryTextureCopyRequirements` 必须填它；`CopyTextureToBuffer` 用
+    // **这个字段**做校验（不再写死 512/4，单一真源）。默认 1 表示
+    // "无额外要求"，主要用于默认构造与 contract 测试。
+    uint32_t dst_offset_alignment{1};
 };
 
 }  // namespace Daedalus::RHI

@@ -29,7 +29,7 @@
 | **判据优先"精确值"** | 别用 `< half`，用 `== 0`。弱断言放过了 18404 个黑像素 |
 | **注入必须只有一个指纹** | 一次注入触发两条不相干的报错，就无法归因 |
 | **确定性地错比随机地错更危险** | 随机错会被发现；恒定错会被当成"正常" |
-| **不得改变既有基线** | `--scene` 四组合 `43699/877901/0/6`、acceptance、selftest **16 条**、边界检查 `27+14`（探针层 2026-10-17 从 13 变为 14：新增 `probe/result_line.hpp`） |
+| **不得改变既有基线** | `--scene` 四组合 `43699/877901/0/6`、acceptance、selftest **16 条**、边界检查 `28+14`（2026-10-17：探针层 13→14 因 `probe/result_line.hpp`；公共层 27→28 因 `rhi/diagnostics.hpp`） |
 | **注释不是证据** | 本文有 15 条"注释与代码不符"。看代码，不看注释声称什么 |
 | **测不出来就说测不出来** | 有的修复（如 D01）**无法**用探针证伪 —— 那就写清它是结构性保证 |
 | **脚本化结构编辑之后，`git diff` 是必做步骤** | 本轮在**同一个坑里摔了两次**（见下一节）。两次的代价都是真实的挂起，而两次在编译期**完全静默** |
@@ -121,7 +121,7 @@
 | ID | 缺陷 | 位置 | 症状 | 证据 | 状态 |
 |---|---|---|---|---|---|
 | **D01** | 拆毁时主线程在**停线程之前**拆 Renderer | `scene/scene_context.cpp:287`（原文） | 渲染线程可能在 `EndPass` 里索引 `m_pending`，主线程 `shrink_to_fit()` 释放它正在读的数组 = UAF；32 次设备销毁打在归属渲染线程的设备上 | 实证（三条独立证据链命中） | ✅ **已修** `0245b1c` |
-| **D02** | `ReturnAllCredits()` 裸读写信用标志 | `runtime/frame/frame_packet.cpp`（第 21 轮由 `render/renderer/` 提层；原 `:143`，行号已漂） | 与持锁的 `TakeReadyLocked` 竞争 → 两侧同时读到 `true` → 信用 2→3 → **生产者覆盖消费者正在读的那块**（正是这套机制要防的事） | 实证 | ✅ **已修** `0245b1c`（改为持锁）；**信用体系本身已死待删**：`CountedSemaphore::Acquire()` 已在第 22 轮删除，`Release()/Available()` 仍被 `FramePacketQueue` 调用，待随 `architecture-blueprint.md` §6.1 的队列重构一起清理 |
+| **D02** | `ReturnAllCredits()` 裸读写信用标志 | `runtime/frame/frame_packet.cpp`（第 21 轮由 `render/renderer/` 提层；原 `:143`，行号已漂） | 与持锁的 `TakeReadyLocked` 竞争 → 两侧同时读到 `true` → 信用 2→3 → **生产者覆盖消费者正在读的那块**（正是这套机制要防的事） | 实证 | ✅ **已修** `0245b1c`（改为持锁）；**✅ 2026-10-17 已整体删除信用机制（P1a）**：`CountedSemaphore` / `ReturnAllCredits` / `AvailableSlotCredits` / `PRODUCER BLOCKING` / 假不变式全部移除（约 −200 行），该竞态面不复存在 |
 | **D03** | ~~D3D12 退役队列帧外销毁提前一帧收割~~ | `d3d12_device.cpp` 入队 `m_frame_index` / `BeginFrame` 收割 | ~~FIF=2 时少等整整一帧 GPU 工作~~ | **误报**（见下） | ❌ **误报**，不改行为（但留下显式不变量） |
 | **D04** | `SetRenderMode` 允许运行期切换 | `engine_render_context.cpp:550` | I→T：没线程被启动 → 第 3 帧卡在**无超时**的 `Acquire()` → **永久挂起**；T→I：归属断言拒 → `GetCommandList()` 返 nullptr → 空指针解引用 | 实证 | ✅ **已修** `0245b1c` |
 | **D05** | `RenderOnce` 不检查 `GetCommandList()` | `engine_render_context.cpp:687`（原文） | 四条合法 nullptr 路径 + 直接 `Begin()` → Debug 访问违例，而"设备丢失"本该有可读诊断 | 实证 | ✅ **已修** `0245b1c` |

@@ -65,7 +65,6 @@ D3D12_SHADER_VISIBILITY ToShaderVisibility(ShaderVisibility visibility)
     {
         case ShaderVisibility::Vertex: return D3D12_SHADER_VISIBILITY_VERTEX;
         case ShaderVisibility::Pixel: return D3D12_SHADER_VISIBILITY_PIXEL;
-        case ShaderVisibility::Compute: return D3D12_SHADER_VISIBILITY_ALL;
         case ShaderVisibility::All: return D3D12_SHADER_VISIBILITY_ALL;
     }
     return D3D12_SHADER_VISIBILITY_ALL;
@@ -73,17 +72,18 @@ D3D12_SHADER_VISIBILITY ToShaderVisibility(ShaderVisibility visibility)
 
 // 各个 ShaderStage 位是否都落在同一个可见性分组里。
 // 用来在只能取 ALL 时给出提示（而不是静默降级）。
+// 【P1c：`Compute` 位已从公共枚举删除】没有 Dispatch / compute PSO 时，
+// 它只能被声明、不能被使用；这一组分支也随之只剩 VS/PS。
 D3D12_SHADER_VISIBILITY VisibilityFromStages(ShaderStage stages)
 {
     const bool vs = HasFlag(stages, ShaderStage::Vertex);
     const bool ps = HasFlag(stages, ShaderStage::Pixel);
-    const bool cs = HasFlag(stages, ShaderStage::Compute);
 
-    if (vs && !ps && !cs)
+    if (vs && !ps)
     {
         return D3D12_SHADER_VISIBILITY_VERTEX;
     }
-    if (ps && !vs && !cs)
+    if (ps && !vs)
     {
         return D3D12_SHADER_VISIBILITY_PIXEL;
     }

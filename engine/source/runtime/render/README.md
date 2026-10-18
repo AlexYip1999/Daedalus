@@ -226,7 +226,7 @@ OFF 会让它原有的配置失效，点运行时报 `No suitable project found 
 
 | 文件 | 验什么 | 对应 |
 |---|---|---|
-| `contract_test.cpp` | RHI 抽象接口的性质（**不需要 GPU**） | `--contract` 64/0 |
+| `contract_test.cpp` | RHI 抽象接口的性质（**不需要 GPU**） | `--contract` 65/0 + `api-budget` |
 | `thread_probe.cpp` | `ThisThreadId()` 同线程稳定、跨线程唯一 | `--thread-probe` 4/4 |
 | `affinity_probe.cpp` | **线程归属**：16 个录制操作从非所有者线程调用**全部被拒**，而所有者线程不被误伤 | `--affinity-probe`（两个后端） |
 | `swapchain_probe.cpp` | **隐藏窗口**上跑通「创建 → 转状态 → 清屏 → Present → resize → 销毁」 | M2 |
@@ -450,7 +450,7 @@ UE 的渲染框架**问题不在底层（RDG / RHI 都很好），而在 L3 场�
 
 | 部分 | 状态 |
 |---|---|
-| `rhi/` 公共层 | ✅ 完整（边界检查 **27 个公共层文件 + 14 个探针文件**，后端类型零泄漏；含 `frame/`、`scene/`、`resource/`） |
+| `rhi/` 公共层 | ✅ 完整（边界检查 **29 个公共层文件 + 14 个探针文件 + 6 个验收代码文件**，后端类型零泄漏；层方向检查覆盖 86 个文件；含 `frame/`、`scene/`、`resource/` 与 `diagnostics.hpp`） |
 | `rhi/d3d12/` | ✅ 完整（14 个文件） |
 | `rhi/vulkan/` | ✅ 完整 —— **整套抽象设计的证伪点** |
 | `renderer/` 骨架 | ✅ `R1`：`Renderer` / `RenderObject` / `MeshPool` / `EngineRenderContext` |
@@ -546,7 +546,7 @@ build\bin\rhi_probe.exe --scene 8        :: 改成 8x8 = 64 物体
 `--help-probe` 会自检那张表与解析器一致）。这里是常用的几条：
 
 ```bat
-build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 22 个长选项 / 23 拼写，以 --help-probe 为准）
+build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 23 个长选项 / 24 拼写，以 --help-probe 为准）
 build\bin\rhi_probe.exe --contract             :: 抽象契约，不需要 GPU
 build\bin\rhi_probe.exe --thread-probe         :: core/thread，不需要 GPU
 build\bin\rhi_probe.exe --help-probe           :: 开关表自检，不需要 GPU

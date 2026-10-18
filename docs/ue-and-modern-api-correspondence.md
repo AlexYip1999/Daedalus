@@ -366,8 +366,8 @@ D3D12 没有这个问题（`OMSetRenderTargets` 立即拷贝句柄）。
 | # | 同一句抽象调用 | D3D12 | Vulkan | 为什么不可能一样 |
 |---|---|---|---|---|
 | 1 | 回读的行距 | 必须向上对齐到 **256** | **紧凑**（无对齐要求） | `D3D12_TEXTURE_DATA_PITCH_ALIGNMENT` 是硬约束 |
-| 1b | 回读的 `dst_offset` | 必须是 **512** 的倍数 | 必须是 **4** 的倍数 | `D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT` vs `VkBufferImageCopy::bufferOffset` —— **差 128 倍** |
-| 2 | 交换链 resize 尺寸 | **听请求的**（800×450） | **听 surface 的**（保持 640×360） | Vulkan 的交换链尺寸归窗口系统所有；D3D12 可以任意改 |
+| 1b | 回读的 `dst_offset` | 必须是 **512** 的倍数 | 必须是 **4** 的倍数 | `D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT` vs `VkBufferImageCopy::bufferOffset` —— **差 128 倍**。**2026-10-17 起由 `TextureCopyRequirements.dst_offset_alignment` 回报，两个后端用同一份规则校验（P1c-1）** |
+| 2 | 交换链 resize 尺寸 | **听请求的**（800×450） | **听 surface 的**（保持 640×360） | Vulkan 的交换链尺寸归窗口系统所有；D3D12 可以任意改。**2026-10-17 起 `Device::GetSwapChainInfo()` 暴露实际值（P1c-1b），上层不再把请求值当实际值** |
 | 3 | 独立清屏 | `ClearRenderTargetView` | **空 pass**（只有 `loadOp=CLEAR`） | Vulkan 无法在 pass 外直接清一张 attachment 纹理 |
 | 4 | 描述符集的**身份** | 无对应物，**没有名字可给** | `VkDescriptorSet` 是对象，可命名 | D3D12 的描述符是"堆里的位置" |
 | 5 | 调试标记 | **不发**（blob 格式文档标为 Internal） | 真发 `vkCmdBeginDebugUtilsLabelEXT` | 见下方说明 |
@@ -457,10 +457,10 @@ switch (format) { default: return 4u; }   // 只有 default —— 恒为 4
 * **用户级 fence**：`CreateFence` 是 RHI 里最后一个 `NotImplemented`。
   它需要 `SignalFence` / `WaitFence` 这两个公共接口 —— 属于接口决策。
   （帧内部的栅栏两个后端都实现了，帧循环依赖它们。）
-* **把 `dst_offset` 的对齐要求暴露给调用方**：现在两个后端各自按自己的
-  规则拒绝（并且把数字写进报错），但调用方**没法查询**这个要求。
-  自然的位置是 `TextureCopyRequirements`（它本来就是"回答调用方必须
-  满足什么"的那个查询），但那要给公共结构体加字段 —— 接口决策。
+* ~~**把 `dst_offset` 的对齐要求暴露给调用方**~~ ✅ **已做（2026-10-17，P1c-1）**：
+  `TextureCopyRequirements.dst_offset_alignment` 由 `QueryTextureCopyRequirements`
+  填（D3D12=512 / Vulkan=4），`CopyTextureToBuffer` 用**同一个字段**校验；
+  `--format-probe` 两后端各有一条"后端如实报告对齐"的断言。
 * **Renderer 层**：`renderer/` 目前只有 `Mesh`。
   `docs/renderer-layer-proposal.md` 是一份提案，**尚未落地**。
   探针目前直接对着 RHI 画。
