@@ -551,6 +551,57 @@ int RunRenderPassProbe(BackendApi api)
         end_frame_cleanly(cmd);
     }
 
+    // ── 调试标记：能验证的那一半，以及它的两个后端不对称 ──────────
+    //
+    // 【先说清楚这段验不了什么】
+    // "抓帧里能不能按名字看到分组"在 CPU 侧**无法断言**：标记不改变任何
+    // 像素，也没有任何 API 能把"当前有哪些标记区"读回来。所以这一段
+    // 不假装它验证了标记的产出。
+    //
+    // 【它验证的是什么】
+    // 标记的**配对纪律**，而且是通过主动破坏来验证的 ——
+    // 因为一条从不失败的检查与一条不存在的检查后果完全相同
+    // （这条教训已经在本项目里出现过一次，见 cmake/README.md 第 9 条）。
+    //
+    // 两个方向都要打一次：
+    //   ① 配对正确时，**不得**有任何报错
+    //   ② EndEvent 多一个  -> 后端必须自己报出来
+    //   ③ BeginEvent 不配对 -> 命令列表结束时必须报出来
+    // ①与②合起来才能说明问题：如果记账写错了（比如漏了自减），
+    // ①也会跟着报，于是那句报错会从 1 条变成 2 条。
+    // 验收脚本因此检查的是**条数**，而不是"有没有出现"。
+    //
+    // 【两个后端在这里的产出不同，这是真实的，不能抹平】
+    //   Vulkan：真的发出 vkCmdBeginDebugUtilsLabelEXT，抓帧里有分组
+    //   D3D12 ：只记账、不发标记 —— ID3D12GraphicsCommandList::BeginEvent
+    //           的 blob 格式在文档里标为 Internal 且不属于公开 ABI
+    //           （理由与出处写在 d3d12_command_list.cpp 里）
+    // 所以本段在两个后端上验证的是**同一套记账纪律**，
+    // 而不是"两个后端都产生了分组"。
+    {
+        device->BeginFrame();
+        CommandList* cmd = device->GetCommandList();
+        cmd->Begin();
+
+        // ① 正确配对，含一层嵌套 —— 嵌套是标记真正的用处
+        //    （"第 3 个 pass 里的后处理那一小段"）
+        cmd->BeginEvent("probe/outer-pass");
+        cmd->BeginEvent("probe/inner-section");
+        cmd->EndEvent();
+        cmd->EndEvent();
+
+        // ② 主动破坏：多一个 End
+        std::fprintf(stderr,
+                     "[render-pass-probe] the next message MUST be a misuse report "
+                     "(expected, NOT a failure): EndEvent without BeginEvent\n");
+        cmd->EndEvent();
+
+        // ③ 另一个方向：开了不关。报错发生在下面 end_frame_cleanly 的 End() 里。
+        cmd->BeginEvent("probe/never-closed");
+
+        end_frame_cleanly(cmd);
+    }
+
     // ── Transition 的 before 写错：两个后端的动作**不同，而且都是刻意的** ──
     //
     // 【这一段此前只描述了 D3D12 的行为，而它跑上 Vulkan 之后就不成立了】
@@ -617,6 +668,60 @@ int RunRenderPassProbe(BackendApi api)
     //   ② 存活计数下降（不是恒为 0 的占位，是真的在数）
     //   ③ 跑够帧数后退役队列清空（GPU 用完才真释放）
     device->WaitIdle();
+
+    // ── 事后改名：唯一一处"名字真的落到对象上"能被自动检验的地方 ──
+    //
+    // 【这一段的断言在验收脚本里，不在这个文件里 —— 为什么】
+    // 探针无法把名字从对象上读回来：那需要 ID3D12Object::GetPrivateData，
+    // 而探针层不允许碰后端原生 API。所以真正的核对写在 D3D12 后端的
+    // SetObjectName 里（写完立刻读回比对，不一致就打印 mismatch），
+    // 而**验收脚本要求那句 mismatch 不出现**。
+    //
+    // 这条链是完整的：探针提供输入 -> 后端自己核对 -> 脚本断言核对结果。
+    // 中间没有"我说它对它就对"的环节。
+    //
+    // 【为什么名字要用转义字节写，而不是直接写中文】
+    // 这是一个真实的、值得记下来的坑：
+    //
+    //   WidenDebugName 用 MultiByteToWideChar(CP_UTF8, ...)，也就是
+    //   **它假定输入是 UTF-8**。而本项目没有开 /utf-8 编译选项，
+    //   于是窄字符串字面量会被转成**系统 ANSI 代码页**（中文机器上是
+    //   GBK），不是 UTF-8。直接写中文的话，进到 entry.name 里的是 GBK
+    //   字节，再拿 CP_UTF8 去转就会失败 —— 结果是**这个测试自己
+    //   造出一个 mismatch**，而不是发现一个 bug。
+    //
+    //   所以这里用显式的 UTF-8 字节转义：它与源文件编码、与编译器
+    //   的执行字符集都无关，测的才是转换本身。
+    //   "\xE5\x9B\x9E\xE8\xAF\xBB\xE7\xBC\x93\xE5\x86\xB2" = "回读缓冲"
+    //   "\xE7\xA6\xBB\xE5\xB1\x8F\xE7\x9B\xAE\xE6\xA0\x87" = "离屏目标"
+    //
+    // 【为什么非要非 ASCII】
+    // 因为旧写法 `std::wstring(name.begin(), name.end())`（逐字节提升）
+    // **对纯 ASCII 恰好是正确的**。只用 ASCII 测试，那个 bug 永远不出现 ——
+    // 这正是一个"所有测试都通过但它就是错的"的典型。
+    const char* const kBufferName = "\xE5\x9B\x9E\xE8\xAF\xBB\xE7\xBC\x93\xE5\x86\xB2";
+    const char* const kTextureName = "\xE7\xA6\xBB\xE5\xB1\x8F\xE7\x9B\xAE\xE6\xA0\x87";
+
+    device->SetObjectName(readback, kBufferName);
+    device->SetObjectName(target, kTextureName);
+
+    // 【这里刻意不写 Step(true, ...)】
+    // 一句永远为真的断言与一句不存在的断言后果完全一样。
+    // 这一段的结论由验收脚本读后端的失败 token 得出，
+    // 所以这里只打印一行"这一段跑了"，供脚本确认它没被跳过。
+    //
+    // 【这句话里刻意不写出那个 token】
+    // 第一版这里写着"后端会在转换出错时打印 XXX"，而验收脚本正是拿
+    // 那句话去匹配的 —— 于是**脚本匹配到了这段说明本身**，
+    // 在转换完全正确的情况下也报失败。
+    // 一条按自然语言匹配的检查，迟早会匹配到"关于这句话的说明"。
+    // 所以：失败 token 只出现在失败路径上，任何描述它的地方都不写它。
+    std::fprintf(stderr,
+                 "[render-pass-probe] SetObjectName round-trip: non-ASCII (UTF-8) names set on a "
+                 "buffer and a texture. The D3D12 backend reads each name straight back and emits "
+                 "a failure token (see NameAndVerify in d3d12_resources.cpp) when the UTF-8 -> "
+                 "UTF-16 conversion is wrong; the acceptance script requires that token to be "
+                 "absent from this log.\n");
 
     const Device::MemoryStats before = device->GetMemoryStats();
     std::fprintf(stderr,

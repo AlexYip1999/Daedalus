@@ -343,9 +343,12 @@ bool VulkanDevice::UploadBufferViaStaging(
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              0,
-                             0, nullptr,
-                             1, &avail,
-                             0, nullptr);
+                             0,
+                             nullptr,
+                             1,
+                             &avail,
+                             0,
+                             nullptr);
     }
 
     ok = EndOneTime(batch, name) && ok;
@@ -469,26 +472,15 @@ bool VulkanDevice::UploadImageViaStaging(const TextureMapEntry& entry, const voi
     // 少掉的那段逐行拷贝代码不是"简化"，是两个 API 的约束本来就不同。
 
     // 每个像素的字节数。mip 0 的大小就是整块数据的下界。
-    const uint32_t bytes_per_pixel = [&]
-    {
-        switch (entry.info.format)
-        {
-            case TextureFormat::R8_UNORM: return 1u;
-            case TextureFormat::R8G8B8A8_UNORM:
-            case TextureFormat::R8G8B8A8_UNORM_SRGB:
-            case TextureFormat::B8G8R8A8_UNORM:
-            case TextureFormat::B8G8R8A8_UNORM_SRGB:
-            case TextureFormat::R16G16_FLOAT:
-            case TextureFormat::R32_FLOAT:
-            case TextureFormat::D32_FLOAT: return 4u;
-            case TextureFormat::R16_FLOAT: return 2u;
-            case TextureFormat::R16G16B16A16_FLOAT: return 8u;
-            case TextureFormat::R32G32_FLOAT: return 8u;
-            case TextureFormat::R32G32B32_FLOAT: return 12u;
-            case TextureFormat::R32G32B32A32_FLOAT: return 16u;
-            default: return 0u;
-        }
-    }();
+    //
+    // 【这一份手抄的表漏了 R16G16_FLOAT，后果最直接】
+    // 它没有这个 case，落到 `default: return 0u`，于是下面的检查把
+    // 一张 **能创建、能画** 的 R16G16_FLOAT 纹理判成"不支持的格式"，
+    // 拒绝上传 —— 纹理建出来了，内容是空的，而报错说的是"格式不支持"。
+    //
+    // 现在改用公共层的 GetFormatByteSize，三份手抄表合成一份。
+    // 于是这里返回 0 只剩一种含义：**格式真的是 Unknown**。
+    const uint32_t bytes_per_pixel = GetFormatByteSize(entry.info.format);
 
     if (bytes_per_pixel == 0 || entry.info.mip_levels != 1 || entry.info.array_size != 1)
     {

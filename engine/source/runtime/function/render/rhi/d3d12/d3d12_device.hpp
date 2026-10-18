@@ -542,6 +542,7 @@ private:
                                  const char* debug_name);
     bool UploadTextureInitialData(ID3D12Resource* dst,
                                   const D3D12_RESOURCE_DESC& desc,
+                                  TextureFormat format,
                                   const void* src,
                                   D3D12_RESOURCE_STATES final_state,
                                   const char* debug_name);

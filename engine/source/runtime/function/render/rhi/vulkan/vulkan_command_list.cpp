@@ -38,6 +38,26 @@ void VulkanCommandList::NotImplemented(const char* what) const
 }
 
 // ─────────────────────────────────────────────────────────────────────
+// 录制状态守卫
+// ─────────────────────────────────────────────────────────────────────
+//
+// 这一处以前是 14 份内联的 `if (!m_recording) { fprintf(...); return; }`。
+// 收成一个函数之后，两个后端可以用同一条探针、同一条 grep 检查覆盖度 ——
+// 详见头文件里的说明。
+//
+// 【为什么它是 const】它只读 m_recording，不改任何状态。
+// 这一点有意义：守卫不该有副作用（本文件里"误用检测不做补救"那条纪律）。
+bool VulkanCommandList::RequireRecording(const char* what) const
+{
+    if (m_recording)
+    {
+        return true;
+    }
+    std::fprintf(stderr, "[RHI][Vulkan] %s outside Begin/End\n", what);
+    return false;
+}
+
+// ─────────────────────────────────────────────────────────────────────
 // 录制边界
 //
 // 【与 D3D12 的一处真实差异：Vulkan 必须显式 Begin/End 命令缓冲】
@@ -99,6 +119,32 @@ void VulkanCommandList::End()
         m_in_pass = false;
     }
 
+    // 【忘记 EndEvent 的标记区也在这里收尾，理由与上面 m_in_pass 相同】
+    //
+    // 但这里**多报一声**，而不像 m_in_pass 那样静默收尾。
+    // 因为一个没关的标记区不报错，只是让抓帧里它后面的所有绘制
+    // 都被归到这个名字底下 —— 那是比报错更坏的结果：
+    // 抓帧本身还是"能打开"的，只是整份解读全错，
+    // 而看图的人不会怀疑分组本身有问题。
+    if (m_debug_label_depth > 0)
+    {
+        // 【措辞与 D3D12 侧刻意保持一致】
+        // 两个后端对同一次误用必须给出同一句话 —— 否则验收脚本要写
+        // 两条 grep，而上层读日志的人要认两种格式。
+        // 这条规则与 ReportMisuse 统一格式是同一个理由：
+        // **同一种错误在全项目里应该只有一种说法。**
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] %u debug label(s) still open when the command list ended -- "
+                     "closing them. An unclosed label makes every later draw appear under its "
+                     "name in a capture.\n",
+                     m_debug_label_depth);
+        while (m_debug_label_depth > 0)
+        {
+            m_device->EndDebugLabel(m_buffer);
+            --m_debug_label_depth;
+        }
+    }
+
     const VkResult r = vkEndCommandBuffer(m_buffer);
     if (r != VK_SUCCESS)
     {
@@ -133,9 +179,8 @@ void VulkanCommandList::End()
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::Transition(TextureHandle texture, ResourceState before, ResourceState after)
 {
-    if (!m_recording)
+    if (!RequireRecording("Transition(texture)"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] Transition outside Begin/End\n");
         return;
     }
 
@@ -308,9 +353,8 @@ TransitionStats VulkanDevice::GetTransitionStats() const
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::Transition(BufferHandle buffer, ResourceState before, ResourceState after)
 {
-    if (!m_recording)
+    if (!RequireRecording("Transition(buffer)"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] Transition(buffer) outside Begin/End\n");
         return;
     }
 
@@ -432,9 +476,8 @@ void VulkanCommandList::Transition(BufferHandle buffer, ResourceState before, Re
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::SetRenderTargets(const RenderTargets& targets)
 {
-    if (!m_recording)
+    if (!RequireRecording("SetRenderTargets"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] SetRenderTargets outside Begin/End\n");
         return;
     }
     if (targets.color_count == 0)
@@ -642,6 +685,24 @@ void VulkanCommandList::EndRenderPass()
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::ClearRenderTarget(TextureHandle color, const float rgba[4])
 {
+    // 【这一条守卫是**新加的**，它修的是一个真实可达的 bug】
+    //
+    // 在此之前这个函数只检查 m_in_pass、句柄、以及画面布局，
+    // **没有检查是否在录制中**。而它下面会发出 vkCmdBeginRendering /
+    // vkCmdEndRendering —— 在没开始录制的命令缓冲上发这两条命令
+    // 本身就是校验错误。
+    //
+    // 为什么以前没暴露：render_pass_probe 里所有独立清屏都发生在
+    // Begin() 之后。也就是说这个洞只有在"忘了 Begin 就清屏"时才走到，
+    // 而那时校验层会报一句跟调用点对不上的错。
+    //
+    // 它与上面 13 处收拢到同一个函数，正是为了让"覆盖度"可数：
+    // 漏掉任何一个，探针数出来的条数就对不上。
+    if (!RequireRecording("ClearRenderTarget"))
+    {
+        return;
+    }
+
     if (m_in_pass)
     {
         std::fprintf(stderr,
@@ -707,6 +768,13 @@ void VulkanCommandList::ClearRenderTarget(TextureHandle color, const float rgba[
 
 void VulkanCommandList::ClearDepth(TextureHandle depth, float value, uint8_t stencil)
 {
+    // 与 ClearRenderTarget 同一处补上的守卫、同一个理由：
+    // 下面同样会发 vkCmdBeginRendering / vkCmdEndRendering。
+    if (!RequireRecording("ClearDepth"))
+    {
+        return;
+    }
+
     if (m_in_pass)
     {
         std::fprintf(stderr,
@@ -831,9 +899,8 @@ void VulkanCommandList::SetViewportAndScissor(uint32_t width, uint32_t height)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::SetPipelineLayout(PipelineLayoutHandle layout)
 {
-    if (!m_recording)
+    if (!RequireRecording("SetPipelineLayout"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] SetPipelineLayout outside Begin/End\n");
         return;
     }
 
@@ -848,9 +915,8 @@ void VulkanCommandList::SetPipelineLayout(PipelineLayoutHandle layout)
 
 void VulkanCommandList::SetPipeline(PipelineHandle pipeline)
 {
-    if (!m_recording)
+    if (!RequireRecording("SetPipeline"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] SetPipeline outside Begin/End\n");
         return;
     }
 
@@ -883,9 +949,8 @@ void VulkanCommandList::SetPipeline(PipelineHandle pipeline)
 
 void VulkanCommandList::Draw(uint32_t vertex_count, uint32_t first_vertex)
 {
-    if (!m_recording)
+    if (!RequireRecording("Draw"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] Draw outside Begin/End\n");
         return;
     }
     if (vertex_count == 0)
@@ -905,9 +970,8 @@ void VulkanCommandList::Draw(uint32_t vertex_count, uint32_t first_vertex)
 
 void VulkanCommandList::DrawIndexed(uint32_t index_count, uint32_t first_index, int32_t base_vertex)
 {
-    if (!m_recording)
+    if (!RequireRecording("DrawIndexed"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] DrawIndexed outside Begin/End\n");
         return;
     }
     if (index_count == 0)
@@ -961,9 +1025,8 @@ void VulkanCommandList::DrawIndexed(uint32_t index_count, uint32_t first_index, 
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::CopyTextureToBuffer(const TextureCopy& region)
 {
-    if (!m_recording)
+    if (!RequireRecording("CopyTextureToBuffer"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] CopyTextureToBuffer outside Begin/End\n");
         return;
     }
 
@@ -1026,17 +1089,92 @@ void VulkanCommandList::CopyTextureToBuffer(const TextureCopy& region)
     //
     // 后端决定行距（调用方不给，见 readback.hpp 的说明）。
     // Vulkan 没有 D3D12 的 256 字节约束，所以用紧凑行距。
-    const uint32_t bytes_per_pixel = [&]
+    // 【这里原来是本文件里最假的一段代码，而且编译器一直在说】
+    //
+    // 改之前写的是：
+    //     const uint32_t bytes_per_pixel = [&]
+    //     {
+    //         switch (resolved.is_back_buffer ? B8G8R8A8_UNORM : Unknown)
+    //         {
+    //             default: return 4u;
+    //         }
+    //     }();
+    //
+    // 那个 switch **只有 default**，所以它恒等于 4 —— 不管纹理是什么格式。
+    // 它长得像"按格式分派"，实际什么也没分派。
+    //
+    // 编译器每轮构建都在报 C4065: "switch statement contains 'default' but
+    // no 'case' labels"，而它被当成背景噪音过滤掉了。这与项目里记过的
+    // 第 10 条教训是同一件事：**一条被过滤掉的警告，与一条不存在的警告，
+    // 后果完全一样。**
+    //
+    // 那个 C4065 指向的正是一个真实缺陷：读回一张 R8_UNORM(1 字节) 或
+    // R16G16B16A16_FLOAT(8 字节) 的纹理时，行距按 4 字节算 —— 解出来的
+    // 像素整体错位，而且不报错。
+    //
+    // 现在改走公共层的 GetFormatByteSize（那张表覆盖每一个枚举值）。
+    //
+    // 【0 必须单独拦掉，不能靠后面的除法】未知格式会返回 0，
+    // 而下面有一处 `row_pitch_bytes / bytes_per_pixel` —— 直接除就是
+    // 整数除零。旧代码"恒为 4"反而掩盖了这个可能。
+    const TextureFormat src_format = m_device->GetTextureInfo(region.texture).format;
+    const uint32_t bytes_per_pixel = GetFormatByteSize(src_format);
+    if (bytes_per_pixel == 0)
     {
-        switch (resolved.is_back_buffer ? TextureFormat::B8G8R8A8_UNORM : TextureFormat::Unknown)
-        {
-            default: return 4u;
-        }
-    }();
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] CopyTextureToBuffer: texture format %d has no defined byte "
+                     "size, so the row pitch cannot be computed.\n",
+                     static_cast<int>(src_format));
+        return;
+    }
 
     const uint32_t tight_pitch = region.width * bytes_per_pixel;
     const uint32_t row_pitch_bytes =
         (region.desired_row_pitch != 0) ? region.desired_row_pitch : tight_pitch;
+
+    // ── 目标缓冲够不够大 ─────────────────────────────────────────
+    //
+    // 【这个检查 D3D12 侧一直有，Vulkan 侧一直没有】
+    // 于是同一段"缓冲开小了"的调用代码：
+    //     D3D12  拒绝执行并报出需要多少字节
+    //     Vulkan **照发拷贝命令** —— GPU 往缓冲末尾之外写
+    // 装校验层时会得到一句与调用点对不上的 VUID，没装校验层时
+    // 就是静默的内存破坏。
+    //
+    // 这一条是本轮对齐两个后端时补上的。它同时说明一件事：
+    // **同一个检查在两个后端上只写了一遍，是很常见的漏法** ——
+    // 因为写第二个后端时，脑子里想的是"这个 API 的拷贝怎么写"，
+    // 而不是"上一个后端还检查了什么"。
+    const VulkanDevice::VulkanBufferEntry* dst_entry = m_device->GetBufferEntry(region.dst_buffer);
+    if (dst_entry != nullptr)
+    {
+        const uint64_t needed =
+            static_cast<uint64_t>(row_pitch_bytes) * region.height * region.depth;
+        if (region.dst_offset + needed > dst_entry->size)
+        {
+            std::fprintf(stderr,
+                         "[RHI][Vulkan] CopyTextureToBuffer: readback buffer '%s' is too small: "
+                         "need %llu bytes at offset %llu, but the buffer is %llu bytes.\n"
+                         "             Use QueryTextureCopyRequirements() to size it.\n",
+                         dst_entry->name.c_str(),
+                         static_cast<unsigned long long>(needed),
+                         static_cast<unsigned long long>(region.dst_offset),
+                         static_cast<unsigned long long>(dst_entry->size));
+            return;
+        }
+    }
+
+    // ── dst_offset 的对齐要求（两个后端不同，见 D3D12 侧的说明）──
+    // Vulkan：VkBufferImageCopy::bufferOffset 必须是 4 的倍数
+    // （更准确地说必须是纹素块大小的倍数；非压缩格式即 4）。
+    if ((region.dst_offset % 4u) != 0)
+    {
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] CopyTextureToBuffer: dst_offset %llu is not a multiple of 4, "
+                     "which VkBufferImageCopy::bufferOffset requires.\n",
+                     static_cast<unsigned long long>(region.dst_offset));
+        return;
+    }
 
     // 【bufferRowLength 是纹素，不是字节】见函数头第 1 条。
     // 行距恰好等于紧凑值时填 0 —— 那是 Vulkan 表达"紧凑排布"的方式，
@@ -1173,9 +1311,8 @@ void VulkanCommandList::CopyTextureToBuffer(const TextureCopy& region)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
 {
-    if (!m_recording)
+    if (!RequireRecording("SetBindGroup"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] SetBindGroup outside Begin/End\n");
         return;
     }
 
@@ -1250,9 +1387,8 @@ void VulkanCommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::SetPushConstants(const void* data, uint32_t size)
 {
-    if (!m_recording)
+    if (!RequireRecording("SetPushConstants"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] SetPushConstants outside Begin/End\n");
         return;
     }
 
@@ -1358,9 +1494,8 @@ void VulkanCommandList::SetPushConstants(const void* data, uint32_t size)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::SetVertexBuffer(uint32_t slot, BufferHandle buffer, uint64_t offset)
 {
-    if (!m_recording)
+    if (!RequireRecording("SetVertexBuffer"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] SetVertexBuffer outside Begin/End\n");
         return;
     }
 
@@ -1406,9 +1541,8 @@ void VulkanCommandList::SetVertexBuffer(uint32_t slot, BufferHandle buffer, uint
 
 void VulkanCommandList::SetIndexBuffer(BufferHandle buffer, uint64_t offset, bool index32)
 {
-    if (!m_recording)
+    if (!RequireRecording("SetIndexBuffer"))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] SetIndexBuffer outside Begin/End\n");
         return;
     }
 
@@ -1454,6 +1588,18 @@ void VulkanCommandList::SetIndexBuffer(BufferHandle buffer, uint64_t offset, boo
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const BufferCopy& region)
 {
+    // 【录制守卫放在最前面 —— 与 D3D12 侧同序】
+    //
+    // 顺序不是风格问题：如果两个后端把这两个守卫写反，
+    // 同一次误用（既没 Begin 又在 pass 内）会给出**两句不同的报错**，
+    // 而"同一句话"正是这些检查能被一条 grep 覆盖的前提。
+    // 前一轮在 CopyTextureToBuffer 上已经吃过一次"顺序让一条检查
+    // 被另一条掩盖"的亏（缺陷 44），这里一并统一。
+    if (!RequireRecording("CopyBuffer"))
+    {
+        return;
+    }
+
     // 【拷贝不能在 pass 内 —— 这一条与 D3D12 侧逐字相同】
     //
     // D3D12 没有这个限制，所以漏掉检查的代码在 D3D12 上完全正常；
@@ -1469,12 +1615,6 @@ void VulkanCommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const Buf
         return;
     }
 
-    if (!m_recording)
-    {
-        std::fprintf(stderr, "[RHI][Vulkan] CopyBuffer outside Begin/End\n");
-        return;
-    }
-
     const VulkanDevice::VulkanBufferEntry* dst_entry = m_device->GetBufferEntry(dst);
     const VulkanDevice::VulkanBufferEntry* src_entry = m_device->GetBufferEntry(src);
     if (dst_entry == nullptr || dst_entry->buffer == VK_NULL_HANDLE || src_entry == nullptr ||
@@ -1486,10 +1626,11 @@ void VulkanCommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const Buf
 
     if (region.size == 0)
     {
-        // 【与 D3D12 侧同一个判断：零字节拷贝是调用方的错误】
-        // 放行的话，它会在校验层那里变成另一条更难懂的报错
-        // （VkBufferCopy::size 必须大于 0），或者干脆什么都没有发生，
-        // 而调用方以为拷贝做了。
+        // 【这条注释以前写着"与 D3D12 侧同一个判断"，而那是假的】
+        //
+        // D3D12 侧当时**根本没有**这条检查。一条描述不存在的检查的注释，
+        // 比没有注释更坏 —— 读的人会据此认为两边一致，于是不再去看另一边。
+        // 前一轮已经补上了 D3D12 侧的那一条，现在这句话才成立。
         std::fprintf(stderr, "[RHI][Vulkan] CopyBuffer: size is 0 (nothing would be copied)\n");
         return;
     }
@@ -1542,14 +1683,55 @@ void VulkanCommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const Buf
 
 // 调试标记：VK_EXT_debug_utils 的 vkCmdBeginDebugUtilsLabelEXT。
 // 它的收益与 D3D12 的 PIX marker 一样是"在 RenderDoc 里按名字看 pass"。
+//
+// 【这一对函数能验证到什么，值得先写清楚】
+// 它**没有返回值可断言** —— 标记不会改变任何像素，也没有任何 API
+// 能把"当前有哪些标记区"读回来。所以"标记对不对"这件事本身
+// 是断言不了的。能断言的是它的**结构性约束**，一共两条：
+//   1) 标记区必须配对。多一个 End 或少一个 End，校验层会报
+//      VUID-vkCmdEndDebugUtilsLabelEXT-commandBuffer-01912。
+//      下面我们自己先查一遍，所以这条在没装校验层时也成立。
+//   2) 下标不能在没在录制的命令缓冲上发（见 m_recording 检查）。
+// 这两条都**能**被破坏、也**能**被观察到，所以不是空话。
+// 而"RenderDoc 里真的能看到分组"只能靠人眼在抓帧里确认 ——
+// 这部分我不会假装它被自动验证了。
 void VulkanCommandList::BeginEvent(const char* name)
 {
-    (void)name;
-    NotImplemented("BeginEvent");
+    // 【措辞统一到 `<操作名> outside Begin/End`】
+    // 这里原来是 "CommandList::BeginEvent('...') outside a recording command
+    // buffer -- dropped."，与其余 13 处不同、也与 D3D12 侧不同。
+    // 结果是验收脚本没法用一条匹配覆盖它 —— 而**统一措辞本身就是这条
+    // 检查能成立的前提**：同一种错误在全项目里应该只有一种说法。
+    if (!RequireRecording("BeginEvent"))
+    {
+        return;
+    }
+
+    // 【失败时不增加深度，这一步是关键】
+    // 没装调试工具时 BeginDebugLabel 返回 false，什么也没记录。
+    // 如果这里仍然 ++，那么配对的 EndEvent 就会发出一个
+    // **没有对应开始**的 vkCmdEndDebugUtilsLabelEXT —— 校验层会报错，
+    // 而这个错误完全是我们在记账里造出来的，跟调用方无关。
+    if (!m_device->BeginDebugLabel(m_buffer, name))
+    {
+        return;
+    }
+    ++m_debug_label_depth;
 }
+
 void VulkanCommandList::EndEvent()
 {
-    NotImplemented("EndEvent");
+    if (m_debug_label_depth == 0)
+    {
+        // 【自己先报，不等校验层】
+        // 校验层报的是"有一个结束没有开始"，而它不知道是谁写的。
+        // 这里报的是"调用方多调了一次 EndEvent"，能被直接定位。
+        std::fprintf(stderr, "[RHI][Vulkan] CommandList::EndEvent without a matching BeginEvent\n");
+        return;
+    }
+
+    m_device->EndDebugLabel(m_buffer);
+    --m_debug_label_depth;
 }
 
 }  // namespace Daedalus::RHI

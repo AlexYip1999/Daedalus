@@ -186,6 +186,15 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
         return {};
     }
 
+    // 【VkDescriptorSet 也能命名，而它是最容易被忽略的一个】
+    // 因为在 D3D12 那边根本没有对应物 —— 那边"绑一组资源"是一个
+    // 根参数加一堆 GPU 虚拟地址，不是对象，所以没有名字可给。
+    // 这正是同一个抽象操作在两个后端上**存在形态不同**的例子：
+    // Vulkan 有对象可以命名，D3D12 没有。抓帧时看到的那一栏
+    // 因此天然是不对称的，而这不是缺陷，是 API 形状的差异。
+    ApplyObjectName(
+        VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(entry.set_handle), entry.name);
+
     // ── ② 写入描述符 ─────────────────────────────────────────────
     //
     // 【这里与 D3D12 侧的一处真实差异：写入是"批量提交"的】

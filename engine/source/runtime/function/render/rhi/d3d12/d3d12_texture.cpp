@@ -212,7 +212,8 @@ TextureHandle D3D12Device::CreateTexture(const TextureDesc& desc)
 
     if (m_caps.debug_layer_enabled)
     {
-        entry.resource->SetName(std::wstring(entry.name.begin(), entry.name.end()).c_str());
+        // 与 d3d12_buffer.cpp 同一处改动、同一个理由：见 WidenDebugName。
+        entry.resource->SetName(WidenDebugName(entry.name.c_str()).c_str());
     }
 
     // ── RTV / DSV ────────────────────────────────────────────────
@@ -277,6 +278,7 @@ TextureHandle D3D12Device::CreateTexture(const TextureDesc& desc)
         // 这段布局计算在 UploadTextureInitialData 里做。
         if (!UploadTextureInitialData(entry.resource.Get(),
                                       resource_desc,
+                                      desc.format,
                                       desc.initial_data,
                                       ToD3D12ResourceState(desc.initial_state),
                                       entry.name.c_str()))

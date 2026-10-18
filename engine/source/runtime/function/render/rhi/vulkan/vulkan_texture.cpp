@@ -152,6 +152,10 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
         return {};
     }
 
+    // 与 CreateBuffer 同一处判断、同一个理由：名字在创建时已知，
+    // 就在这里交给调试工具。见 vulkan_buffer.cpp 里那段说明。
+    ApplyObjectName(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(entry.image), entry.name);
+
     // ── ② 分配并绑定内存 ─────────────────────────────────────────
     //
     // 【这是 Vulkan 比 D3D12 多出来的一整段】
@@ -375,8 +379,30 @@ void VulkanDevice::Destroy(TextureHandle handle)
     TextureMapEntry released;
     if (!m_textures.Release(handle, released))
     {
-        std::fprintf(stderr,
-                     "[RHI][Vulkan] Destroy(texture): invalid or already-destroyed handle\n");
+        // 【这一处原来是"两种情况共用一句话"，与另外十五个重载都不一样】
+        //
+        // 原来的写法是一句无条件的
+        //     "Destroy(texture): invalid or already-destroyed handle"
+        // 而项目里其余每一个 Destroy 重载（两个后端、八种资源）都是**分开**的：
+        //     重复销毁（槽位还在、世代没变） -> **静默**
+        //     悬垂句柄（槽位已被复用）       -> 报出来，带上 idx/gen
+        //
+        // 理由写在同一批的其它重载里：重复销毁是上层的常见写法
+        // （"路径 A 和路径 B 都负责清理"），报错只会刷屏；
+        // 而悬垂句柄意味着**这次 Destroy 释放的是别人的资源** ——
+        // 那是真正的 bug，必须报。
+        //
+        // 原来的写法两头都错：把无害的那半报了（刷屏），
+        // 把危险的那半和它混成同一句话（分不出来）。
+        if (handle.IsValid() && handle.index < m_textures.slot_count())
+        {
+            std::fprintf(stderr,
+                         "[RHI][Vulkan] Destroy(texture): stale handle (idx=%u gen=%u) -- "
+                         "the slot was already released and possibly reused. Destroying with a "
+                         "stale handle releases whatever now lives in that slot.\n",
+                         handle.index,
+                         handle.generation);
+        }
         return;
     }
 

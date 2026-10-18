@@ -66,6 +66,7 @@ int RunScene(const char* shader_output_dir,
              const char* ps_entry);  // probe/scene.cpp
 int RunContractTest();  // probe/contract_test.cpp
 int RunRenderPassProbe(Daedalus::RHI::BackendApi api);  // probe/render_pass_probe.cpp
+int RunFormatProbe(Daedalus::RHI::BackendApi api);  // probe/format_probe.cpp
 int RunTextureProbe(const char* shader_output_dir,
                     uint32_t frames,
                     Daedalus::RHI::BackendApi api,
@@ -317,6 +318,7 @@ int main(int argc, char* argv[])
     bool scene_mode = false;
     bool contract_mode = false;
     bool render_pass_probe = false;
+    bool format_probe = false;
     bool texture_probe = false;
     bool backend_probe = false;
 
@@ -353,6 +355,10 @@ int main(int argc, char* argv[])
         else if (std::strcmp(argv[i], "--render-pass-probe") == 0)
         {
             render_pass_probe = true;
+        }
+        else if (std::strcmp(argv[i], "--format-probe") == 0)
+        {
+            format_probe = true;
         }
         else if (std::strcmp(argv[i], "--texture-probe") == 0)
         {
@@ -416,6 +422,7 @@ int main(int argc, char* argv[])
                 "                     accepts the resulting (UNSIGNED) bytecode\n"
                 "  --cube-probe       M4: vertex+index+constant buffer+bind group\n"
                 "  --render-pass-probe  load/store semantics and render-pass constraints\n"
+                "  --format-probe       bytes-per-pixel round-trip for non-4-byte formats\n"
                 "  --scene [grid]      render a grid of cubes and report stats\n"
                 "  --contract         abstract-interface checks (no GPU needed)\n"
                 "  --swapchain-probe  M2 check on a HIDDEN window: create swapchain ->\n"
@@ -472,7 +479,8 @@ int main(int argc, char* argv[])
         // shader-probe 走的是**裸 D3D12**（它验证 DXIL 管线本身），
         // 与后端无关，所以在下面的分派里不走这条路。
         const bool backend_aware = triangle_probe || swapchain_probe || backend_probe ||
-                                   cube_probe || texture_probe || scene_mode || render_pass_probe;
+                                   cube_probe || texture_probe || scene_mode || render_pass_probe ||
+                                   format_probe;
         const bool probe_selected = false;  // 暂时没有 D3D12 专属的渲染类探针
         if (probe_selected && !backend_aware)
         {
@@ -481,7 +489,7 @@ int main(int argc, char* argv[])
                          "--backend vulkan, reporting a Vulkan pass that never happened.\n"
                          "        Probes that DO accept --backend: --triangle-probe, "
                          "--cube-probe, --texture-probe, --scene, --render-pass-probe, "
-                         "--swapchain-probe, --backend-probe\n");
+                         "--format-probe, --swapchain-probe, --backend-probe\n");
             return 2;
         }
     }
@@ -506,6 +514,16 @@ int main(int argc, char* argv[])
         // 而它是最该上的一个：全程不用着色器，验的是**抽象层的性质**
         // （load/store 语义、pass 边界约束），不是某个后端的性质。
         return Daedalus::Render::RunRenderPassProbe(probe_backend);
+    }
+
+    if (format_probe)
+    {
+        // 每像素字节数：用三个**非 4 字节**的格式做上传 + 回读往返。
+        //
+        // 【为什么必须是非 4 字节】全项目其余探针都用 4 字节格式，
+        // 于是"恒为 4 字节"的那张错表在它们面前恰好是对的。
+        // 详见 probe/format_probe.cpp 的文件头。
+        return Daedalus::Render::RunFormatProbe(probe_backend);
     }
 
     if (texture_probe)

@@ -185,6 +185,12 @@ SamplerHandle VulkanDevice::CreateSampler(const SamplerDesc& desc)
         return {};
     }
 
+    // 【采样器以前只能在 SetObjectName 里被命名，现在创建时就有了】
+    // 这是"名字在创建时已知"这条规则的最后一块拼图：六种对象类型
+    // （buffer / image / shader module / layout / pipeline / sampler）
+    // 现在全都在创建成功的那一刻拿到名字。
+    ApplyObjectName(VK_OBJECT_TYPE_SAMPLER, reinterpret_cast<uint64_t>(entry.sampler), entry.name);
+
     std::fprintf(stderr,
                  "[RHI][Vulkan] sampler created: '%s' min=%s mag=%s mip=%s "
                  "addr=(%d,%d,%d) aniso=%.1f compare=%s lod=[%.1f,%.1f]\n",
@@ -261,17 +267,15 @@ void VulkanDevice::SetObjectName(SamplerHandle handle, const char* name)
     }
     entry->name = name ? name : "";
 
-    // 【现在有对象可以命名了 —— 这是本轮新增的一步】
-    // 在此之前 VkSampler 还没创建，所以名字只能停在池条目里。
-    if (entry->sampler != VK_NULL_HANDLE && m_set_object_name_fn != nullptr && !entry->name.empty())
-    {
-        VkDebugUtilsObjectNameInfoEXT info{};
-        info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
-        info.objectType = VK_OBJECT_TYPE_SAMPLER;
-        info.objectHandle = reinterpret_cast<uint64_t>(entry->sampler);
-        info.pObjectName = entry->name.c_str();
-        m_set_object_name_fn(m_device, &info);
-    }
+    // 【这一段原来手写了 info 结构体 —— 现在收进 ApplyObjectName】
+    //
+    // 收拢的收益在这一处体现得最清楚：原来这里要自己判
+    // `m_set_object_name_fn != nullptr`，而 CreateBuffer / CreateTexture /
+    // CreatePipeline 里各要再判一次。四处各判一次的写法下，
+    // **新加第五个命名点时漏判是一个很容易犯、且只在没装校验层的
+    // 机器上才暴露的错**。现在判断只有一处。
+    ApplyObjectName(
+        VK_OBJECT_TYPE_SAMPLER, reinterpret_cast<uint64_t>(entry->sampler), entry->name);
 }
 
 }  // namespace Daedalus::RHI

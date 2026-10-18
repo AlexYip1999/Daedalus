@@ -31,6 +31,8 @@
 
 #include <d3d12.h>
 
+#include <string>
+
 namespace Daedalus::RHI
 {
 
@@ -46,5 +48,58 @@ namespace Daedalus::RHI
 //
 // 逐行读一遍这张表，比看任何同步文档都直观。
 D3D12_RESOURCE_STATES ToD3D12ResourceState(ResourceState state);
+
+// ─────────────────────────────────────────────────────────────────────
+// 调试名字的翻译
+// ─────────────────────────────────────────────────────────────────────
+//
+// 【为什么这两个函数放在"翻译"头里】
+// 因为它们做的确实是翻译：我们内部到处用的 `const char*` 名字是 **UTF-8**，
+// 而 `ID3D12Object::SetName` 要的是 **UTF-16**（LPCWSTR）。
+// 这不是"字符串工具"，是一次真实的编码转换，
+// 与 ResourceState -> D3D12_RESOURCE_STATES 是同一类事情。
+//
+// 【它替换掉的写法是有 bug 的，值得记下来】
+// 原来的四处都是这么写的：
+//     entry.resource->SetName(std::wstring(entry.name.begin(), entry.name.end()).c_str());
+// `std::wstring(it, it)` 是**逐字节**把每个 char 提升成一个 wchar_t。
+// 对纯 ASCII 名字它碰巧是对的 —— 所以它一直没被发现。
+// 一旦对象名里有中文（而我们的注释、文档、报错信息全是中文，
+// 调用方给中文名是很自然的事），名字在 PIX / RenderDoc 里就是乱码。
+//
+// 教训与项目里记过的其他几条同源：**一个只在非 ASCII 输入下才错的
+// 转换，会在所有测试里通过**，因为测试的名字都是英文的。
+std::wstring WidenDebugName(const char* utf8);
+
+// 【宽字符转回 UTF-8 —— 它存在的唯一理由是让"转换对不对"可以被验证】
+//
+// 有了它，命名后的核对才能比较**两条独立的路径**：
+//     utf8_name --WidenDebugName--> 宽字符 --SetName--> 对象
+//       --GetPrivateData--> 读回的宽字符 --NarrowDebugName--> UTF-8
+// 首尾两个 UTF-8 必须逐字节相等。
+//
+// 【为什么不能省掉这一趟，直接比较宽字符】
+// 因为那样比较是**自洽的**，而且这正是本项目踩到的一个坑：
+// 第一版写的是 `read_back != wide`，而 wide 由 WidenDebugName 算出。
+// 如果 WidenDebugName 是错的（比如逐字节提升），SetName 存进去的就是
+// 那个错的值，GetPrivateData 读回来的自然还是它 —— 两边相等，检查通过。
+// **一个从不离开自己那条转换路径的往返，等于拿一个值和自己比。**
+// 实测：把 WidenDebugName 换回逐字节提升，第一版检查的失败计数是 0。
+//
+// 加上这一趟之后，错的宽字符经系统转换器转回来会变成字节数不同的东西
+// （U+00E5 -> 0xC3 0xA5），于是对不上。同一个注入实验的失败计数变成 2。
+std::string NarrowDebugName(const std::wstring& wide);
+
+// 【把名字读回来 —— D3D12 独有的能力】
+//
+// 这是两个后端之间**唯一**一处"命名可以被自动验证"的地方：
+// SetName 实际写进的是一个 private data 槽位，而 GetPrivateData 能取出来。
+// Vulkan 的 vkSetDebugUtilsObjectNameEXT 没有对应的读回路径，
+// 那边只能靠"校验层不报错"来间接说明对象类型传对了。
+//
+// 所以这个函数的存在是有意的**不对称**：能验证的那一边就验证到底。
+//
+// 返回读到的名字；读不到（对象为 null、或没有任何名字）返回空串。
+std::wstring ReadDebugName(ID3D12Object* object);
 
 }  // namespace Daedalus::RHI

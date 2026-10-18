@@ -294,6 +294,47 @@ struct BindingDesc
     uint32_t binding{0};  // -> D3D12 register M / Vulkan binding M
     BindingType type{BindingType::UniformBuffer};
     uint32_t count{1};  // >1 为数组；kUnboundedArray 表示无界
+
+    // ── 【下面这一组字段目前**两个后端都不读】，设了没有效果】────────
+    //
+    // 这是本项目扫描出来的（按字段逐个查两个后端有没有读它）。它属于
+    // 已经记过两次的同一类问题：
+    //     ShaderDesc::entry_point    —— D3D12 忽略、Vulkan 必需
+    //     VertexAttribute::location  —— D3D12 忽略、Vulkan 必需
+    // 而这一组更彻底：**两边都忽略**。
+    //
+    // 为什么现在只标注、不接上 —— 三个字段的处境不同：
+    //   visibility     D3D12 侧有现成的翻译函数 ToShaderVisibility()，
+    //                  而它**从来没有被调用过**（三处 root parameter 全
+    //                  硬编码了 SHADER_VISIBILITY_ALL）；Vulkan 侧硬编码
+    //                  VK_SHADER_STAGE_ALL，注释里写明是"刻意的保守选择"。
+    //                  接上它**必须两边一起接** —— 只让一边生效会造出一个
+    //                  新的跨后端分歧，那比两边都不生效更糟。
+    //   has_counter / is_bindless
+    //                  **有意推迟到 M6**，不是漏了（见 vulkan_bind_group.cpp
+    //                  里"BindGroupDesc::is_bindless 表达的（M6 才启用）"）。
+    //
+    // 处置：先把"设了没用"写在字段旁边，不让下一个人以为它生效。
+    //
+    // 【后来把 visibility 为什么接不上想清楚了 —— 不只是"要两边一起接"】
+    // 第二十六批补的分析，三条都是硬约束，缺一条都接不上：
+    //
+    //   ① `ShaderVisibility` 现在是**扁平枚举**（All / Vertex / Pixel / Compute），
+    //      不是位掩码 —— 于是"这个绑定 VS 和 PS 都要用"**根本表达不出来**。
+    //      Vulkan 的 `VkShaderStageFlags` 是位掩码、D3D12 的
+    //      `D3D12_SHADER_VISIBILITY` 是互斥枚举，**桥接这两种形状需要一个
+    //      我们的类型能同时表示它们的中间形态**，而现在这个枚举不行。
+    //   ② D3D12 的可见性粒度是**每个 root parameter（≈ 每个 set）一个**，
+    //      而我们的 `visibility` 是**每个 binding 一个**。同一个 set 里两个
+    //      binding 声明了不同可见性时，D3D12 上没有"既正确又更窄"的取值，
+    //      只能取并集；而并集本身也可能无法表示（见 ①）。
+    //   ③ Vulkan 侧是逐 binding 的位掩码，**可以精确表达** —— 也就是说
+    //      两个后端能表达的精度本来就不同。
+    //
+    // 所以正确的修法是**先把 `ShaderVisibility` 改成位掩码**，
+    // 再两边各自翻译（Vulkan 直接映射，D3D12 取并集、不可表示时退到 ALL）。
+    // 而改一个公共枚举的形状是**接口改动** —— 归接口所有者决定，
+    // 不该由实现方顺手改掉。
     ShaderVisibility visibility{ShaderVisibility::All};
 
     // D3D12 上 UnorderedAccess 需要显式 counter（结构化缓冲的追加计数等）

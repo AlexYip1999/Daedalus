@@ -102,6 +102,35 @@ public:
     void NotImplemented(const char* what) const;
     void NotCreatedYet(const char* what) const;
 
+    // ── 调试命名与调试标记 ───────────────────────────────────────
+    //
+    // 【给一个已经创建好的 Vulkan 对象命名】
+    //
+    // 抽成一个函数不是因为"少写几行"，而是因为**六个调用点要判断同一件事**：
+    // vkSetDebugUtilsObjectNameEXT 的函数指针在没装校验层时是 nullptr。
+    // 漏判一处的后果，是在没装校验层的机器上空指针调用 ——
+    // 而那恰好是绝大多数用户的机器，也就是说这个 bug
+    // **在开发机上永远不会出现**。这类"只在别人机器上崩"的缺陷
+    // 靠测试是抓不到的，只能靠让判空在结构上无法被漏掉。
+    //
+    // 更完整的一段说明在 .cpp 的实现里。
+    void ApplyObjectName(VkObjectType type, uint64_t handle, const std::string& name) const;
+
+    // 【调试标记区为什么也放在 Device 上】
+    //
+    // 因为它要判断的东西与 ApplyObjectName 是同一件事：函数指针在不在。
+    // 而"这个能力存不存在"是**设备级**的事实 —— 指针来自 instance 的扩展，
+    // 与具体是哪个命令缓冲无关。命令列表只该说"我要在这里放一个标记"，
+    // 不该在每处重复问一遍"装了调试工具吗"。
+    //
+    // 【返回值是 bool 而不是 void】
+    // 调用方需要知道这个标记**到底有没有真的记下去**。返回 void 的话，
+    // 上层无法区分"这台机器没装调试工具"和"装了但标记没生效" ——
+    // 而这两种情况在排查渲染问题时意味着完全不同的下一步。
+    // 返回 false 是"没做"，不是"失败"。
+    bool BeginDebugLabel(VkCommandBuffer buffer, const char* name) const;
+    bool EndDebugLabel(VkCommandBuffer buffer) const;
+
     uint32_t GetFrameIndex() const override;
     void BeginFrame() override;
     void EndFrame() override;
@@ -332,6 +361,13 @@ private:
     // 而它容易出错的地方恰好是"忘记判空"。所以这里把判空的责任
     // 收进 setter，调用点只负责调。
     PFN_vkSetDebugUtilsObjectNameEXT m_set_object_name_fn{nullptr};
+
+    // 【调试标记的两个函数指针，与上面命名那个是同一个扩展的第三、四部分】
+    //
+    // 全是 nullptr 时"没有标记"必须仍然能跑 —— 所以它们的判空被收进
+    // BeginDebugLabel / EndDebugLabel，理由与 m_set_object_name_fn 一样。
+    PFN_vkCmdBeginDebugUtilsLabelEXT m_cmd_begin_label_fn{nullptr};
+    PFN_vkCmdEndDebugUtilsLabelEXT m_cmd_end_label_fn{nullptr};
     VkPhysicalDevice m_physical_device{VK_NULL_HANDLE};
     VkDevice m_device{VK_NULL_HANDLE};
     VkQueue m_graphics_queue{VK_NULL_HANDLE};

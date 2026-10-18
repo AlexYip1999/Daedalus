@@ -33,6 +33,11 @@
 // 去掉它的意义不是省几毫秒编译时间，而是让"这个文件依赖什么"变得可读 ——
 // 一个全是"顺手包含"的文件，读的人无法从 include 列表判断它的真实边界。
 
+// 【命名要看这一处】SetName 要 UTF-16，而我们的名字是 UTF-8。
+// 以前这里手写了两遍逐字节转换（一个对 ASCII 碰巧正确、
+// 对中文会变乱码的写法），现在统一走 WidenDebugName。
+#include "runtime/function/render/rhi/d3d12/d3d12_translate.hpp"
+
 #include <d3d12sdklayers.h>
 #include <windows.h>
 
@@ -758,10 +763,16 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
         entry.push_constant_size += pc.size;
     }
 
-    if (m_caps.debug_layer_enabled && desc.debug_name)
+    // 【原来这里判的是 desc.debug_name，现在改用 entry.name】
+    // 差别是"调用方没给名字"时：原来整段跳过，对象完全没名字；
+    // 现在拿到的是 entry.name 的兜底值 "<unnamed layout>"。
+    // 这不是为了好看 —— 一个连兜底名字都没有的对象在调试层里
+    // 会显示成 "Unnamed Object"，而"有名字但叫 unnamed"至少
+    // 说明是我们创建的、而且没给它起名。
+    // Vulkan 侧同步采用了这条规则（见 vulkan_pipeline.cpp）。
+    if (m_caps.debug_layer_enabled)
     {
-        const std::wstring name(desc.debug_name, desc.debug_name + std::strlen(desc.debug_name));
-        entry.root_signature->SetName(name.c_str());
+        entry.root_signature->SetName(WidenDebugName(entry.name.c_str()).c_str());
     }
 
     std::printf("[RHI][D3D12] pipeline layout created: %zu set(s), %zu push constant range(s), "
@@ -1017,6 +1028,44 @@ PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
         return {};
     }
 
+    // ── 两个"这个引擎还不支持"的字段：Vulkan 侧一直拒绝，D3D12 侧一直接受 ──
+    //
+    // Vulkan 对这两个字段是**硬拒绝**，因为它那边根本没有实现：
+    //     rasterizationSamples 写死 VK_SAMPLE_COUNT_1_BIT
+    //     模板测试完全没有实现
+    // 而 D3D12 侧是**照单全收**：`pso_desc.SampleDesc = {desc.sample_count, 0}`
+    // 与 `StencilEnable = stencil_enable`，然后把它建出来。
+    //
+    // 【为什么"接受"反而是错的，而不是"能力更强"】
+    // 因为在这个引擎里这两条路走不通，跟后端能力无关：
+    //   * 全项目的纹理与后备缓冲都是 `SampleDesc{1, 0}` / `VK_SAMPLE_COUNT_1_BIT`，
+    //     一张 1x 的渲染目标配一个 4x 的 PSO —— D3D12 会在**绘制时**失败，
+    //     报一句与创建点毫无关系的错。
+    //   * 深度格式只有 D32_FLOAT（没有模板分量），
+    //     给一个没有模板的 DSV 开模板测试同样在绘制时才炸。
+    //
+    // 也就是说：D3D12 建得出这个 PSO，但**没人能拿它画出东西来**。
+    // 于是抽象层取严的那一边 —— 与 BufferUsage（缺陷 34）、
+    // pass 内拷贝（第七节）是同一条原则：
+    // **只要有一个后端表达不了，宽松就不是抽象层能承诺的东西。**
+    if (desc.sample_count != 1)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CreateRenderPipeline: sample_count=%u requested but only 1 is "
+                     "supported (every texture and back buffer in this engine is single-sampled, "
+                     "so such a PSO could not be drawn with). Vulkan refuses this too.\n",
+                     desc.sample_count);
+        return {};
+    }
+    if (desc.depth_stencil.stencil_enable)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CreateRenderPipeline: stencil_enable requested but stencil is "
+                     "not implemented (the only depth format is D32_FLOAT, which has no stencil "
+                     "component). Vulkan refuses this too.\n");
+        return {};
+    }
+
     // ── 缓存键 ───────────────────────────────────────────────────
     //
     // 刻意把**每一个影响 PSO 的字段**都混进来。少混一个就会在参数
@@ -1045,9 +1094,22 @@ PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
     HashCombine(hash, static_cast<uint64_t>(desc.raster.fill_mode));
     HashCombine(hash, static_cast<uint64_t>(desc.raster.front_face));
     HashCombine(hash, static_cast<uint64_t>(desc.raster.depth_clip_enable));
+    // 【深度偏移三个字段以前没有进哈希，而它们在下面确实被用到了】
+    //
+    // 这一条是本批最严重的一个缺陷：PSO 缓存**只按这个哈希查表**，
+    // 命中就直接返回句柄，**不做完整描述符比对**（Vulkan 侧有
+    // `m_pipelines.Matches(...)` 兜一层，D3D12 侧没有）。
+    // 于是两个只差 depth_bias 的管线会算出同一个键 ——
+    // 第二次请求拿回第一个的 PSO，深度偏移静默失效。
+    // 症状是阴影贴图的深度偏移没了（阴影痤疮），而**不报任何错**。
+    HashCombine(hash, static_cast<uint64_t>(desc.raster.depth_bias));
+    HashCombine(hash, static_cast<uint64_t>(desc.raster.depth_bias_clamp));
+    HashCombine(hash, static_cast<uint64_t>(desc.raster.slope_scaled_depth_bias));
     HashCombine(hash, static_cast<uint64_t>(desc.depth_stencil.depth_test_enable));
     HashCombine(hash, static_cast<uint64_t>(desc.depth_stencil.depth_write_enable));
     HashCombine(hash, static_cast<uint64_t>(desc.depth_stencil.depth_compare));
+    // 【同一个原因：stencil_enable 在下面被写进 PSO，却没进哈希】
+    HashCombine(hash, static_cast<uint64_t>(desc.depth_stencil.stencil_enable));
     for (uint32_t i = 0; i < desc.color_count; ++i)
     {
         HashCombine(hash, static_cast<uint64_t>(desc.blend[i].enable));
@@ -1211,10 +1273,11 @@ PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
     const uint64_t elapsed_ms = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(create_end - create_start).count());
 
-    if (m_caps.debug_layer_enabled && desc.debug_name)
+    if (m_caps.debug_layer_enabled)
     {
-        const std::wstring name(desc.debug_name, desc.debug_name + std::strlen(desc.debug_name));
-        entry.pipeline_state->SetName(name.c_str());
+        // 与上面的 root signature 同一处改动：改用 entry.name 并走
+        // 正确的 UTF-8 -> UTF-16 转换。见 d3d12_translate.hpp。
+        entry.pipeline_state->SetName(WidenDebugName(entry.name.c_str()).c_str());
     }
 
     ++m_pipeline_stats.created_count;
@@ -1331,12 +1394,23 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
                 D3D12TextureEntry* tex = GetTextureEntry(item->texture);
                 if (tex == nullptr || tex->resource == nullptr)
                 {
-                    std::fprintf(
-                        stderr,
-                        "[RHI][D3D12] CreateBindGroup: binding %u has an invalid texture\n",
-                        item->binding);
-                    handle.ptr += increment;
-                    continue;
+                    // 【原来这里只打印然后 continue —— 现在改成让整个调用失败】
+                    //
+                    // continue 的后果比"少写一个描述符"严重得多：描述符堆的
+                    // 内存**不会清零**，而每帧的分配区是复用的 ——
+                    // 于是那个槽位里留着的是**上一帧某个别的资源**的描述符。
+                    // 着色器会稳定地采样到一张完全无关的纹理，
+                    // 而画面看起来"有内容"，只是不对。
+                    //
+                    // Vulkan 侧对同一个错误是**让整个 CreateBindGroup 失败**
+                    // （返回无效句柄）。两个后端必须一致，而且取严的那一边。
+                    std::fprintf(stderr,
+                                 "[RHI][D3D12] CreateBindGroup: binding %u has an invalid texture. "
+                                 "Failing the whole call rather than leaving the descriptor slot "
+                                 "untouched -- an untouched slot still holds the previous frame's "
+                                 "descriptor, so the shader would read an unrelated resource.\n",
+                                 item->binding);
+                    return {};
                 }
 
                 if (tex->state != ResourceState::ShaderResource)
@@ -1384,24 +1458,26 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
                 // 它们要 CreateUnorderedAccessView，而 UAV 牵涉到
                 // "资源必须处于 UNORDERED_ACCESS 状态"与"UAV barrier"
                 // （读写同一资源时的额外同步），是 M6 计算着色器的事。
-                // 明确报错而不是写一个空描述符 —— 空描述符会让着色器
-                // 读到 0，表现为"画面不对"而不是"报错"。
+                //
+                // 【为什么是失败而不是"留空"】与上面无效纹理那一条同一个理由：
+                // 留空等于留着上一帧的描述符，着色器读到的是别的资源。
+                // Vulkan 侧对"这个绑定类型没实现"同样是让整个调用失败。
                 std::fprintf(stderr,
                              "[RHI][D3D12] CreateBindGroup: binding type %d is not implemented yet "
-                             "(only UniformBuffer and SampledTexture). Binding %u left null.\n",
+                             "(only UniformBuffer and SampledTexture). Failing the call rather "
+                             "than binding %u to a stale descriptor.\n",
                              static_cast<int>(item->type),
                              item->binding);
-                handle.ptr += increment;
-                continue;
+                return {};
             }
 
             if (resource == nullptr)
             {
                 std::fprintf(stderr,
-                             "[RHI][D3D12] CreateBindGroup: binding %u has an invalid buffer\n",
+                             "[RHI][D3D12] CreateBindGroup: binding %u has an invalid buffer. "
+                             "Failing the call rather than leaving a stale descriptor.\n",
                              item->binding);
-                handle.ptr += increment;
-                continue;
+                return {};
             }
 
             const D3D12BufferEntry* buffer_entry = GetBufferEntry(item->buffer);
@@ -1439,11 +1515,13 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
             D3D12SamplerEntry* sampler = GetSamplerEntry(item->sampler);
             if (sampler == nullptr)
             {
+                // 与无效纹理/缓冲同一处改动、同一个理由：留空等于留着
+                // 上一帧的描述符，着色器会采样到一张无关的纹理。
                 std::fprintf(stderr,
-                             "[RHI][D3D12] CreateBindGroup: binding %u has an invalid sampler\n",
+                             "[RHI][D3D12] CreateBindGroup: binding %u has an invalid sampler. "
+                             "Failing the call rather than leaving a stale descriptor.\n",
                              item->binding);
-                handle.ptr += increment;
-                continue;
+                return {};
             }
 
             // 【注意这里是 ID3D12Device::CreateSampler，不是 RHI 的 CreateSampler】

@@ -168,6 +168,27 @@ whenToUse: 在 Daedalus/Daedalus 仓库里新增或修改 C++、CMake、PowerShe
 & "...\clang-format.exe" --dry-run --Werror <files>
 ```
 
+**路径里的 `x64` 不能省，而且必须写全。** 同一个 VS 安装下还有一个
+`VC\Tools\Llvm\ARM64\bin\clang-format.exe`，它会先被
+`Get-ChildItem -Recurse -Filter clang-format.exe | Select -First 1` 找到。
+在 x64 机器上它**根本跑不起来**，报
+`The specified executable is not a valid application for this OS platform`。
+
+危险的地方在于这个失败**看起来像成功**：
+
+```powershell
+foreach ($f in $files) { & $exe --dry-run --Werror $f; if ($LASTEXITCODE -ne 0) { $bad++ } }
+```
+
+`&` 抛的是**非终止性**错误，`$LASTEXITCODE` 会保留上一次外部命令的值
+（通常是 0），于是循环跑完报 `needing format: 0` —— 而 clang-format
+一次都没执行。实测踩到过：那一轮它先说"0 个文件需要格式化"，
+换成 x64 路径之后真实结果是 **6 个**。
+
+> 又是本仓库那条老规律：**一个没运行的检查，和一个通过的检查，
+> 在输出里长得一模一样。** 判断方法：这个检查在**已知不合规**的输入上
+> 会不会报错？答不上来，就先拿一个故意写坏的文件试一次。
+
 ### 4.1 大括号一律另起一行 —— 包括 lambda
 
 ```cpp

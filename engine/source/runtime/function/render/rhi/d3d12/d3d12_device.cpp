@@ -1091,6 +1091,7 @@ bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst,
 
 bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst,
                                            const D3D12_RESOURCE_DESC& desc,
+                                           TextureFormat format,
                                            const void* src,
                                            D3D12_RESOURCE_STATES final_state,
                                            const char* debug_name)
@@ -1108,12 +1109,38 @@ bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst,
     //
     // 传进来的 initial_data 是**紧凑布局**（width * bpp 字节一行），
     // 所以这里要按对齐后的行距逐行拷进 staging —— 不能整块 memcpy。
-    const DXGI_FORMAT format = desc.Format;
-    const uint32_t bytes_per_pixel = (format == DXGI_FORMAT_R8_UNORM)     ? 1u
-                                   : (format == DXGI_FORMAT_R16_FLOAT)    ? 2u
-                                   : (format == DXGI_FORMAT_R16G16_FLOAT) ? 4u
-                                   : (format == DXGI_FORMAT_R32_FLOAT)    ? 4u
-                                                                          : 4u;
+    //
+    // 【这里原来是一串三元表达式，而且它对四种格式是错的】
+    //
+    // 改之前写的是：
+    //     (desc.Format == R8_UNORM) ? 1u : (desc.Format == R16_FLOAT) ? 2u
+    //     : (desc.Format == R16G16_FLOAT) ? 4u : (desc.Format == R32_FLOAT) ? 4u : 4u;
+    // 最后那个 `: 4u` 是兜底 —— 于是 R16G16B16A16_FLOAT(8)、
+    // R32G32_FLOAT(8)、R32G32B32_FLOAT(12)、R32G32B32A32_FLOAT(16)
+    // **全部按 4 字节算行距**。
+    //
+    // 后果不是报错，是**静默的图像损坏**：下面的逐行拷贝按错误的行距
+    // 写入 staging，纹理创建成功、能采样、只是内容是错位的。
+    // 而"能画出来"这件事让它看起来是好的。
+    //
+    // 现在改走公共层的 GetFormatByteSize —— 那张表覆盖 TextureFormat 的
+    // 每一个枚举值，而且它一直在那里、一直零调用点。
+    //
+    // 【为什么参数用 TextureFormat 而不是 desc.Format】
+    // 共用的表是按抽象层格式写的；调用点（d3d12_texture.cpp）手里就有
+    // RHI 的 TextureDesc，直接把它传下来即可，不需要 DXGI 反查。
+    const uint32_t bytes_per_pixel = GetFormatByteSize(format);
+    if (bytes_per_pixel == 0)
+    {
+        // 与 ComputeReadbackRowPitch 同一个判断：不知道就别猜。
+        std::fprintf(stderr,
+                     "[RHI][D3D12] UploadTextureInitialData('%s'): texture format %d has no "
+                     "defined byte size, so the row pitch cannot be computed. The texture was "
+                     "created but left without its initial data.\n",
+                     debug_name,
+                     static_cast<int>(format));
+        return false;
+    }
 
     const uint64_t tight_pitch = static_cast<uint64_t>(desc.Width) * bytes_per_pixel;
     const uint64_t row_pitch = ((tight_pitch + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) /
@@ -1214,7 +1241,11 @@ bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst,
     src_loc.pResource = staging.Get();
     src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     src_loc.PlacedFootprint.Offset = 0;
-    src_loc.PlacedFootprint.Footprint.Format = format;
+    // 【这里用 desc.Format 而不是那个新的 format 参数】
+    // footprint 要的是 DXGI 格式，而新加的 format 参数是抽象层的
+    // TextureFormat（它只用来查每像素字节数）。两个参数各司其职，
+    // 不要把一个当另一个用 —— 那正是这次改动要消灭的那类混淆。
+    src_loc.PlacedFootprint.Footprint.Format = desc.Format;
     src_loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(desc.Width);
     src_loc.PlacedFootprint.Footprint.Height = desc.Height;
     src_loc.PlacedFootprint.Footprint.Depth = 1;

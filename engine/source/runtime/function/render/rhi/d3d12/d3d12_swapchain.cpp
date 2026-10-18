@@ -77,6 +77,38 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
         return {};
     }
 
+    // 【零尺寸必须在创建时也拒绝 —— 这条以前只在 Vulkan 侧和 resize 路径上有】
+    //
+    // D3D12 自己的 resize 路径早就有这一条（"窗口最小化时尺寸会是 0，
+    // 交换链不允许 0 尺寸"），只有创建路径漏了。
+    //
+    // 【这一条的收益是**报错信息**，不是"拦住了一个本来会成功的调用" —— 实测修正】
+    // 我一开始写下的理由是"DXGI 会把 0 解释成窗口客户区大小，于是静默建出一个
+    // 尺寸不一致的交换链"。**那是错的**：把这一条检查注入掉之后实测，
+    // 这台机器上 `CreateSwapChainForHwnd` 自己就失败了，返回
+    // `0x80070005`（E_ACCESSDENIED），进程根本没走到记录尺寸那一步。
+    //
+    // 所以真实收益是：原来调用方看到的是一句**方向完全错误**的
+    // "E_ACCESSDENIED"（它会让人去查窗口所有权 / 权限），现在是一句
+    // "zero extent (0x0)"。这两者之间没有任何提示关系，而这类误导能把人
+    // 带到很远的地方。
+    //
+    // 【顺带一条关于判据的实话】
+    // 探针里那条 `!zero_chain.IsValid()` 断言**在本机不可证伪** ——
+    // DXGI 自己也会拒绝，所以去掉我们的检查它照样通过。
+    // 真正的判据是**日志里有没有那句 "zero extent"**，验收脚本查的正是它。
+    // 把一条不可证伪的断言当成验证，是这一批差点犯下的错。
+    if (desc.width == 0 || desc.height == 0)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CreateSwapChain: zero extent (%ux%u). DXGI's own failure for "
+                     "this is E_ACCESSDENIED, which points at window ownership rather than at the "
+                     "size -- so we report the actual reason. Vulkan refuses this too.\n",
+                     desc.width,
+                     desc.height);
+        return {};
+    }
+
     auto chain = std::make_shared<D3D12SwapChain>();
     chain->hwnd = static_cast<HWND>(desc.native_window);
     chain->width = desc.width;
@@ -471,6 +503,49 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
     {
         m_info_queue->ClearStoredMessages();
     }
+
+    // ⑤-0 【诊断：直接量出每个后备缓冲的引用计数】
+    //
+    // ResizeBuffers 在"仍有未释放的后备缓冲引用"时会**直接终止进程**
+    // （CORRUPTION，没有 HRESULT、没有调试层消息）。所以"到底是谁还握着
+    // 引用"这个问题没法靠读代码回答 —— 靠读代码我们已经猜错了五次
+    // （见上面那段"已经排除的"清单）。
+    //
+    // GetBuffer 会 AddRef，所以测出来的计数里包含我们自己这一次：
+    //     干净的计数 = 2（GetBuffer 的 1 + 下面 AddRef 的 1）
+    //     大于 2 就说明**还有别人握着**，差值就是多出来的引用数。
+    //
+    // 【为什么这个方法比继续猜强】它把"猜"换成了"数"：
+    // 猜错五次之后该换手段了，而不是猜第六次。
+    for (uint32_t i = 0; i < chain.buffer_count; ++i)
+    {
+        ComPtr<ID3D12Resource> probe;
+        if (SUCCEEDED(chain.swap_chain->GetBuffer(i, IID_PPV_ARGS(&probe))) && probe)
+        {
+            const ULONG refs = probe->AddRef();
+            probe->Release();
+            std::fprintf(stderr,
+                         "[RHI][D3D12] ResizeSwapChain: back_buffer[%u] refcount=%lu "
+                         "(2 means clean; anything higher is an outstanding reference)\n",
+                         i,
+                         static_cast<unsigned long>(refs));
+        }
+        else
+        {
+            std::fprintf(stderr,
+                         "[RHI][D3D12] ResizeSwapChain: GetBuffer(%u) failed -- cannot measure\n",
+                         i);
+        }
+    }
+    if (chain.depth_buffer)
+    {
+        const ULONG refs = chain.depth_buffer->AddRef();
+        chain.depth_buffer->Release();
+        std::fprintf(stderr,
+                     "[RHI][D3D12] ResizeSwapChain: depth_buffer refcount=%lu\n",
+                     static_cast<unsigned long>(refs));
+    }
+    std::fflush(stderr);
 
     const HRESULT hr = chain.swap_chain->ResizeBuffers(
         chain.buffer_count,

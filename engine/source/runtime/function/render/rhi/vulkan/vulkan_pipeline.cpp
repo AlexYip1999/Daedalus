@@ -331,6 +331,13 @@ ShaderHandle VulkanDevice::CreateShader(const ShaderDesc& desc)
                  ShaderStageName(desc.stage),
                  desc.size);
 
+    // 【VkShaderModule 也要命名，尽管它不在公共层的句柄类型里】
+    // 公共层没有 ShaderHandle::SetObjectName 这个重载，所以模块名
+    // 只能在这里给 —— 而它在抓帧里恰恰是最该看懂的：一个匿名 shader
+    // module 会让"这个 PSO 到底用了哪个着色器"变成只能靠猜。
+    ApplyObjectName(
+        VK_OBJECT_TYPE_SHADER_MODULE, reinterpret_cast<uint64_t>(entry.module), entry.name);
+
     return m_shaders.Allocate(std::move(entry));
 }
 
@@ -589,6 +596,10 @@ PipelineLayoutHandle VulkanDevice::CreatePipelineLayout(const PipelineLayoutDesc
                      static_cast<int>(r));
         return {};
     }
+
+    ApplyObjectName(VK_OBJECT_TYPE_PIPELINE_LAYOUT,
+                    reinterpret_cast<uint64_t>(layout_entry.layout),
+                    layout_entry.name);
 
     std::fprintf(stderr,
                  "[RHI][Vulkan] pipeline layout created: '%s' -- %zu set(s) (max set %u), "
@@ -854,15 +865,32 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
     multisample.pSampleMask = nullptr;
     multisample.alphaToCoverageEnable = VK_FALSE;
     multisample.alphaToOneEnable = VK_FALSE;
-    // 【sample_count 字段被忽略了】抽象层有 desc.sample_count，
-    // 而目前两个后端都只支持 1（D3D12 侧的 SampleDesc 也是写死 1）。
-    // 写清楚这个局限，而不是假装支持。
+    // 【sample_count 字段：以前是"警告之后忽略"，现在改成拒绝】
+    //
+    // 旧写法只打印一句 "the value is ignored" 就继续往下走，
+    // **返回一个能用的管线句柄** —— 调用方拿到的是一个 1x 的 PSO，
+    // 而他要求的是 2x。也就是说"要求"与"结果"不一致，而程序照常运行。
+    //
+    // 为什么改成拒绝：D3D12 侧以前是**照单全收**（`SampleDesc = {sample_count, 0}`），
+    // 建出一个 1x 渲染目标配不上的 PSO，到绘制时才炸。两个后端一个忽略、
+    // 一个接受，**没有一个是"明确拒绝"** —— 而抽象层对同一个描述必须给出同一个结果。
+    //
+    // 取严的那一边：这个引擎里所有纹理与后备缓冲都是单采样的，
+    // 所以 2x 的 PSO 谁也画不出来。拒绝比"忽略"诚实，也比"接受"安全。
+    //
+    // 【这一条是本轮被自己的探针抓出来的】我的检查清单扫描只看了
+    // `if (...)` 存在与否，没看**里面有没有 return** —— 于是它把
+    // "打印一句"当成了"拒绝"。第 6 条元教训（一条只打印、不改变控制流的
+    // 检查等于没检查）就写在这个仓库里，而我在读扫描结果时没应用它。
     if (desc.sample_count != 1)
     {
         std::fprintf(stderr,
                      "[RHI][Vulkan] CreateRenderPipeline: sample_count=%u requested but only 1 "
-                     "(no MSAA) is implemented; the value is ignored.\n",
+                     "(no MSAA) is implemented. Refusing rather than ignoring: every texture "
+                     "and back buffer here is single-sampled, so such a PSO could not be drawn "
+                     "with.\n",
                      desc.sample_count);
+        return {};
     }
 
     // ── ⑦ 深度/模板 ──────────────────────────────────────────────
@@ -883,13 +911,16 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
     depth_stencil.depthBoundsTestEnable = VK_FALSE;
     depth_stencil.minDepthBounds = 0.0f;
     depth_stencil.maxDepthBounds = 1.0f;
-    // 【模板测试目前不支持】抽象层有 stencil_enable 字段，但我们
-    // 两个后端都没实现它。明确报出来而不是静默忽略。
+    // 【模板测试目前不支持 —— 与 sample_count 同一处改动、同一个理由】
+    // 旧写法只打印一句 "ignored" 就继续，返回一个**没开模板的**管线，
+    // 而调用方要求的是开模板。现在两个后端一致地拒绝。
     if (desc.depth_stencil.stencil_enable)
     {
         std::fprintf(stderr,
                      "[RHI][Vulkan] CreateRenderPipeline: stencil_enable requested but stencil "
-                     "state is not implemented yet; ignored.\n");
+                     "state is not implemented (the only depth format is D32_FLOAT, which has no "
+                     "stencil component). Refusing rather than ignoring.\n");
+        return {};
     }
     depth_stencil.stencilTestEnable = VK_FALSE;
 
@@ -993,6 +1024,14 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
         std::chrono::duration_cast<std::chrono::milliseconds>(create_end - create_start).count());
     ++m_pipeline_stats.created_count;
     m_pipeline_stats.total_create_ms += elapsed_ms;
+
+    // 【PSO 的命名要放在这里 —— 在耗时才计完、警告可能发出之前】
+    // 因为下面那条 ">= 20 ms" 的警告里就打了 entry.name。
+    // 如果命名失败（没装校验层）它照样打名字，所以两者互不依赖；
+    // 但把命名放在计时之前、创建之后，语义上最清楚：
+    // **对象一存在就有名字。**
+    ApplyObjectName(
+        VK_OBJECT_TYPE_PIPELINE, reinterpret_cast<uint64_t>(entry.pipeline), entry.name);
 
     // 【与 D3D12 侧一样，超过 20ms 就警告】
     // PSO 创建是"平时看不见、偶发卡顿"的典型来源：它在渲染启动阶段

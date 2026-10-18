@@ -23,10 +23,12 @@
 #include "runtime/function/render/rhi/command_list.hpp"
 #include "runtime/function/window/glfw_window.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <thread>
 
 namespace Daedalus::Render
 {
@@ -72,9 +74,23 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     std::fprintf(stderr, "\n=== swapchain probe (hidden window) -- backend=%s ===\n", api_name);
     std::fprintf(stderr, "[swapchain-probe] begin, %u frames\n", frames_to_render);
 
-    // 诊断开关：设 Daedalus_RESIZE_BEFORE_RENDER=1 可以在渲染任何一帧之前
-    // 就做 resize。用于区分"resize 本身有问题"与"提交过命令之后 resize 有问题"。
-    const bool resize_before_render = (std::getenv("Daedalus_RESIZE_BEFORE_RENDER") != nullptr);
+    // 在渲染**任何一帧之前**做一次 resize。
+    //
+    // 【以前它是诊断开关（要设环境变量才跑），现在默认开启】
+    // 原因是本轮做的一次二分实验，结果很干净：
+    //     渲染之前 resize  -> **成功**（两个后端都是）
+    //     渲染之后 resize  -> 崩在 ResizeBuffers 内部（D3D12）
+    // 也就是说"resize 本身"是好的，坏的是"提交过命令之后再 resize"。
+    // 既然好的那一半一直能用、却从来没被测过，那就该把它纳入默认路径：
+    // **resize 此前在本项目里的测试覆盖是零。**
+    //
+    // 【为什么这是覆盖率的实质提升，而不是把诊断转正】
+    // 原来这一段的唯一"断言"是 Step(true, ...) —— 一句永远为真的话。
+    // 也就是说即使 ResizeSwapChain 什么都没做（甚至整个函数体是空的），
+    // 探针也照样报 ok。现在换成两条真的会失败的断言（见下面 resize 之后）。
+    //
+    // 设 Daedalus_NO_RESIZE=1 可以关掉它。
+    const bool resize_before_render = (std::getenv("Daedalus_NO_RESIZE") == nullptr);
 
     Daedalus::RHI::DeviceDesc device_desc;
     device_desc.api = api;
@@ -141,13 +157,51 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
         return 1;
     }
 
+    bool resized = false;
+
+    // ── 零尺寸的交换链必须被拒绝（两个后端）──────────────────────
+    //
+    // 【为什么要主动打这一次】D3D12 的创建路径本轮才补上这条检查
+    // （Vulkan 侧一直有，D3D12 自己的 resize 路径也一直有），
+    // 而正常的调用方不会传 0 —— 不主动触发的话它没有调用点。
+    //
+    // 【这条断言在本机**不可证伪**，必须说清楚】
+    // 把 D3D12 那条新检查注入掉之后实测：`CreateSwapChainForHwnd`
+    // **自己就失败了**（0x80070005 / E_ACCESSDENIED），句柄照样无效，
+    // 于是这条断言照样报 ok —— 探针的 Step 失败数保持在 0。
+    //
+    // 所以这条断言守的是"两个后端语义一致"（都返回无效句柄），
+    // 而**真正的判据是日志里的那句 "zero extent"** —— 验收脚本查的是它，
+    // 因为它才是"我们的检查真的跑了"的证据。
+    // 我一开始以为这条检查拦下了一个"本来会静默成功"的调用，那是错的。
+    {
+        std::fprintf(stderr,
+                     "[swapchain-probe] the next backend message MUST be a refusal "
+                     "(expected, NOT a failure): zero-extent swap chain\n");
+        Daedalus::RHI::SwapChainDesc zero_desc = swap_desc;
+        zero_desc.width = 0;
+        zero_desc.height = 0;
+        const Daedalus::RHI::SwapChainHandle zero_chain = device->CreateSwapChain(zero_desc);
+        if (!Step(!zero_chain.IsValid(), "a zero-extent swap chain yields an invalid handle"))
+        {
+            Daedalus::RHI::Device::Destroy(device);
+            window->ShutdownSystem();
+            return 1;
+        }
+    }
+
     // ── 渲染若干帧 ────────────────────────────────────────────────
     if (resize_before_render)
     {
-        std::fprintf(stderr, "[swapchain-probe] DIAGNOSTIC: resize before any rendering\n");
+        std::fprintf(stderr, "[swapchain-probe] resize before any rendering: 640x360 -> 800x450\n");
         std::fflush(stderr);
         device->ResizeSwapChain(swap_chain, 800, 450);
-        std::fprintf(stderr, "[swapchain-probe] DIAGNOSTIC: resize before render returned\n");
+        resized = true;
+        // 【这里没有断言 —— 而且这是有意的】
+        // "resize 成功了没有"在下一步才有可判定的证据（后备缓冲能不能用、
+        // 有没有泄漏）。在调用点立刻写一句"返回了"是没有信息量的：
+        // 崩溃会让进程直接消失，不需要断言来告诉我们。
+        std::fprintf(stderr, "[swapchain-probe] resize returned\n");
         std::fflush(stderr);
     }
 
@@ -240,18 +294,103 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     // （DirectX-Graphics-Samples 的 D3D12HelloTriangle 有 resize 路径），
     // 差异点就是答案。大概率出在"我们自己的对象持有后备缓冲引用"这一侧，
     // 而不是 DXGI 侧。
+    // ── resize（渲染之后）─────────────────────────────────────────
+    //
+    // 【默认跳过，用环境变量开启】Daedalus_RESIZE=1
+    //
+    // 【注意：渲染**之前**的那次 resize 现在默认就跑了，见上面】
+    // 本轮做了一次二分实验，把问题切成了两半，结果很干净：
+    //
+    //     渲染之前 resize   -> **两个后端都成功**
+    //     渲染之后 resize   -> D3D12 崩在 ResizeBuffers 内部
+    //
+    // 所以"resize 这套逻辑"本身是好的，坏的是"提交过命令之后再 resize"。
+    // 既然好的那一半是好的，它就不该继续躲在开关后面 —— 它现在是默认路径，
+    // 而且带两条真会失败的断言（能用、不泄漏）。
+    //
+    // ── 坏的那一半：D3D12 渲染后 resize ───────────────────────────
+    //
+    // 症状：ResizeBuffers 内部直接终止进程，退出码 0x0000087D，
+    // 没有任何可读的错误信息（调试层的消息队列也来不及读）。
+    //
+    // 【本轮新拿到的证据 —— 它推翻了此前一直追的那个假设】
+    //
+    // 这个文件里原本写着"大概率出在我们自己的对象持有后备缓冲引用这一侧"，
+    // 并列了五种已排除的尝试。本轮没有再猜第六次，而是**把引用数直接量出来**：
+    // 在 ResizeBuffers 之前对每个后备缓冲 GetBuffer + AddRef + Release，
+    // 打印计数。结果：
+    //
+    //     back_buffer[0..2] refcount = 2   （三个完全一致）
+    //     渲染之前那次 resize 同样是 2，而**它不崩**
+    //
+    // 也就是说 2 就是干净基线（GetBuffer 的一次 + AddRef 的一次），
+    // 而且**渲染前后计数没有任何差别** —— "引用没释放"这个方向是错的。
+    // 关掉调试层跑，一样崩；换可见窗口跑，一样崩；都是 2173。
+    //
+    // 【所以下一步该往哪儿查】
+    // 引用计数排除了之后，剩下的方向是"DXGI 自己的状态"：
+    // 最后一次 Present 与 ResizeBuffers 之间的时序、以及
+    // 交换链的 flags 是否与创建时一致。
+    //
+    // 【时序那一条本轮已经证伪】见下面 Daedalus_RESIZE_SLEEP 那段：
+    // 1 秒等待无效，所以"再等一会儿"不成立。
+    //
+    // 【完整记录已整理成一份文档，别再从头查一遍】
+    //     docs/known-issue-d3d12-resize.md
+    // 里面有：二分实验结果、引用计数的实测数字、
+    // **五条已证伪的假设**（含各自的实验），以及还没试过的三个方向
+    // （frame latency waitable object、flags 是否逐位一致、最小复现对照）。
     if (std::getenv("Daedalus_RESIZE") != nullptr)
     {
-        std::fprintf(stderr, "[swapchain-probe] calling ResizeSwapChain(800, 450)\n");
-        std::fflush(stderr);
-        device->ResizeSwapChain(swap_chain, 800, 450);
-        if (!Step(true, "ResizeSwapChain returned without crashing"))
+        // 【本轮新加的判据：帧栅栏覆盖不了 Present】
+        //
+        // ResizeSwapChain 第①步调用 WaitIdle()，而 WaitIdle 等的是
+        // **帧栅栏** —— 它保证命令队列执行完了，但 Present 是交换链上的
+        // 另一个操作，**不受那条栅栏覆盖**。而 ResizeBuffers 要求
+        // 所有 Present 都已经完成。
+        //
+        // 这条假设能解释此前所有观察：
+        //   * 渲染之前 resize 成功        -> 那时根本没有 Present 发生过
+        //   * 渲染之后崩                  -> 最后一个 Present 可能还没完成
+        //   * COM 引用计数两次都是 2       -> 呈现引擎的占用**不是 COM 引用**
+        //                                    所以量引用数永远量不到它
+        //   * 关掉调试层、换可见窗口都没用 -> 是 DXGI 自己的状态
+        //
+        // 【实测结论：这个假设是错的】
+        // 加了 1 秒等待之后**照样崩**（同样死在 ResizeBuffers 里面，
+        // 输出停在第二组 refcount 之后，没有任何后续行）。
+        // 1 秒远超一两个垂直同步周期，所以"等一等就好了"不成立 ——
+        // 不是"还差一点时间"，是那条路根本不通。
+        //
+        // 保留这个开关是为了让下一个人**不必重新做这个实验**：
+        // 它已经被做过，而且是否定的。
+        if (std::getenv("Daedalus_RESIZE_SLEEP") != nullptr)
         {
-            device->DestroySwapChain(swap_chain);
-            Daedalus::RHI::Device::Destroy(device);
-            window->ShutdownSystem();
-            return 1;
+            std::fprintf(stderr,
+                         "[swapchain-probe] sleeping 1000 ms before resize "
+                         "(this experiment was already run and it does NOT fix the crash)\n");
+            std::fflush(stderr);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
         }
+
+        // 【用 1024x576 而不是 800x450】
+        // 默认路径上渲染之前已经 resize 到 800x450 了；这里再用同一个尺寸
+        // 的话，"resize 到底有没有发生"就看不出来。换一个尺寸之后，
+        // 后备缓冲的尺寸变化本身就证明这一次真的执行了。
+        std::fprintf(stderr, "[swapchain-probe] calling ResizeSwapChain(1024, 576)\n");
+        std::fflush(stderr);
+        device->ResizeSwapChain(swap_chain, 1024, 576);
+        resized = true;
+        // 【这里原来写的是 Step(true, "ResizeSwapChain returned without crashing")】
+        //
+        // 那**不是断言** —— Step 的第一个参数恒为 true，所以它永远不会失败。
+        // 一句永远为真的断言，与一句不存在的断言，后果完全一样：
+        // 即使 ResizeSwapChain 的函数体是空的，这行也照样报 ok。
+        //
+        // 删掉它，而不是把它改成一句废话。真正的判据在下面：
+        // resize 之后交换链还能不能用、旧的后备缓冲有没有泄漏。
+        std::fprintf(stderr, "[swapchain-probe] resize after rendering returned\n");
+        std::fflush(stderr);
     }
     else
     {
@@ -262,6 +401,21 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
 
     // resize 之后再渲染一帧，确认交换链确实还能用 ——
     // 只调 ResizeBuffers 而不验证后续渲染，等于没验证。
+    //
+    // 【这里原来是一句 Step(true, "rendered a frame after resize")】
+    // 与上面那处同样的毛病：恒为真。所以"resize 之后交换链还能不能用"
+    // 这件事，本项目从来没有被任何东西检验过。
+    //
+    // 现在换成两条真会失败的断言：
+    //   ① 后备缓冲仍然解析得出、尺寸非零 —— resize 之后拿不到可用缓冲，
+    //      正是"resize 做坏了"最直接的表现
+    //   ② 存活纹理数仍然是 3 —— 旧的后备缓冲必须真的被释放掉。
+    //      泄漏的后果是每 resize 一次多 3 张，而**画面看起来完全正常**。
+    uint32_t live_textures_after_resize = 0;
+    bool back_buffer_ok = false;
+    uint32_t bb_width = 0;
+    uint32_t bb_height = 0;
+
     device->BeginFrame();
     if (Daedalus::RHI::CommandList* cmd = device->GetCommandList())
     {
@@ -269,6 +423,11 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
         const Daedalus::RHI::TextureHandle back_buffer = device->GetCurrentBackBuffer(swap_chain);
         if (back_buffer.IsValid())
         {
+            const Daedalus::RHI::Device::TextureInfo info = device->GetTextureInfo(back_buffer);
+            back_buffer_ok = info.is_valid;
+            bb_width = info.width;
+            bb_height = info.height;
+
             cmd->Transition(back_buffer,
                             Daedalus::RHI::ResourceState::Present,
                             Daedalus::RHI::ResourceState::RenderTarget);
@@ -286,12 +445,69 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     }
     device->EndFrame();
 
-    if (!Step(true, "rendered a frame after resize"))
+    live_textures_after_resize = static_cast<uint32_t>(device->GetMemoryStats().live_texture_count);
+
+    std::fprintf(stderr,
+                 "[swapchain-probe] after resize: back buffer %ux%u, live_textures=%u, "
+                 "resized=%s\n",
+                 bb_width,
+                 bb_height,
+                 live_textures_after_resize,
+                 resized ? "yes" : "no");
+    std::fflush(stderr);
+
+    const bool frame_after_resize_ok = back_buffer_ok && bb_width > 0 && bb_height > 0;
+    if (!Step(frame_after_resize_ok,
+              "a frame renders after resize (the swap chain is still usable)"))
     {
         device->DestroySwapChain(swap_chain);
         Daedalus::RHI::Device::Destroy(device);
         window->ShutdownSystem();
         return 1;
+    }
+
+    // 【② 泄漏判据：口径与 render_pass_probe 一致】
+    // 后备缓冲住在纹理池里，所以一个活着的交换链恰好占 3 个纹理槽位。
+    // resize 若没有真的释放旧的后备缓冲，这里就是 6。
+    //
+    // 【只在真的 resize 过时断言】没 resize 的话这一条等于在断言
+    // "交换链刚建好时有 3 张"——那件事本来就不会错，算不上判据。
+    if (resized)
+    {
+        // 【可证伪性：已经证明，而且用的注入和第一次不一样】
+        //
+        // 第一次试的注入是"resize 时不释放旧的后备缓冲条目"。它**证伪不了**这一条：
+        // 不释放意味着 DXGI 仍看得到引用，于是 `ResizeBuffers` **自己就失败了** ——
+        // 探针在渲染循环里报 `GetCurrentBackBuffer invalid at frame 0`，
+        // 根本走不到下面。那次实验证明的是"不释放会连 resize 一起弄坏"，
+        // 而不是"这一条断言会失败"。
+        //
+        // 要单独证伪它，需要**只违反这一条**的注入：
+        //     D3D12TextureEntry* e = m_textures.Get(back_buffer);
+        //     if (e != nullptr) { e->resource.Reset(); }   // 丢引用，但保留槽位
+        // 也就是"引用放了（于是 ResizeBuffers 成功）、槽位没放（于是泄漏）"。
+        // 实测结果正是想要的：
+        //     rendered all frames without a hard failure   ok      <- 上游没坏
+        //     after resize: back buffer 800x450, live_textures=6   <- 泄漏了
+        //     a frame renders after resize                 ok      <- resize 成功
+        //     resize released the old back buffers        FAILED  <- 这一条被证伪
+        //
+        // 留这段话是因为它给出了一类断言的**正确验证方式**：
+        // 当一条断言位于另一条的下游时，破坏性的注入只会证明上游会失败。
+        // 要证明下游那条，注入必须只碰它。
+        if (!Step(live_textures_after_resize == 3,
+                  "resize released the old back buffers (live_textures stays 3, not 6)"))
+        {
+            device->DestroySwapChain(swap_chain);
+            Daedalus::RHI::Device::Destroy(device);
+            window->ShutdownSystem();
+            return 1;
+        }
+    }
+    else
+    {
+        std::fprintf(stderr,
+                     "[swapchain-probe] leak check SKIPPED (no resize happened in this run)\n");
     }
 
     // ── 销毁 ─────────────────────────────────────────────────────

@@ -70,6 +70,41 @@ void ReportMisuse(const char* where, const char* what)
         }())
 
 // ─────────────────────────────────────────────────────────────────────
+// 录制状态守卫
+// ─────────────────────────────────────────────────────────────────────
+//
+// 【它修的是一个已经存在的跨后端分歧，不是"补一行检查"】
+//
+// 加上它之前，两个后端对"没调 Begin() 就调用命令列表操作"的反应是：
+//     Vulkan  16 个会产生命令的操作里，14 个会报错
+//     D3D12   同样 16 个里，只有 2 个会报错
+// 也就是说同一段上层代码漏了 Begin()，在 Vulkan 上得到 14 条指名道姓的
+// 报错，在 D3D12 上最多得到一条调试层的泛泛提示 ——
+// **而关掉调试层之后一条都没有。**
+//
+// 这与 project 里其他几处"抽象层比 D3D12 更严"同源：Vulkan **不可能**
+// 在没开始录制的命令缓冲上发命令，所以抽象层只能取严的那一边。
+//
+// 【收进一个函数是为了让覆盖度可以被检查】
+// 16 处各写一遍的写法下，"第 17 个操作会不会被漏掉"只能靠人记住。
+// 收进一个函数之后，探针可以对着 16 个操作各调一次并数报错条数 ——
+// 漏掉任何一个，条数就对不上。
+//
+// 【措辞与 Vulkan 侧一致，而且这是可被机械检查的】
+// 两个后端对同一次误用给出同一句话，验收脚本才能只写一条匹配。
+// 共同的可匹配片段是 `<操作名> outside Begin/End`。
+bool D3D12CommandList::RequireRecording(const char* what)
+{
+    if (m_state != nullptr && m_state->is_open)
+    {
+        return true;
+    }
+    std::fprintf(
+        stderr, "[RHI][D3D12] %s: MISUSE: %s outside Begin/End\n", Daedalus_CMD_WHERE(), what);
+    return false;
+}
+
+// ─────────────────────────────────────────────────────────────────────
 // 录制边界
 // ─────────────────────────────────────────────────────────────────────
 void D3D12CommandList::Begin()
@@ -150,6 +185,24 @@ void D3D12CommandList::End()
     // （拷贝、独立清屏），那些在各自的函数里报。
     EndPassInternal("End()");
 
+    // 【忘记 EndEvent 的标记区也在这里收尾 —— 与 Vulkan 侧同样的处理】
+    //
+    // 这里既报一声也把计数清零。报的理由与 Vulkan 侧一致：
+    // 一个没关的标记区不报错，只是让后续的分组关系全错。
+    // （D3D12 目前不发真实标记，所以这一句的实际作用是让
+    //  "未配对的标记"在下一个 Begin/End 周期里不会继续累积。）
+    if (m_debug_label_depth > 0)
+    {
+        // 措辞与 Vulkan 侧刻意一致（见 vulkan_command_list.cpp 的说明）。
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: %u debug label(s) still open when the command list ended "
+                     "-- depth reset. An unclosed label makes every later draw appear under its "
+                     "name in a capture.\n",
+                     Daedalus_CMD_WHERE(),
+                     m_debug_label_depth);
+        m_debug_label_depth = 0;
+    }
+
     const HRESULT hr = m_list->Close();
     if (FAILED(hr))
     {
@@ -178,6 +231,11 @@ void D3D12CommandList::End()
 // ─────────────────────────────────────────────────────────────────────
 void D3D12CommandList::Transition(TextureHandle texture, ResourceState before, ResourceState after)
 {
+    if (!RequireRecording("Transition(texture)"))
+    {
+        return;
+    }
+
     ID3D12Resource* resource = m_device->ResolveResource(texture);
     if (resource == nullptr)
     {
@@ -246,6 +304,11 @@ void D3D12CommandList::Transition(TextureHandle texture, ResourceState before, R
 
 void D3D12CommandList::Transition(BufferHandle buffer, ResourceState before, ResourceState after)
 {
+    if (!RequireRecording("Transition(buffer)"))
+    {
+        return;
+    }
+
     ID3D12Resource* resource = m_device->ResolveResource(buffer);
     if (resource == nullptr)
     {
@@ -323,6 +386,11 @@ void D3D12CommandList::Transition(BufferHandle buffer, ResourceState before, Res
 // ─────────────────────────────────────────────────────────────────────
 void D3D12CommandList::SetPipelineLayout(PipelineLayoutHandle layout)
 {
+    if (!RequireRecording("SetPipelineLayout"))
+    {
+        return;
+    }
+
     D3D12PipelineLayoutEntry* entry = m_device->GetPipelineLayoutEntry(layout);
     if (entry == nullptr)
     {
@@ -339,6 +407,11 @@ void D3D12CommandList::SetPipelineLayout(PipelineLayoutHandle layout)
 
 void D3D12CommandList::SetPipeline(PipelineHandle pipeline)
 {
+    if (!RequireRecording("SetPipeline"))
+    {
+        return;
+    }
+
     D3D12PipelineEntry* entry = m_device->GetPipelineEntry(pipeline);
     if (entry == nullptr)
     {
@@ -353,6 +426,31 @@ void D3D12CommandList::SetPipeline(PipelineHandle pipeline)
         entry->first_used_frame = m_device->GetAbsoluteFrame();
     }
 
+    // 【换了 PSO 但 layout 不同 —— Vulkan 侧一直报，D3D12 侧一直不报】
+    //
+    // 与 Vulkan 那一条是**同一个条件、同一段理由**（见 vulkan_command_list.cpp）：
+    // 抽象层承诺"layout 与 pipeline 独立，换 PSO 不作废已绑定的 set"。
+    // 而 D3D12 的 root signature 是 PSO 的一部分 —— 一旦 PSO 换成了
+    // 另一个 layout 的，之前按旧 layout 下标设的 root 参数就会被
+    // **按新 layout 解释**，描述符落进错误的槽位。
+    //
+    // 这一步在 D3D12 上不报错（调试层会报 "the root signature does not
+    // match the PSO"，release 下不会），所以差的正是这一句提示。
+    //
+    // 【为什么是提示而不是拒绝】与 Vulkan 侧同一个判断：多数情况下调用方
+    // 是成对设的，报出来是为了让人发现"我换了 PSO 却忘了重设 layout"，
+    // 而不是把一个能跑的组合拦死。
+    if (m_current_layout.IsValid() && entry->layout != m_current_layout)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: SetPipeline: this PSO uses a different pipeline layout "
+                     "than the one currently bound. The root signature set on the command list "
+                     "comes from the layout, but the PSO carries its own -- root arguments set "
+                     "before this call are reinterpreted against the PSO's layout. Rebind the "
+                     "layout and the descriptor sets after this call.\n",
+                     Daedalus_CMD_WHERE());
+    }
+
     m_list->SetPipelineState(entry->pipeline_state.Get());
 
     // 【注意这里没有"作废已绑定的 set"】
@@ -363,11 +461,38 @@ void D3D12CommandList::SetPipeline(PipelineHandle pipeline)
 
 void D3D12CommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
 {
+    if (!RequireRecording("SetBindGroup"))
+    {
+        return;
+    }
+
     D3D12BindGroupEntry* entry = m_device->GetBindGroupEntry(group);
     if (entry == nullptr)
     {
         std::fprintf(
             stderr, "[RHI][D3D12] %s: SetBindGroup on an invalid handle\n", Daedalus_CMD_WHERE());
+        return;
+    }
+
+    // 【绑错 set：Vulkan 侧一直检查，D3D12 侧一直没有】
+    //
+    // 这个函数结尾的注释自己写着："少绑一张表、或者**绑错 set** 的表现都是
+    // '着色器读到垃圾'，而不是报错。所以上面那两处错误检查是这个函数里
+    // 唯一的安全网。" —— 而那张安全网缺了这一格。
+    //
+    // 具体后果：把一个为 set 2 创建的 BindGroup 绑到 set 0，D3D12 会把
+    // set 2 的**描述符表地址**填进 set 0 的 root parameter。每一步都合法，
+    // 所以不报错；着色器从错误的表里取数据，画面表现为"材质串了"。
+    // Vulkan 侧有 `entry->set != set`，行为是拒绝。
+    if (entry->set != set)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: SetBindGroup: this bind group was created for set %u but is "
+                     "being bound as set %u. Its descriptor tables would land in the wrong root "
+                     "parameter, which D3D12 accepts without complaint.\n",
+                     Daedalus_CMD_WHERE(),
+                     entry->set,
+                     set);
         return;
     }
 
@@ -478,6 +603,11 @@ void D3D12CommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
 
 void D3D12CommandList::SetPushConstants(const void* data, uint32_t size)
 {
+    if (!RequireRecording("SetPushConstants"))
+    {
+        return;
+    }
+
     if (data == nullptr || size == 0)
     {
         return;
@@ -493,6 +623,41 @@ void D3D12CommandList::SetPushConstants(const void* data, uint32_t size)
 
     // root constants 以 32 位为单位。size 必须是 4 的倍数 ——
     // CreatePipelineLayout 已经校验过，这里再兜一次底。
+    //
+    // 【上面那句"再兜一次底"曾经是假的：这里当时没有任何检查】
+    // 实际写的是 `const uint32_t num32 = size / 4;` —— 整数除法**静默截断**。
+    // 传 6 字节会写进 1 个常量（4 字节），剩下 2 字节无声无息地消失；
+    // 而 Vulkan 侧对同一个调用是**拒绝**的（`(size % 4) != 0`）。
+    //
+    // 这与本轮在 CopyBuffer 上发现的是同一个子模式：
+    // **注释声称有一条检查，而代码里没有。**
+    // 一句"这里已经校验过"比没有注释更坏 —— 它让读的人停止怀疑。
+    if ((size % 4) != 0)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: SetPushConstants: size %u is not a multiple of 4. "
+                     "D3D12 root constants are 32-bit, so a non-multiple would be silently "
+                     "truncated (size/4).\n",
+                     Daedalus_CMD_WHERE(),
+                     size);
+        return;
+    }
+
+    // 【超长推送也必须拦】Vulkan 侧一直有这一条，D3D12 侧一直没有。
+    // 往 root parameter 里塞比它声明更多的常量，调试层会报（release 下不会），
+    // 而 Vulkan 是硬错误。两个后端一致地拒绝。
+    D3D12PipelineLayoutEntry* push_layout = m_device->GetPipelineLayoutEntry(m_current_layout);
+    if (push_layout != nullptr && size > push_layout->push_constant_size)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: SetPushConstants: %u bytes exceeds the bound layout's "
+                     "push constant range (%u bytes)\n",
+                     Daedalus_CMD_WHERE(),
+                     size,
+                     push_layout->push_constant_size);
+        return;
+    }
+
     const uint32_t num32 = size / 4;
     m_list->SetGraphicsRoot32BitConstants(m_push_constant_index, num32, data, 0);
 }
@@ -502,6 +667,11 @@ void D3D12CommandList::SetPushConstants(const void* data, uint32_t size)
 // ─────────────────────────────────────────────────────────────────────
 void D3D12CommandList::SetVertexBuffer(uint32_t slot, BufferHandle buffer, uint64_t offset)
 {
+    if (!RequireRecording("SetVertexBuffer"))
+    {
+        return;
+    }
+
     ID3D12Resource* resource = m_device->ResolveResource(buffer);
     D3D12BufferEntry* entry = m_device->GetBufferEntry(buffer);
     if (resource == nullptr || entry == nullptr)
@@ -512,17 +682,45 @@ void D3D12CommandList::SetVertexBuffer(uint32_t slot, BufferHandle buffer, uint6
         return;
     }
 
+    // 【缺陷 34：这里原来是"只提示、照样绑定"，而 Vulkan 是硬错误】
+    //
+    // 同一次误用，D3D12 会把缓冲绑上去（然后画出乱七八糟的形状），
+    // Vulkan 直接拒绝绑定 —— 两个后端给出**两张不同的图**。
+    //
+    // 方向是确定的，不是二选一：Vulkan 侧的 VkBuffer 没有
+    // VK_BUFFER_USAGE_VERTEX_BUFFER_BIT 时，vkCmdBindVertexBuffers
+    // 本身就是一条校验错误 —— 它**做不到**宽松。所以抽象层只能取严的
+    // 那一边。（同族的道理在 project 里出现过多次：只要有一个后端
+    // 表达不了宽松行为，宽松就不是抽象层能承诺的东西。）
     if (!HasFlag(entry->usage, BufferUsage::Vertex))
     {
-        // usage 不匹配是个真实错误：缓冲可能落在错误的堆上
-        // （例如 DEFAULT 堆的缓冲被当成顶点缓冲用其实没问题，
-        //  但 UPLOAD 堆的会被当成"每帧重写"从而更慢）。
-        // 不阻断，只提示 —— 因为 release 下它仍然能工作。
         std::fprintf(stderr,
-                     "[RHI][D3D12] %s: buffer '%s' is bound as a vertex buffer but its usage "
-                     "does not include BufferUsage::Vertex\n",
-                     Daedalus_CMD_WHERE(),
+                     "[RHI][D3D12] SetVertexBuffer: buffer '%s' was not created with "
+                     "BufferUsage::Vertex. Vulkan cannot bind such a buffer at all, so this is "
+                     "refused on both backends rather than being a D3D12-only warning. "
+                     "Not binding it.\n",
                      entry->name.c_str());
+        return;
+    }
+
+    // 【缺陷 33：这一行以前没有下界检查，会无符号下溢】
+    //
+    // `entry->size - offset` 在 offset > size 时得到一个巨大的数，
+    // 而下面的 SizeInBytes 是"这个 view 有多长"。给一个超过资源实际
+    // 长度的值，调试层会报，release 下则可能读到资源之外。
+    //
+    // Vulkan 侧本来就有这个检查（那边越界同样报错），也就是说
+    // **同一段越界代码只在 D3D12 上静默** —— 这正是"两个后端不一致"
+    // 里最难发现的一类：出问题的那一边是安静的那一边。
+    if (offset >= entry->size)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] SetVertexBuffer: offset %llu is past the end of buffer '%s' "
+                     "(%llu bytes)\n",
+                     static_cast<unsigned long long>(offset),
+                     entry->name.c_str(),
+                     static_cast<unsigned long long>(entry->size));
+        return;
     }
 
     D3D12_VERTEX_BUFFER_VIEW view{};
@@ -539,12 +737,45 @@ void D3D12CommandList::SetVertexBuffer(uint32_t slot, BufferHandle buffer, uint6
 
 void D3D12CommandList::SetIndexBuffer(BufferHandle buffer, uint64_t offset, bool index32)
 {
+    if (!RequireRecording("SetIndexBuffer"))
+    {
+        return;
+    }
+
     ID3D12Resource* resource = m_device->ResolveResource(buffer);
     D3D12BufferEntry* entry = m_device->GetBufferEntry(buffer);
     if (resource == nullptr || entry == nullptr)
     {
         std::fprintf(
             stderr, "[RHI][D3D12] %s: SetIndexBuffer on an invalid handle\n", Daedalus_CMD_WHERE());
+        return;
+    }
+
+    // 【缺陷 34：这个函数以前**完全没有** usage 检查】
+    // 顶点缓冲那边至少还提示了一句，这里连提示都没有。
+    // 与 SetVertexBuffer 同一处改动、同一个理由：Vulkan 做不到宽松，
+    // 所以两个后端一致地拒绝。
+    if (!HasFlag(entry->usage, BufferUsage::Index))
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] SetIndexBuffer: buffer '%s' was not created with "
+                     "BufferUsage::Index. Vulkan cannot bind such a buffer at all, so this is "
+                     "refused on both backends rather than being a D3D12-only warning. "
+                     "Not binding it.\n",
+                     entry->name.c_str());
+        return;
+    }
+
+    // 【缺陷 33：与 SetVertexBuffer 同一处下溢】
+    // `entry->size - offset` 在 offset > size 时下溢。见上面的说明。
+    if (offset >= entry->size)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] SetIndexBuffer: offset %llu is past the end of buffer '%s' "
+                     "(%llu bytes)\n",
+                     static_cast<unsigned long long>(offset),
+                     entry->name.c_str(),
+                     static_cast<unsigned long long>(entry->size));
         return;
     }
 
@@ -571,6 +802,11 @@ void D3D12CommandList::SetIndexBuffer(BufferHandle buffer, uint64_t offset, bool
 // ─────────────────────────────────────────────────────────────────────
 void D3D12CommandList::Draw(uint32_t vertex_count, uint32_t first_vertex)
 {
+    if (!RequireRecording("Draw"))
+    {
+        return;
+    }
+
     if (vertex_count == 0)
     {
         return;
@@ -582,6 +818,11 @@ void D3D12CommandList::Draw(uint32_t vertex_count, uint32_t first_vertex)
 
 void D3D12CommandList::DrawIndexed(uint32_t index_count, uint32_t first_index, int32_t base_vertex)
 {
+    if (!RequireRecording("DrawIndexed"))
+    {
+        return;
+    }
+
     if (index_count == 0)
     {
         return;
@@ -783,11 +1024,12 @@ void D3D12CommandList::BindAttachments(const RenderTargets& targets)
 
 void D3D12CommandList::SetRenderTargets(const RenderTargets& targets)
 {
-    if (!m_state || !m_state->is_open)
+    // 【这处守卫原来是自己写的一遍，现在走统一的 RequireRecording】
+    // 行为不变（同样是 MISUSE 报错），但措辞变成与 Vulkan 一致的
+    // "SetRenderTargets outside Begin/End"，于是验收脚本可以用一条匹配
+    // 同时覆盖两个后端 —— 而覆盖度本身也变成可数的。
+    if (!RequireRecording("SetRenderTargets"))
     {
-        // SetRenderTargets 之前必须已经 Begin()。D3D12 上不 Begin 就设目标
-        // 会直接失败，但报错信息不会提到"你忘了 Begin"。
-        ReportMisuse(Daedalus_CMD_WHERE(), "SetRenderTargets without Begin()");
         return;
     }
 
@@ -871,6 +1113,11 @@ void D3D12CommandList::SetRenderTargets(const RenderTargets& targets)
 
 void D3D12CommandList::ClearRenderTarget(TextureHandle color, const float rgba[4])
 {
+    if (!RequireRecording("ClearRenderTarget"))
+    {
+        return;
+    }
+
     // ── 两条硬性约束，必须在动手之前检查 ─────────────────────────
     //
     // 1) 不能在 pass 内调用。Vulkan 上"pass 内清整张纹理"无法表达
@@ -919,6 +1166,11 @@ void D3D12CommandList::ClearRenderTarget(TextureHandle color, const float rgba[4
 
 void D3D12CommandList::ClearDepth(TextureHandle depth, float value, uint8_t stencil)
 {
+    if (!RequireRecording("ClearDepth"))
+    {
+        return;
+    }
+
     if (m_in_pass)
     {
         std::fprintf(stderr,
@@ -957,6 +1209,11 @@ void D3D12CommandList::ClearDepth(TextureHandle depth, float value, uint8_t sten
 // ─────────────────────────────────────────────────────────────────────
 void D3D12CommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const BufferCopy& region)
 {
+    if (!RequireRecording("CopyBuffer"))
+    {
+        return;
+    }
+
     // 【为什么拷贝不能在 pass 内】
     // Vulkan 明确规定：渲染 pass 进行中不得执行任何拷贝命令
     // （vkCmdCopyBuffer 的 VUID 里写明 "outside of a render pass instance"）。
@@ -981,6 +1238,58 @@ void D3D12CommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const Buff
     {
         std::fprintf(
             stderr, "[RHI][D3D12] %s: CopyBuffer on an invalid handle\n", Daedalus_CMD_WHERE());
+        return;
+    }
+
+    // ── 下面两条检查，Vulkan 侧一直有，D3D12 侧一直没有 ──────────
+    //
+    // 这与前一轮在 CopyTextureToBuffer 上发现的是**同一个缺陷类**：
+    // 同一个检查只在两个后端中的一个上写了。这里更糟一点 ——
+    // Vulkan 侧的注释写着"【与 D3D12 侧同一个判断】"，
+    // **而 D3D12 侧根本没有那个判断**。一条描述不存在的检查的注释，
+    // 比没有注释更坏：读的人会据此认为两边一致。
+    //
+    // 【查法】把两个后端的同名函数**并排读，逐个检查对一遍** ——
+    // 只对"形状"（参数、调用顺序）是不够的，漏掉的恰恰是检查。
+    D3D12BufferEntry* dst_entry = m_device->GetBufferEntry(dst);
+    D3D12BufferEntry* src_entry = m_device->GetBufferEntry(src);
+    if (dst_entry == nullptr || src_entry == nullptr)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: CopyBuffer -- a handle resolved but has no entry\n",
+                     Daedalus_CMD_WHERE());
+        return;
+    }
+
+    if (region.size == 0)
+    {
+        // 零字节拷贝是调用方的错误。放行的话它在 D3D12 上什么也不做，
+        // 而调用方以为拷贝做了 —— 与 Vulkan 侧的判断一致。
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: CopyBuffer: size is 0 (nothing would be copied)\n",
+                     Daedalus_CMD_WHERE());
+        return;
+    }
+
+    // 【范围检查：抽象层不做，但两个后端都做了】
+    // 越界拷贝在 D3D12 上由调试层报（release 下没有），在 Vulkan 上是
+    // VUID-vkCmdCopyBuffer-srcOffset-00113 一类的校验错误。
+    // 自己检查的好处是能指出**是哪个缓冲、越界多少**，而调试层/校验层
+    // 只会给一个句柄。两个后端的措辞也保持一致。
+    if (region.src_offset + region.size > src_entry->size ||
+        region.dst_offset + region.size > dst_entry->size)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: CopyBuffer('%s' -> '%s'): %llu bytes at src+%llu / dst+%llu "
+                     "runs past the end (src=%llu bytes, dst=%llu bytes)\n",
+                     Daedalus_CMD_WHERE(),
+                     src_entry->name.c_str(),
+                     dst_entry->name.c_str(),
+                     static_cast<unsigned long long>(region.size),
+                     static_cast<unsigned long long>(region.src_offset),
+                     static_cast<unsigned long long>(region.dst_offset),
+                     static_cast<unsigned long long>(src_entry->size),
+                     static_cast<unsigned long long>(dst_entry->size));
         return;
     }
 
@@ -1022,7 +1331,7 @@ void D3D12CommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const Buff
 // ─────────────────────────────────────────────────────────────────────
 namespace
 {
-uint32_t ComputeReadbackRowPitch(const TextureCopy& region, DXGI_FORMAT format, const char* where)
+uint32_t ComputeReadbackRowPitch(const TextureCopy& region, TextureFormat format, const char* where)
 {
     if (region.desired_row_pitch != 0)
     {
@@ -1044,29 +1353,31 @@ uint32_t ComputeReadbackRowPitch(const TextureCopy& region, DXGI_FORMAT format, 
     }
 
     // 紧凑行距 -> 向上取整到 256
-    uint32_t bytes_per_pixel = 4;
-    switch (format)
+    //
+    // 【这里原来抄了一张自己的格式表，而它对若干格式是错的】
+    //
+    // 改之前是本文件内一张手写的 switch：R16G16_FLOAT 与 R32G32B32_FLOAT
+    // **根本没有 case**，落到 default 分支报错返回 0；而 D3D12 明明支持
+    // 这两种格式，也就是说同一张纹理"能创建、能画"，但读不回来。
+    //
+    // 现在改走公共层的 GetFormatByteSize —— 那张表覆盖了 TextureFormat
+    // 的**每一个**枚举值，而且它一直在那里、一直零调用点。
+    //
+    // 【为什么参数从 DXGI_FORMAT 换成了 TextureFormat】
+    // 因为共用的表是按抽象层格式写的。而两个调用点本来就能拿到 RHI 句柄，
+    // 再往上一层的 TextureDesc 里就有 format —— 拿 DXGI 反查回 RHI
+    // 只会再引入一张反向表，那是同一个缺陷的第二次机会。
+    const uint32_t bytes_per_pixel = GetFormatByteSize(format);
+    if (bytes_per_pixel == 0)
     {
-        case DXGI_FORMAT_R8_UNORM: bytes_per_pixel = 1; break;
-        case DXGI_FORMAT_R16_FLOAT: bytes_per_pixel = 2; break;
-        case DXGI_FORMAT_R8G8B8A8_UNORM:
-        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-        case DXGI_FORMAT_B8G8R8A8_UNORM:
-        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-        case DXGI_FORMAT_R32_FLOAT:
-        case DXGI_FORMAT_D32_FLOAT: bytes_per_pixel = 4; break;
-        case DXGI_FORMAT_R16G16B16A16_FLOAT:
-        case DXGI_FORMAT_R32G32_FLOAT: bytes_per_pixel = 8; break;
-        case DXGI_FORMAT_R32G32B32A32_FLOAT: bytes_per_pixel = 16; break;
-        default:
-            // 【不要静默用一个猜测值】未知格式意味着我们不知道该按几字节
-            // 跨行，猜错的表现是解出一堆错位的像素而不报错。
-            std::fprintf(stderr,
-                         "[RHI][D3D12] %s: cannot compute a row pitch for DXGI_FORMAT %d -- "
-                         "add it to ComputeReadbackRowPitch.\n",
-                         where,
-                         static_cast<int>(format));
-            return 0;
+        // 【不要静默用一个猜测值】未知格式意味着我们不知道该按几字节
+        // 跨行，猜错的表现是解出一堆错位的像素而不报错。
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: cannot compute a row pitch for texture format %d -- "
+                     "it has no defined byte size.\n",
+                     where,
+                     static_cast<int>(format));
+        return 0;
     }
 
     const uint32_t tight = region.width * bytes_per_pixel;
@@ -1092,7 +1403,17 @@ TextureCopyRequirements D3D12Device::QueryTextureCopyRequirements(const TextureC
     }
 
     const D3D12_RESOURCE_DESC src_desc = src_resource->GetDesc();
-    requirements.row_pitch = ComputeReadbackRowPitch(region, src_desc.Format, Daedalus_CMD_WHERE());
+    (void)src_desc;
+    // 【格式从 RHI 侧取，不从 DXGI 反查】
+    // 共用的字节数表是按 TextureFormat 写的。见 ComputeReadbackRowPitch 的说明。
+    //
+    // 【这里不能写 m_device->GetTextureInfo】
+    // 本函数是 D3D12Device 的方法，所以 m_device 是它自己的
+    // `ComPtr<ID3D12Device>`（原生设备），不是 RHI 的 Device ——
+    // 写出来就是 "'GetTextureInfo': is not a member of 'ID3D12Device'"。
+    // 直接调本类的 GetTextureInfo 即可。
+    requirements.row_pitch = ComputeReadbackRowPitch(
+        region, GetTextureInfo(region.texture).format, Daedalus_CMD_WHERE());
     if (requirements.row_pitch == 0)
     {
         return requirements;
@@ -1104,6 +1425,11 @@ TextureCopyRequirements D3D12Device::QueryTextureCopyRequirements(const TextureC
 
 void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
 {
+    if (!RequireRecording("CopyTextureToBuffer"))
+    {
+        return;
+    }
+
     if (m_in_pass)
     {
         std::fprintf(stderr,
@@ -1156,9 +1482,10 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
     }
 
     const D3D12_RESOURCE_DESC src_desc = src_resource->GetDesc();
+    (void)src_desc;
 
-    const uint32_t row_pitch =
-        ComputeReadbackRowPitch(region, src_desc.Format, Daedalus_CMD_WHERE());
+    const uint32_t row_pitch = ComputeReadbackRowPitch(
+        region, m_device->GetTextureInfo(region.texture).format, Daedalus_CMD_WHERE());
     if (row_pitch == 0)
     {
         return;
@@ -1184,6 +1511,37 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
     // 【把实际用的行距记下来，供 MapBuffer 回报给调用方】
     // 见 d3d12_buffer.cpp —— MappedBuffer::row_pitch 曾经永远是 0。
     m_device->SetReadbackRowPitch(region.dst_buffer, row_pitch);
+
+    // ── dst_offset 的对齐要求 ────────────────────────────────────
+    //
+    // D3D12 要求 D3D12_TEXTURE_COPY_LOCATION 的 PlacedFootprint.Offset
+    // 是 **512**（D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT）的倍数。
+    //
+    // 【为什么这里必须自己检查，不能等调试层】
+    // 因为**两个后端的数值差了 128 倍**：
+    //     D3D12   512
+    //     Vulkan    4      （VkBufferImageCopy::bufferOffset 是 4 的倍数）
+    // 也就是说 dst_offset = 256 这种值在 Vulkan 上完全合法、在 D3D12 上非法。
+    // 不检查的后果是同一段调用代码"在一个后端上能跑"，而报错来自调试层
+    // （release 下连那句都没有）。
+    //
+    // 【为什么没有做成公共层的常量】
+    // 那需要往 TextureCopyRequirements 里加一个字段 —— 属于接口改动。
+    // 现在的做法是**两侧各自按自己的规则拒绝，并把数字写进报错**，
+    // 于是调用方一眼能知道该改成什么。建议记在
+    // docs/ue-and-modern-api-correspondence.md 的未决项里（暴露对齐要求）。
+    if ((region.dst_offset % 512u) != 0)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: dst_offset %llu is not a multiple of %u "
+                     "(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT). Note that Vulkan only requires "
+                     "4, so this offset would work there -- that is exactly why it is checked "
+                     "here rather than left to the debug layer.\n",
+                     Daedalus_CMD_WHERE(),
+                     static_cast<unsigned long long>(region.dst_offset),
+                     D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        return;
+    }
 
     D3D12_TEXTURE_COPY_LOCATION dst{};
     dst.pResource = dst_resource;
@@ -1218,18 +1576,88 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
 // ─────────────────────────────────────────────────────────────────────
 // 调试标记
 // ─────────────────────────────────────────────────────────────────────
+//
+// 【D3D12 这边为什么只记账、不发标记 —— 这不是偷懒，是查证过后的结论】
+//
+// `ID3D12GraphicsCommandList::BeginEvent` 的签名是
+//     void BeginEvent(UINT Metadata, const void* pData, UINT Size);
+// 三个参数在官方文档里全部标注为 "Internal"，并且原文写着：
+//
+//     "Not intended to be called directly. Use the PIX event runtime to
+//      insert events into a command list. This is a support method used
+//      internally by the PIX event runtime."
+//     —— https://learn.microsoft.com/en-us/windows/win32/api/d3d12/
+//        nf-d3d12-id3d12graphicscommandlist-beginevent
+//
+// 也就是说 pData 指向的是一段**未公开的**事件二进制块，
+// 由 WinPIXEventRuntime 负责构造。要绕过它，只有三条路：
+//   1) 依赖 WinPIXEventRuntime（NuGet 包，本项目目前没有这个依赖）
+//   2) 自己构造那段 blob —— 那是在猜一个文档明确称为 Internal 的 ABI。
+//      猜错的后果不是编译失败，而是**在 PIX/RenderDoc 里显示成乱码或
+//      干脆不显示**，而我们没有任何自动手段能发现这件事。
+//   3) 不发标记（本选择）
+//
+// 选 3，因为它是唯一一个**不会让代码看起来比实际更能干**的选项。
+// 这与项目里那条已经反复出现的纪律是同一条：宁可让能力缺失可见，
+// 也不要让一个"看起来在工作"的实现留在那里。
+//
+// 【那为什么还要实现这两个函数，而不是留着 NotImplemented】
+// 因为它们有**一半是真的**，而且那一半可以验证：
+//   标记必须配对。D3D12 调试层不会为多出来的 EndEvent 报错，
+//   于是调用方多写一个 End，抓帧里从那里往后所有绘制都会跑到
+//   上一层分组里，而没有任何一处会告诉他。这个记账把那种误用
+//   变成一行明确的报错 —— 而它是**可以被证伪的**（多调一次 EndEvent
+//   就会看到那句话）。
+//
+// Vulkan 侧同名的两个函数会**真的**发出标记（那边有公开的
+// vkCmdBeginDebugUtilsLabelEXT）。于是同一个抽象调用在两个后端上
+// 的产出不同：Vulkan 能分组、D3D12 不能。**这是一个真实的、
+// 必须让使用者知道的不对称**，所以下面在第一次调用时打印一次说明。
 void D3D12CommandList::BeginEvent(const char* name)
 {
+    // 【只在第一次说明"标记不会出现在抓帧里"】
+    // 每次调用都打印会淹没日志 —— 而标记本来就是个高频调用。
+    // 这与 NotImplemented 的 32 次上限是同一个考虑。
+    static bool s_explained = false;
+    if (!s_explained)
+    {
+        s_explained = true;
+        std::fprintf(
+            stderr,
+            "[RHI][D3D12] BeginEvent/EndEvent: nesting is tracked and misuse is reported, "
+            "but no marker reaches PIX/RenderDoc -- the event blob format is "
+            "undocumented ('Internal') and WinPIXEventRuntime is not a dependency. "
+            "Vulkan does emit real markers. See d3d12_command_list.cpp for the options.\n");
+    }
+
+    // 【这处守卫原来是自己写的一遍，现在走统一的 RequireRecording】
+    // 报错由 RequireRecording 发出（措辞与 Vulkan 一致：
+    // "BeginEvent outside Begin/End"），这里只需要退出。
+    if (!RequireRecording("BeginEvent"))
+    {
+        return;
+    }
+
+    ++m_debug_label_depth;
+
+    // 【名字被接受但不使用 —— 显式写出来，而不是留着不吭声】
+    // 参数必须保留（它是 CommandList 接口的一部分，Vulkan 侧真的用它），
+    // 而在这里它确实无处可去。`(void)name;` 的作用是让下一个读代码的人
+    // 一眼看出"这是已知的、有意的"，而不是"这里是不是漏了一行"。
     (void)name;
-    // TODO(M2)：PIXBeginEvent(m_list, 0, ...) 或 ID3D12GraphicsCommandList::BeginEvent。
-    // 有了它，RenderDoc / PIX 里才能按名字看到每个 pass。
-    // 建议在 M3 出三角形时就补上 —— 它的收益是立即的。
-    NotImplemented(Daedalus_CMD_WHERE(), "BeginEvent");
 }
 
 void D3D12CommandList::EndEvent()
 {
-    NotImplemented(Daedalus_CMD_WHERE(), "EndEvent");
+    if (m_debug_label_depth == 0)
+    {
+        // 【自己报，因为 D3D12 调试层不报】
+        // 这是本函数存在的主要理由，见头文件里 m_debug_label_depth 的说明。
+        ReportMisuse(Daedalus_CMD_WHERE(), "EndEvent without a matching BeginEvent");
+        return;
+    }
+
+    --m_debug_label_depth;
 }
 
 // 【状态翻译表已移到 d3d12_translate.cpp】

@@ -470,6 +470,20 @@ int RunScene(const char* shader_output_dir,
                 object_count);
 
     const auto start_time = std::chrono::steady_clock::now();
+
+    // 【模拟时间的步长：动画由帧号驱动，不由墙上时钟驱动】
+    // 见循环里那段说明 —— 墙上时钟会让每次运行的图像都不同，
+    // 而"每次都不一样"的运行没法当基线，也没法跨后端比较。
+    //
+    // 【为什么是 1/200 而不是 1/60】
+    // 回读发生在第 600 帧，所以步长直接决定"读回来的是动画的哪一刻"：
+    //     1/60  -> t = 10.0 s，只有 4 种颜色可见（断言阈值恰好也是 4，零余量）
+    //     1/200 -> t =  3.0 s，6 种颜色都可见（阈值 4，留有余量）
+    // 这一条是量出来的，不是调的：断言 `distinct_hues >= 4` 在值恰好为 4 时
+    // **没有任何余量**，动画稍微一改就会翻红 —— 而那种翻红指向的是阈值，
+    // 不是被测的东西。选一个有余量的时刻，断言才在检验它想检验的性质。
+    constexpr double kSimulatedFrameSeconds = 1.0 / 200.0;
+
     uint32_t frame_index = 0;
     uint32_t frames_per_report = 60;
     double accumulated = 0.0;
@@ -487,6 +501,25 @@ int RunScene(const char* shader_output_dir,
         const auto now = std::chrono::steady_clock::now();
         const double elapsed = std::chrono::duration<double>(now - start_time).count();
 
+        // 【驱动动画的时间必须由帧号决定，不能用墙上时钟】
+        //
+        // 这一条是本轮实测出来的：加跨后端逐像素比较时，
+        // 场景的数字对不上（D3D12 28450 vs Vulkan 28503，差 53 像素）。
+        // 但**先做对照实验**才发现问题在探针而不是后端 ——
+        // 同一个后端连跑三次：28337 / 28414 / 28394。
+        // 也就是说本探针**每次运行渲染的图像都不一样**，
+        // 那个"53 像素的跨后端差异"其实是在比两张不同角度的图。
+        //
+        // 后果不是"看起来有点抖"，而是**这个探针的图像不可复现**：
+        //   * 两个后端没法逐像素比较
+        //   * 出现回归也测不出来 —— 每次的基线都不一样
+        // 一个每次输出都不同的探针，等于没有基线。
+        //
+        // 所以动画改用 frame_index 推出的固定步长。它仍然是动的
+        // （600 帧走完同样的时间跨度），但**每次运行完全一样**。
+        // 墙上时钟只留做 FPS 报告 —— 它不参与渲染，所以不影响复现性。
+        const double simulated_time = static_cast<double>(frame_index) * kSimulatedFrameSeconds;
+
         // 【这里原来有一次 device->WaitIdle()，已经去掉】
         //
         // 它是为了压住"写常量缓冲时 GPU 可能还在读同一块"的竞争 ——
@@ -502,7 +535,7 @@ int RunScene(const char* shader_output_dir,
 
         for (const SceneObject& object : objects)
         {
-            update_object(object, frame_slot, static_cast<float>(elapsed));
+            update_object(object, frame_slot, static_cast<float>(simulated_time));
         }
 
         device->BeginFrame();

@@ -291,6 +291,19 @@ bool VulkanDevice::SetupDebugMessenger(const DeviceDesc& desc)
     m_set_object_name_fn = reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
         vkGetInstanceProcAddr(m_instance, "vkSetDebugUtilsObjectNameEXT"));
 
+    // 【同一个扩展的另外两个函数指针，一起加载】
+    //
+    // 它们和命名函数是同一批：VK_EXT_debug_utils 一次启用就全都可用，
+    // 所以加载也放在一起 —— 分成两处加载的话，将来加一个"要用 label
+    // 的场景"时很容易只想起加一处。
+    //
+    // **注意这三个指针在没装校验层时全是 nullptr，而那不是错误。**
+    // 判空的责任在 Begin/EndDebugLabel 与 ApplyObjectName 里。
+    m_cmd_begin_label_fn = reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(
+        vkGetInstanceProcAddr(m_instance, "vkCmdBeginDebugUtilsLabelEXT"));
+    m_cmd_end_label_fn = reinterpret_cast<PFN_vkCmdEndDebugUtilsLabelEXT>(
+        vkGetInstanceProcAddr(m_instance, "vkCmdEndDebugUtilsLabelEXT"));
+
     if (!m_caps.debug_layer_enabled || m_instance == VK_NULL_HANDLE)
     {
         return true;  // 没开校验层就没有回调，这不是失败
@@ -882,25 +895,42 @@ Device* VulkanDevice::CreateInstance(const DeviceDesc& desc)
     //                         加上"顶点/索引缓冲绑定"
     //   加 Transition(buffer) + CopyBuffer
     //                      -> 去掉"buffer transitions"与"buffer-to-buffer copy"
+    //   加调试命名 + 调试标记（本轮）
+    //                      -> 去掉"debug markers"，**并发现它还多写了一条**
     //
     // 【上一次它就说错了一句】它把 CopyTextureToBuffer（回读）列在
     // NOT implemented 里，而那个功能早已实现并且 triangle 探针在用。
     // 一条把"能用"说成"不能用"的注释，与把"不能用"说成"能用"一样有害 ——
     // 两者都让读的人做出错误决定。
     //
-    // 【因此这一行有一条纪律】它必须与 vulkan_command_list.cpp 里剩下的
-    // NotImplemented(...) 调用点一一对应。而要核对就直接
-    // `grep NotImplemented vulkan/*.cpp` —— **那才是唯一的事实来源，
-    // 不是这段文字。** 一段靠自觉同步的说明迟早会不同步。
+    // 【而它这次又错了，错得更多 —— 这才是值得记下来的部分】
+    // 本轮加完调试标记之后，这一行写着三项：
+    //     user-level fences, standalone clear outside a pass, debug markers
+    // 而按下面这条纪律去查，真实剩下的只有**一项**：
+    //     grep NotImplemented vulkan/*.cpp   ->  只有 CreateFence 一处
+    // 也就是说 "standalone clear outside a pass"（ClearRenderTarget /
+    // ClearDepth，早已实现在 vulkan_command_list.cpp）与 "debug markers"
+    // 都是**假的未实现项**。
+    //
+    // 【教训不是"下次记得改"，而是"靠自觉同步的说明必然不同步"】
+    // 上面那条纪律本身是对的：唯一的事实来源是 grep 的结果，不是这段文字。
+    // 但把这句话写在注释里并不能阻止它第三次出错 —— 前两次也没有。
+    // 所以现在多了一条**机械检查**：验收脚本会数这一行里
+    // "NOT implemented = N item" 的 N，和 vulkan 目录下
+    // NotImplemented( 的真实调用点数比对，不相等就报错。
+    //   **一个必须靠人记住的规矩，等于没有规矩。**
+    //
+    // 【因此这一行的格式是有约束的，改它的时候要连格式一起守】
+    //   "NOT implemented = <N> item(s): ..." —— N 必须可以被机器读出来。
     std::fprintf(stderr,
                  "[RHI][Vulkan] NOTE: implemented = device, swapchain, frame lifecycle, command "
                  "recording (begin/end/transition for textures AND buffers/render targets/draw/"
                  "draw-indexed), buffers (incl. staging upload with a post-upload availability "
                  "barrier), buffer-to-buffer copy, vertex+index binding, textures (incl. staging "
                  "upload and creation-time layout), shaders, pipeline layouts, pipelines, bind "
-                 "groups, samplers, render-target readback, push constants. "
-                 "NOT implemented = user-level fences, standalone clear outside a pass, "
-                 "debug markers.\n");
+                 "groups, samplers, render-target readback, standalone clear outside a pass, push "
+                 "constants, debug naming, debug markers. "
+                 "NOT implemented = 1 item: user-level fences (CreateFence).\n");
     // 【注意上面没有列 "fences" 之外的 fence 相关项】
     // 帧内部的 fence（frame slot 的 in_flight、一次性提交的
     // one_time_fence）**是两个后端都实现了的**，而且帧循环依赖它们。
@@ -1275,17 +1305,149 @@ Device::MemoryStats VulkanDevice::GetMemoryStats() const
     return stats;
 }
 
-void VulkanDevice::SetObjectName(BufferHandle, const char*)
+// ─────────────────────────────────────────────────────────────────────
+// 调试命名
+// ─────────────────────────────────────────────────────────────────────
+//
+// 【这一节修的是一个跨后端分歧，而不只是"补上没写的函数"】
+//
+// 原始状态：
+//   * 公共层的 Device::SetObjectName 有三个重载，两个后端全是桩，
+//     而且**全仓库零调用点**。
+//   * 与此同时，每个 Create* 都已经把名字存进了池条目
+//     （entry.name = desc.debug_name ? ... : "<unnamed buffer>"）。
+//   * D3D12 在创建时就把 entry.name 交给 ID3D12Object::SetName 了。
+//   * Vulkan **没有任何一处**把 entry.name 交给 vkSetDebugUtilsObjectNameEXT ——
+//     唯一的转发点写在 SetObjectName(sampler) 里，而那个函数没人调。
+//
+// 净结果：同一个 desc.debug_name，在 D3D12 上是一个有名字的对象，
+// 在 Vulkan 上是一个**匿名对象，而名字就躺在内存里没人用**。
+// 抓一份 Vulkan 的 RenderDoc 帧，每个缓冲、纹理、管线都叫 unnamed。
+//
+// 【为什么这件事值得当成缺陷而不是"待办"】
+// 因为它的症状是"两个后端表现不一致"，而不是"功能缺失"。
+// 功能缺失会有人报错；不一致不会 —— 它只是让调试变难，
+// 而"调试变难"是最不容易被归因到具体某一行代码的那类问题。
+
+void VulkanDevice::ApplyObjectName(VkObjectType type,
+                                   uint64_t handle,
+                                   const std::string& name) const
 {
-    NotCreatedYet("SetObjectName(buffer)");
+    // 【三条早退，分别对应三种"没有名字可给"】
+    // 把三条写在一起的价值在于：读这一处就能知道"名字最终没生效"
+    // 一共有几种可能，而不是在六个调用点各猜一次。
+    if (m_set_object_name_fn == nullptr)
+    {
+        // 没启用 VK_EXT_debug_utils（通常是没装校验层）。
+        // **这不是错误，也不该报错** —— 名字的用途只是让人看懂抓帧。
+        return;
+    }
+    if (handle == 0)
+    {
+        // 对象还没创建出来。调用点不该走到这里，但真走到了也不该崩。
+        return;
+    }
+    if (name.empty())
+    {
+        return;
+    }
+
+    VkDebugUtilsObjectNameInfoEXT info{};
+    info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
+    info.objectType = type;
+    // 【objectHandle 是 uint64_t，而不是 VkBuffer/VkImage】
+    // 这是这个 API 唯一的"类型擦除"处：它靠 objectType 参数
+    // 重新解释这个整数。所以**objectType 传错不会编译报错，只会
+    // 让校验层报一句"Invalid VkXxx Object"** —— 而如果没装校验层，
+    // 连那句话都没有，调试工具里只会看到一个匿名的别的东西。
+    //
+    // 非 dispatchable 句柄（VkBuffer/VkImage/VkPipeline…）在 64 位下
+    // 本身就是指针，所以这个 reinterpret_cast 是标准做法。
+    info.objectHandle = handle;
+    info.pObjectName = name.c_str();
+    m_set_object_name_fn(m_device, &info);
 }
-void VulkanDevice::SetObjectName(TextureHandle, const char*)
+
+void VulkanDevice::SetObjectName(BufferHandle handle, const char* name)
 {
-    NotCreatedYet("SetObjectName(texture)");
+    VulkanBufferEntry* entry = m_buffers.Get(handle);
+    if (entry == nullptr)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] SetObjectName(buffer): invalid handle\n");
+        return;
+    }
+    // 【先改条目，再转发】
+    // 顺序反过来的话，一旦将来有人把 ApplyObjectName 改成异步的
+    // （比如攒到帧末统一提交），条目里的名字和实际生效的名字就会不同步。
+    // 让"记录"先于"对外生效"是一条便宜且永远成立的规则。
+    entry->name = name ? name : "";
+    ApplyObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(entry->buffer), entry->name);
 }
-void VulkanDevice::SetObjectName(PipelineHandle, const char*)
+
+void VulkanDevice::SetObjectName(TextureHandle handle, const char* name)
 {
-    NotCreatedYet("SetObjectName(pipeline)");
+    TextureMapEntry* tex = m_textures.Get(handle);
+    if (tex == nullptr)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] SetObjectName(texture): invalid handle\n");
+        return;
+    }
+    tex->name = name ? name : "";
+    ApplyObjectName(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(tex->image), tex->name);
+}
+
+void VulkanDevice::SetObjectName(PipelineHandle handle, const char* name)
+{
+    VulkanPipelineEntry* entry = m_pipelines.Get(handle);
+    if (entry == nullptr)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] SetObjectName(pipeline): invalid handle\n");
+        return;
+    }
+    entry->name = name ? name : "";
+    ApplyObjectName(
+        VK_OBJECT_TYPE_PIPELINE, reinterpret_cast<uint64_t>(entry->pipeline), entry->name);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 调试标记
+// ─────────────────────────────────────────────────────────────────────
+//
+// 【它与命名是同一件事的两半，值得放在一起读】
+//   命名  回答"这个对象是什么"      —— 抓帧时看资源列表
+//   标记  回答"这段时间在干什么"    —— 抓帧时看 pass 列表
+// 两者都只在装了调试工具时有意义，两者的函数指针都可能是 nullptr，
+// 所以两者都遵循"判空收在一处、调用方只表达意图"的写法。
+bool VulkanDevice::BeginDebugLabel(VkCommandBuffer buffer, const char* name) const
+{
+    if (m_cmd_begin_label_fn == nullptr || buffer == VK_NULL_HANDLE || name == nullptr)
+    {
+        return false;
+    }
+
+    VkDebugUtilsLabelEXT label{};
+    label.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
+    label.pLabelName = name;
+    // 颜色：RGBA。这里给一个中性的青色，只为在 RenderDoc 的
+    // 时间轴上比默认灰色好认。**它不是语义信息**，
+    // 所以不值得为它设计一套"按 pass 类型配色"的规则。
+    label.color[0] = 0.2f;
+    label.color[1] = 0.7f;
+    label.color[2] = 0.9f;
+    label.color[3] = 1.0f;
+
+    m_cmd_begin_label_fn(buffer, &label);
+    return true;
+}
+
+bool VulkanDevice::EndDebugLabel(VkCommandBuffer buffer) const
+{
+    if (m_cmd_end_label_fn == nullptr || buffer == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+    m_cmd_end_label_fn(buffer);
+    return true;
 }
 
 // CreateSampler 已移到 vulkan_sampler.cpp —— 见那里的说明。

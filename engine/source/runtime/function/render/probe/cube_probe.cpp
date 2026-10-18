@@ -1211,6 +1211,45 @@ int RunCubeProbe(const char* shader_output_dir,
     // 需要这类后端内部信息时，正确做法是加一个后端自有的诊断函数，
     // 而不是往抽象层塞一个只有 D3D12 能实现的方法。
 
+    // ── 网格池的生命周期（renderer 层唯一一个组件的另一半）────────
+    //
+    // 【为什么要在这里补这一节】
+    // `MeshPool` 在本探针里只被走了**顺路**：`Create` 断言过，
+    // `Get` 的返回值**从来没有被断言**（上面是三元表达式，拿不到就
+    // 悄悄换成无效句柄），而 `Destroy` / `DestroyAll` / `live_count`
+    // **一次都没被调用过**。
+    //
+    // 也就是说 renderer 层唯一一个组件的销毁路径是零覆盖的 ——
+    // 而"Destroy 忘了调 RHI 的 Destroy"这种 bug 不会报错，
+    // 只表现为每创建一个网格漏两个缓冲，在长跑里慢慢涨。
+    //
+    // 【为什么放在最后】上面所有渲染都依赖这个网格的缓冲，
+    // 销毁只能在渲染全部结束之后做。
+    {
+        // ① Get 必须真的拿得到 —— 之前这里没有断言
+        ok &= Step(cube != nullptr, "MeshPool::Get returns the mesh that was just created");
+
+        // ② live_count 必须真的在数（不是恒为 0 的占位）
+        const uint64_t live_before = meshes.live_count();
+        std::fprintf(stderr,
+                     "[cube-probe] MeshPool live_count before destroy = %llu\n",
+                     static_cast<unsigned long long>(live_before));
+        ok &= Step(live_before == 1, "MeshPool::live_count() counts the live mesh");
+
+        // ③ 销毁之后句柄必须**立刻**失效，计数必须归零。
+        //    与 RHI 侧的 Destroy 同一条契约（见 render_pass_probe）：
+        //    句柄失效先于 GPU 侧真正释放。
+        meshes.Destroy(*device, cube_mesh);
+        const Daedalus::Renderer::Mesh* after = meshes.Get(cube_mesh);
+        ok &= Step(after == nullptr, "a destroyed MeshHandle stops resolving IMMEDIATELY");
+        ok &= Step(meshes.live_count() == 0, "MeshPool::live_count() drops back to zero");
+
+        // ④ 重复销毁必须是安全的（"两条清理路径"是上层的常见写法）
+        meshes.Destroy(*device, cube_mesh);
+        meshes.DestroyAll(*device);
+        ok &= Step(meshes.live_count() == 0, "DestroyAll is safe on an already-empty pool");
+    }
+
     if (ok)
     {
         std::fprintf(stderr,

@@ -316,6 +316,17 @@ int RunTriangleProbe(const char* shader_output_dir,
         ok ? device->CreatePipelineLayout(layout_desc) : Daedalus::RHI::PipelineLayoutHandle{};
     ok = ok && Step(layout.IsValid(), "CreatePipelineLayout (push constant range only)");
 
+    // 【第二个 layout：内容是同一份，但是另一个句柄】
+    // 它的唯一用途是触发"换了 PSO 但 layout 不同"那条提示 ——
+    // 见下面 ⑦ 那一节。没有第二个 layout 就造不出这个条件，
+    // 而那条检查在 D3D12 侧是本轮才补的（Vulkan 侧一直有）。
+    Daedalus::RHI::PipelineLayoutDesc layout_desc2 = layout_desc;
+    layout_desc2.debug_name = "TriangleLayoutAlt";
+    const Daedalus::RHI::PipelineLayoutHandle layout_alt =
+        ok ? device->CreatePipelineLayout(layout_desc2) : Daedalus::RHI::PipelineLayoutHandle{};
+    ok = ok && Step(layout_alt.IsValid() && layout_alt != layout,
+                    "CreatePipelineLayout returns a DISTINCT handle for a separate call");
+
     // ── ③ PSO ────────────────────────────────────────────────────
     Daedalus::RHI::RenderPipelineDesc pso_desc;
     pso_desc.layout = layout;
@@ -340,6 +351,22 @@ int RunTriangleProbe(const char* shader_output_dir,
     const Daedalus::RHI::PipelineHandle pipeline =
         ok ? device->CreateRenderPipeline(pso_desc) : Daedalus::RHI::PipelineHandle{};
     ok = ok && Step(pipeline.IsValid(), "CreateRenderPipeline (PSO)");
+
+    // 【第三个 SetObjectName 重载也要有人调】
+    //
+    // 本项目刚补上这三个重载的实现，而在此之前它们**全仓库零调用点**——
+    // 一个零调用点的接口，无论实现得多正确都没有被验证过。
+    // buffer / texture 两个重载在 render_pass_probe 里被调用；
+    // pipeline 这个只有这里能调到（PSO 在这个探针里创建）。
+    //
+    // 名字同样是 UTF-8 转义字节，理由见 render_pass_probe.cpp 的那段说明：
+    // 旧写法（逐字节提升）对纯 ASCII 恰好正确，所以必须用非 ASCII 才测得出来。
+    if (pipeline.IsValid())
+    {
+        // "\xE4\xB8\x89\xE8\xA7\x92\xE5\xBD\xA2\xE7\xAE\xA1\xE7\xBA\xBF" = "三角形管线"
+        device->SetObjectName(pipeline,
+                              "\xE4\xB8\x89\xE8\xA7\x92\xE5\xBD\xA2\xE7\xAE\xA1\xE7\xBA\xBF");
+    }
 
     // ── ④ 渲染 ───────────────────────────────────────────────────
     if (ok)
@@ -390,6 +417,29 @@ int RunTriangleProbe(const char* shader_output_dir,
             // root signature 必须在使用 PSO 之前设好。
             cmd->SetPipelineLayout(layout);
             cmd->SetPipeline(pipeline);
+
+            // ── 两种必须被拒绝的 push constant 调用 ──────────────────
+            //
+            // 【为什么要主动打这两次】
+            // 本轮给 D3D12 补了两条检查（size 不是 4 的倍数、size 超过 layout
+            // 声明的范围），而**没有任何调用方会传这种值**。不主动触发的话，
+            // 它们就是零调用点的检查 —— 写错了也不会有任何东西发现。
+            // 这与上一轮给对齐检查补调用点是同一条纪律：
+            // **一条永远不会被走到的检查，和一条不存在的检查一样。**
+            //
+            // 只跑第一帧，否则日志会被刷屏。
+            // 判据在验收脚本里：日志必须出现这两条拒绝，而且两个后端都要有。
+            if (frame == 0)
+            {
+                std::fprintf(stderr,
+                             "[triangle-probe] the next two backend messages MUST be refusals "
+                             "(expected, NOT a failure): push constant size\n");
+                const float kBadPush[16] = {};
+                // 6 字节：不是 4 的倍数（D3D12 会静默截断成 1 个常量）
+                cmd->SetPushConstants(kBadPush, 6);
+                // 64 字节：超过 layout 声明的 8 字节
+                cmd->SetPushConstants(kBadPush, 64);
+            }
 
             // 【push constant 必须在 layout 之后、draw 之前】
             // 它的偏移进入顶点位置，所以这一段用 (0,0) ——
@@ -849,6 +899,89 @@ int RunTriangleProbe(const char* shader_output_dir,
         const Daedalus::RHI::PipelineStats stats = device->GetPipelineStats();
         const bool cached = (duplicate == pipeline) && (stats.created_count == 1);
         ok = ok && Step(cached, "identical desc reuses the cached PSO");
+    }
+
+    // ── ⑦ 缓存键必须覆盖每一个影响 PSO 的字段 ─────────────────────
+    //
+    // 【上一节那段注释其实已经描述了这个 bug，只是当时承认没测】
+    // 它写着："如果哪天新增了影响 PSO 的字段却忘了加进 hash，
+    // 症状会是'参数不同的 PSO 被错误复用'（最难查的一类 bug），
+    // 而这条测试至少能确认'完全相同的描述确实会命中'。"
+    //
+    // 本轮发现**那不是"哪天"，而是当时就已经发生了**：
+    // D3D12 的哈希漏了 `depth_bias` 三个字段与 `stencil_enable`，
+    // 而这四个字段在同一个文件下面**确实被写进了 PSO**
+    // （`RasterizerState.DepthBias` / `DepthStencilState.StencilEnable`）。
+    // 于是两个只差 depth_bias 的管线算出同一个键 ——
+    // 缓存直接把第一个的句柄还回来，深度偏移静默失效。
+    //
+    // 症状是阴影贴图失去深度偏移（阴影痤疮），**全程不报任何错**。
+    // 而 D3D12 侧在缓存命中时**不做完整描述符比对**
+    // （Vulkan 侧有 `m_pipelines.Matches(...)` 兜一层），所以没有任何
+    // 别的东西会发现这件事。
+    //
+    // 判据：**只改一个字段的描述，必须建出第二个 PSO。**
+    // 这一条同时是"缓存键完整"这个性质目前唯一的自动化检查。
+    if (ok)
+    {
+        const uint32_t created_before = device->GetPipelineStats().created_count;
+
+        Daedalus::RHI::RenderPipelineDesc biased_desc = pso_desc;
+        biased_desc.raster.depth_bias = 8;  // 只改这一个字段
+        const Daedalus::RHI::PipelineHandle biased = device->CreateRenderPipeline(biased_desc);
+
+        ok = ok && Step(biased.IsValid() && biased != pipeline,
+                        "a desc differing ONLY in depth_bias is not served from the cache");
+
+        // 【为什么还要数一次 created_count】
+        // 上面那条只比句柄。如果实现改成"每次返回新句柄但不建 PSO"，
+        // 句柄会不同而缓存仍然是坏的 —— 计数是另一条独立判据。
+        ok = ok && Step(device->GetPipelineStats().created_count == created_before + 1,
+                        "the differing desc actually compiled a second PSO");
+
+        // ── 两个"这个引擎还不支持"的字段：两个后端都必须拒绝 ──────
+        //
+        // 【为什么要主动打这两次】本轮给 D3D12 补了这两条拒绝
+        // （在此之前它照单全收、静默建出用不了的 PSO），而**正常的
+        // 调用方不会去开 MSAA 或模板** —— 不主动触发的话它们就是
+        // 零调用点的检查。判据在验收脚本里：两条拒绝都必须出现。
+        std::fprintf(stderr,
+                     "[triangle-probe] the next two backend messages MUST be refusals "
+                     "(expected, NOT a failure): unsupported pipeline fields\n");
+
+        Daedalus::RHI::RenderPipelineDesc msaa_desc = pso_desc;
+        msaa_desc.sample_count = 2;
+        const Daedalus::RHI::PipelineHandle msaa = device->CreateRenderPipeline(msaa_desc);
+
+        Daedalus::RHI::RenderPipelineDesc stencil_desc = pso_desc;
+        stencil_desc.depth_stencil.stencil_enable = true;
+        const Daedalus::RHI::PipelineHandle stencil = device->CreateRenderPipeline(stencil_desc);
+
+        ok = ok && Step(!msaa.IsValid() && !stencil.IsValid(),
+                        "sample_count != 1 and stencil_enable are refused on BOTH backends");
+
+        // ── 换了 PSO 但 layout 不同：两个后端都必须给出提示 ──────────
+        //
+        // D3D12 侧的这条提示是本轮才补的（Vulkan 侧一直有）。
+        // 它守的是"root signature 与 PSO 不匹配"：命令列表上设的
+        // root signature 来自 layout，而 draw 时生效的是 PSO 自带的那个 ——
+        // 之前按旧 layout 下标设的 root 参数会被按新的解释，
+        // 描述符落进错误的槽位，而 D3D12 不报错。
+        //
+        // 判据在验收脚本里：两个后端的日志都必须出现这条提示。
+        std::fprintf(stderr,
+                     "[triangle-probe] the next backend message MUST be a notice "
+                     "(expected, NOT a failure): PSO/layout mismatch\n");
+        device->BeginFrame();
+        if (Daedalus::RHI::CommandList* mismatch_cmd = device->GetCommandList())
+        {
+            mismatch_cmd->Begin();
+            mismatch_cmd->SetPipelineLayout(layout_alt);  // 先绑另一个 layout
+            mismatch_cmd->SetPipeline(pipeline);  // 再绑老 layout 的 PSO
+            mismatch_cmd->End();
+        }
+        device->EndFrame();
+        device->WaitIdle();
     }
 
     if (ok)

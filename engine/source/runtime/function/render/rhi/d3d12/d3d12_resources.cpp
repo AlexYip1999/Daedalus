@@ -7,8 +7,12 @@
 //
 #include "runtime/function/render/rhi/d3d12/d3d12_device.hpp"
 #include "runtime/function/render/rhi/d3d12/d3d12_command_list.hpp"
+#include "runtime/function/render/rhi/d3d12/d3d12_translate.hpp"
+
+#include <Windows.h>  // WideCharToMultiByte
 
 #include <cstdio>
+#include <string>
 
 namespace Daedalus::RHI
 {
@@ -457,25 +461,157 @@ CommandList* D3D12Device::GetCommandList(QueueType type)
 // ─────────────────────────────────────────────────────────────────────
 // 调试命名
 // ─────────────────────────────────────────────────────────────────────
+//
+// 【这三个函数为什么现在才有实现，以及它们与"创建时命名"的分工】
+//
+// 原始状态：这三个重载从声明那天起就是桩，而且**全仓库零调用点**。
+// 与此同时每个 Create* 都已经在创建时把名字交给了 SetName ——
+// 所以 D3D12 侧的抓帧一直是有名字的，这三个桩从来没被需要过。
+//
+// 那它们该不该有实现？**该有，但角色不是"命名"，而是"改名"**：
+//   创建时命名   desc.debug_name，让抓帧默认就可读
+//   SetObjectName 事后改名，用于"这个对象在这个上下文里叫什么"
+//                 这类创建时还不知道的信息（比如同一张纹理，
+//                 在第一帧叫 "GBuffer"，在调试某个 pass 时改名）
+//
+// 【为什么把"读回来核对"写进这三个函数】
+// 因为这是整个项目里**唯一一处调试命名可以被自动验证的地方**：
+// SetName 写的是一个 private data 槽位，GetPrivateData 能把它取出来。
+// Vulkan 的 vkSetDebugUtilsObjectNameEXT 没有读回路径，
+// 那边只能靠"校验层没报错"间接说明对象类型传对了。
+// 能验证的那一边就该验证到底 —— 而不是两边都停在"看起来对"。
+namespace
+{
+// 命名并核对。返回 true 表示名字确实落到了对象上。
+bool NameAndVerify(ID3D12Object* object, const char* utf8_name, const char* what)
+{
+    if (object == nullptr)
+    {
+        return false;
+    }
+
+    const std::wstring wide = WidenDebugName(utf8_name);
+    const HRESULT hr = object->SetName(wide.c_str());
+    if (FAILED(hr))
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] SetObjectName(%s): SetName failed (hr=0x%08lX)\n",
+                     what,
+                     static_cast<unsigned long>(hr));
+        return false;
+    }
+
+    // 【核对：读回来再转回 UTF-8，必须与写进去的原始字节一模一样】
+    //
+    // 这一句能抓到的真实错误：**UTF-8 -> UTF-16 的转换写错了**。
+    // 项目里原来的四处都是 `std::wstring(name.begin(), name.end())`，
+    // 那是逐字节提升，对 ASCII 碰巧正确、对中文会变成乱码。
+    // 而"名字变成乱码"在任何自动测试里都不会失败 ——
+    // 除非有一处把名字读回来比一比。这里就是那一处。
+    //
+    // 【为什么比较的是转回来的 UTF-8，而不是直接和 wide 比】
+    //
+    // 这一点是本轮踩到的坑，值得完整记下来，因为第一版就是错的：
+    //
+    //   第一版写的是 `if (read_back != wide)`，其中 wide 来自
+    //   WidenDebugName。看起来是个往返校验，实际上**它在拿一个值和
+    //   自己比**：如果 WidenDebugName 是错的，SetName 存进去的就是
+    //   那个错的值，GetPrivateData 读回来的自然还是它 —— 两边相等，
+    //   校验通过。
+    //
+    //   实测：把 WidenDebugName 换回逐字节提升（那个已知有 bug 的写法），
+    //   第一版检查报出的失败数是 **0**。也就是说它当时是一句
+    //   永远不会失败的断言 —— 与本项目已经记录过的第 9 条教训同型。
+    //
+    //   现在多走一趟 NarrowDebugName（系统的 WideCharToMultiByte），
+    //   于是比较的两端来自**两条独立的转换路径**。
+    //   同一个注入实验的失败数变成 2，检查这才成立。
+    //
+    // 一般化的说法：**自洽的往返不是验证。** 只有往返回到了
+    // 一个不由被测函数产生的值时，它才携带信息。
+    //
+    // 【失败时最前面那个 token 是有意的，别删】
+    // 验收脚本靠它判断这一条过没过，而不是靠读下面那句英文。
+    // 曾经用英文短语来匹配，结果**脚本匹配到了探针里那句"会打印
+    // read-back mismatch"的说明文字**，于是这条检查在转换完全正确时
+    // 也报失败。教训：一条按自然语言匹配的检查，迟早会匹配到
+    // "关于这句话的说明"。所以失败路径给一个不会被正常文字撞上的
+    // token，而所有描述它的地方都不写这个 token 本身。
+    const std::wstring read_back = ReadDebugName(object);
+    const std::string read_back_utf8 = NarrowDebugName(read_back);
+    const std::string expected(utf8_name != nullptr ? utf8_name : "");
+    if (read_back_utf8 != expected)
+    {
+        // 读不到（空）也算不匹配，但要分开说 —— 因为
+        // "没写进去"和"写进去的不是这个名字"是两种不同的故障。
+        if (read_back_utf8.empty())
+        {
+            std::fprintf(stderr,
+                         "[RHI][D3D12] NAME_ROUNDTRIP_FAILED SetObjectName(%s): "
+                         "SetName succeeded but GetPrivateData read nothing back "
+                         "(expected \"%s\")\n",
+                         what,
+                         expected.c_str());
+        }
+        else
+        {
+            std::fprintf(stderr,
+                         "[RHI][D3D12] NAME_ROUNDTRIP_FAILED SetObjectName(%s): "
+                         "wrote \"%s\", read back \"%s\"\n",
+                         what,
+                         expected.c_str(),
+                         read_back_utf8.c_str());
+        }
+        return false;
+    }
+    (void)wide;
+    return true;
+}
+}  // namespace
+
 void D3D12Device::SetObjectName(BufferHandle handle, const char* name)
 {
-    (void)handle;
-    (void)name;
-    Daedalus_NOT_IMPL("SetObjectName(buffer)");
+    D3D12BufferEntry* entry = m_buffers.Get(handle);
+    if (entry == nullptr)
+    {
+        std::fprintf(stderr, "[RHI][D3D12] SetObjectName(buffer): invalid handle\n");
+        return;
+    }
+    entry->name = name ? name : "";
+    if (m_caps.debug_layer_enabled)
+    {
+        NameAndVerify(entry->resource.Get(), entry->name.c_str(), "buffer");
+    }
 }
 
 void D3D12Device::SetObjectName(TextureHandle handle, const char* name)
 {
-    (void)handle;
-    (void)name;
-    Daedalus_NOT_IMPL("SetObjectName(texture)");
+    D3D12TextureEntry* entry = m_textures.Get(handle);
+    if (entry == nullptr)
+    {
+        std::fprintf(stderr, "[RHI][D3D12] SetObjectName(texture): invalid handle\n");
+        return;
+    }
+    entry->name = name ? name : "";
+    if (m_caps.debug_layer_enabled)
+    {
+        NameAndVerify(entry->resource.Get(), entry->name.c_str(), "texture");
+    }
 }
 
 void D3D12Device::SetObjectName(PipelineHandle handle, const char* name)
 {
-    (void)handle;
-    (void)name;
-    Daedalus_NOT_IMPL("SetObjectName(pipeline)");
+    D3D12PipelineEntry* entry = m_pipelines.Get(handle);
+    if (entry == nullptr)
+    {
+        std::fprintf(stderr, "[RHI][D3D12] SetObjectName(pipeline): invalid handle\n");
+        return;
+    }
+    entry->name = name ? name : "";
+    if (m_caps.debug_layer_enabled)
+    {
+        NameAndVerify(entry->pipeline_state.Get(), entry->name.c_str(), "pipeline");
+    }
 }
 
 }  // namespace Daedalus::RHI

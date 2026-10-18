@@ -255,6 +255,17 @@ BufferHandle VulkanDevice::CreateBuffer(const BufferDesc& desc)
         return {};
     }
 
+    // 【创建成功的那一刻就命名 —— 而不是等调用方再调一次 SetObjectName】
+    //
+    // 理由与 D3D12 侧一致（那边从第一天起就是在这里 SetName 的）：
+    // debug_name 在**创建时就已经知道了**，让调用方为了抓帧好看
+    // 再补一次 SetObjectName，等于把"默认就没有名字"当成常态。
+    //
+    // 而这一步的成本是零：没装校验层时 ApplyObjectName 直接早退。
+    // 所以这里不需要 `if (m_caps.debug_layer_enabled)` ——
+    // 判断在 ApplyObjectName 里，只有一处。
+    ApplyObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(entry.buffer), entry.name);
+
     // ── 查询内存要求并分配 ───────────────────────────────────────
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(m_device, entry.buffer, &req);
@@ -515,20 +526,20 @@ TextureCopyRequirements VulkanDevice::QueryTextureCopyRequirements(const Texture
     }
 
     // 每像素字节数。与 D3D12 侧同一张表 —— 两边的格式枚举是同一套。
-    const uint32_t bytes_per_pixel = [&]
+    //
+    // 【这张表以前是本文件里手抄的一份，而它对 R32G32B32_FLOAT 是错的】
+    // 手抄版没有列这个格式，落到 `default: return 4u`，而正确值是 12。
+    // 公共层的 GetFormatByteSize 覆盖每一个枚举值，直接用它。
+    const uint32_t bytes_per_pixel = GetFormatByteSize(entry->info.format);
+    if (bytes_per_pixel == 0)
     {
-        switch (entry->info.format)
-        {
-            case TextureFormat::R8_UNORM: return 1u;
-            case TextureFormat::R16_FLOAT: return 2u;
-            case TextureFormat::R16G16_FLOAT: return 4u;
-            case TextureFormat::R32_FLOAT: return 4u;
-            case TextureFormat::R32G32_FLOAT: return 8u;
-            case TextureFormat::R16G16B16A16_FLOAT: return 8u;
-            case TextureFormat::R32G32B32A32_FLOAT: return 16u;
-            default: return 4u;  // 8-bit RGBA 系列
-        }
-    }();
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] CopyBufferToTexture('%s'): texture format %d has no defined "
+                     "byte size.\n",
+                     entry->name.c_str(),
+                     static_cast<int>(entry->info.format));
+        return out;
+    }
 
     // 【Vulkan 的行距没有 256 约束】用紧凑行距。
     // 调用方明确要求了行距时用它（并自己做对齐）。

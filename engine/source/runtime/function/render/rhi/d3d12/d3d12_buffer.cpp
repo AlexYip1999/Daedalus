@@ -255,7 +255,10 @@ BufferHandle D3D12Device::CreateBuffer(const BufferDesc& desc)
 
     if (m_caps.debug_layer_enabled)
     {
-        entry.resource->SetName(std::wstring(entry.name.begin(), entry.name.end()).c_str());
+        // 【原来是 std::wstring(entry.name.begin(), entry.name.end())】
+        // 那是逐字节提升，对 ASCII 碰巧正确、对中文会变成乱码。
+        // 完整说明见 d3d12_translate.hpp 的 WidenDebugName。
+        entry.resource->SetName(WidenDebugName(entry.name.c_str()).c_str());
     }
 
     return AddBuffer(std::move(entry));

@@ -349,6 +349,29 @@ int RunTextureProbe(const char* shader_output_dir,
     const BindGroupHandle group_b = make_bind_group(texture_b, "BindGroupB");
     ok &= Step(group_b.IsValid(), "CreateBindGroup(B: texture B + sampler)");
 
+    // ── 无效纹理句柄：两个后端都必须让**整个调用失败** ────────────
+    //
+    // 【为什么要主动打这一次】本轮把 D3D12 侧四个"只打印然后 continue"
+    // 的分支改成了让调用失败，而**正常的调用方不会传无效句柄** ——
+    // 不主动触发的话，这四条改动没有任何调用点。
+    //
+    // 【为什么 continue 是错的】描述符堆的内存不清零，而每帧的分配区
+    // 是复用的 —— 于是没被写入的那个槽位里留着**上一帧某个别的资源**
+    // 的描述符。着色器稳定地采样到一张无关的纹理，画面"有内容但不对"。
+    // 空描述符至少会让着色器稳定读到 0（指向"纹理是黑的"），
+    // 而留着旧描述符连那个方向都指不出来。
+    //
+    // Vulkan 侧对同一个错误本来就是让整个调用失败，所以这里断言的是
+    // **两个后端共有的**行为。
+    {
+        std::fprintf(stderr,
+                     "[texture-probe] the next backend message MUST be a refusal "
+                     "(expected, NOT a failure): bind group with an invalid texture\n");
+        const BindGroupHandle bad = make_bind_group(Daedalus::RHI::TextureHandle{}, "BadBindGroup");
+        ok &= Step(!bad.IsValid(),
+                   "CreateBindGroup with an invalid texture FAILS the whole call (both backends)");
+    }
+
     // ── 着色器与 PSO ─────────────────────────────────────────────
     const std::string vs_file = std::string("texture.vert.hlsl.") + shader_extension;
     const std::string ps_file = std::string("texture.frag.hlsl.") + shader_extension;
@@ -484,6 +507,28 @@ int RunTextureProbe(const char* shader_output_dir,
 
         cmd->SetPipelineLayout(layout);
         cmd->SetPipeline(pipeline);
+
+        // ── 绑错 set 号必须被拒绝（每后端只打一次）──────────────────
+        //
+        // 【为什么要主动打这一次】
+        // 本轮给 D3D12 补了 `entry->set != set` 这条检查（Vulkan 一直有），
+        // 而**正常的调用方不会绑错 set** —— 不主动触发的话，它就是一条
+        // 零调用点的检查，写错了也没有东西能发现。
+        //
+        // 后果本身在 D3D12 的 `SetBindGroup` 结尾注释里已经写着：
+        // "绑错 set 的表现都是'着色器读到垃圾'，而不是报错" ——
+        // 也就是说这是一条**已知的、无提示的失效模式**，安全网不该有洞。
+        //
+        // 判据在验收脚本里：日志必须出现这条拒绝，而且两个后端都要有。
+        // 只在第一趟打一次（本函数跑两趟：纹理 A 与纹理 B），避免刷屏。
+        if (pass == 0)
+        {
+            std::fprintf(stderr,
+                         "[texture-probe] the next backend message MUST be a refusal "
+                         "(expected, NOT a failure): bind group set mismatch\n");
+            cmd->SetBindGroup(BindingSetSlot::kFrame, group);
+        }
+
         cmd->SetBindGroup(BindingSetSlot::kMaterial, group);
         cmd->SetVertexBuffer(0, quad_vb);
         cmd->Draw(6, 0);
