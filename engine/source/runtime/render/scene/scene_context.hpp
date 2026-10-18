@@ -109,6 +109,39 @@ public:
         return m_material_sequence;
     }
 
+    // 每帧调一次：窗口尺寸变了就重建交换链与尺寸相关资源（D15）。
+    //
+    // 【为什么它必须每帧被调，而不是由 `Resize` 自己触发】
+    // "尺寸变了吗"这个问题只有**持有窗口的那一层**能回答，而窗口在
+    // `EngineRuntimeContext` 的基类成员上、**本对象持有渲染上下文**。
+    // 所以正确的分工是：宿主（或驱动方）每帧问一次，本方法比较并重建。
+    //
+    // 【调用点】`Engine::Run` 的循环里（真实游戏路径），以及
+    // `probe/scene.cpp` 手写循环里的同一位置（探针需要固定帧数退出，
+    // 所以它自己跑循环 —— 见那里的说明）。两处调的是同一个方法，
+    // 所以"探针验过的"与"游戏走的"不会分叉。
+    //
+    // 【返回 true 表示这次真的重建了】判据用它，所以它必须诚实 ——
+    // "什么都没做"与"重建成功"是两件事，而一个恒真的返回值会让
+    // 这条判据退化成"函数被调过"。
+    bool HandleWindowResize();
+
+    // 把 `HandleWindowResize` 记下的意图真正执行（D15，Threaded 用）。
+    //
+    // 【它由消费侧调用，也就是 `RenderOnce` 里】—— 那里跑在渲染线程上，
+    // 正是设备的归属线程，而且不在任何命令列表的生命周期内。
+    // `Immediate` 下它永远返回 false（没有待生效的意图，那里是当场做的）。
+    bool ApplyPendingResize();
+
+    // 尺寸变化的执行回调（D15）。**静态**，理由与其它回调一样：
+    // `EngineRenderContext` 不能持有场景的类型。
+    //
+    // 【它由 `RenderOnce` 的开头调用，不是由 `after_pass`】那个位置是
+    // 实测选出来的 —— 两条约束（设备归属线程 / 不在命令列表生命周期内）
+    // 同时满足的地方只有它。见实现处的记录。
+    static void OnRequestedResize(uint32_t width, uint32_t height, void* user);
+    void OnRequestedResizeImpl(uint32_t width, uint32_t height);
+
     // 帧队列的统计（验收用）。
     //
     // 【为什么把内部结构透出来】因为"双缓冲到底有没有换块"**像素验不出来**
@@ -168,6 +201,30 @@ private:
     static bool OnSetupContent(const Daedalus::Renderer::EngineRenderContext::SetupContext& setup,
                                void* user);
     bool OnSetupContentImpl(const Daedalus::Renderer::EngineRenderContext::SetupContext& setup);
+
+    // 内容销毁回调（D08）。**与 `OnSetupContent` 严格对称**：
+    // 同样的静态形状、同样的 `void*`、同样的**设备归属线程**。
+    //
+    // 【它存在的理由：这个类建了 10 种 RHI 对象，却一个都没销毁】
+    // 2026-10 架构审计发现 `scene_context.cpp` 全文**零个 `Destroy`** ——
+    // shader / layout / PSO / CB / BindGroup / readback / 材质登记项全都
+    // 活到 `RHI::Device::Destroy` 才被兜底。而"只收自己开的"是本项目
+    // 明确的所有权规则（`renderer/mesh.hpp`、`material.hpp` 的文件头）。
+    //
+    // 【为什么不能写在 `ShutdownSystems` 里】
+    // 那一段跑在主线程，而 Threaded 下设备属于渲染线程。在归属者之外
+    // 销毁设备资源，Vulkan 侧没有退役队列兜底 —— 那是 UAF。
+    // 所以它必须走回调，由 `EngineRenderContext::Shutdown` 在
+    // "线程已停、网格已释放、设备还在"那一刻调用。
+    static void OnTeardownContent(
+        const Daedalus::Renderer::EngineRenderContext::SetupContext& setup, void* user);
+    void OnTeardownContentImpl(
+        const Daedalus::Renderer::EngineRenderContext::SetupContext& setup);
+
+    // 真正执行一次重建。**必须在设备的归属线程上调用** ——
+    // `HandleWindowResize`（Immediate）与 `ApplyPendingResize`（Threaded）
+    // 都走这里，于是两个模式不可能分叉出两份顺序。
+    bool ApplyResize(uint32_t width, uint32_t height);
 
     // 物体的世界矩阵。**纯数学，不碰设备** ——
     // 它能待在生产侧，正是因为这一点。它经由 `RenderObject::world`
@@ -283,6 +340,24 @@ private:
     RHI::BufferHandle m_readback_buffer{};
     RHI::TextureCopy m_readback_region{};
     bool m_readback_ready{false};
+
+    // ── 待生效的尺寸变化（D15）───────────────────────────────────
+    //
+    // 【为什么需要"待生效"而不是立刻做】
+    // `Resize` 全是设备操作（`WaitIdle` + 重建交换链 + 重建深度缓冲），
+    // 所以**只有设备的归属线程能做**：
+    //   `Immediate` → 就是调用方线程，可以当场做
+    //   `Threaded`  → 是渲染线程，生产方只能**表达意图**
+    //
+    // 实测过"主线程直接做"的后果（两条都当场报出来）：
+    //   D3D12 ：ResizeBuffers failed (hr=0x887A0005)，命令队列有存活引用
+    //   Vulkan：`[thread] MISUSE: GetCurrentBackBuffer ran on thread 1,
+    //            but this device is owned by thread 2`
+    //
+    // 所以 Threaded 下这两个值被写进 `FramePacket`（见那里的
+    // `requested_width/height`），由消费侧在渲染线程上执行。
+    uint32_t m_pending_width{0};
+    uint32_t m_pending_height{0};
 
     const char* m_last_error{"none"};
     bool m_scene_ready{false};

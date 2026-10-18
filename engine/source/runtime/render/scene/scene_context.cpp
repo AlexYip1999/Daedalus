@@ -49,6 +49,16 @@ const uint32_t kCubeIndices[36] = {
 
 constexpr uint32_t kCubeIndexCount = 36;
 
+// 材质槽的数量：`m_material_constant_buffers` / `m_material_bind_groups`
+// 是**定长数组**，而它们的长度必须与"有几个材质"一致。
+//
+// 【为什么它值得一个名字】这两个数组的长度原来是裸写的 `2`，散在
+// 头文件的声明与创建侧的循环里。`R4c` 的棋盘格用两种材质，所以 2 是
+// 对的 —— 但"2 从哪来"没有表达出来。多一种材质时，漏改一处的症状是
+// 越界写（Debug 下 `_ITERATOR_DEBUG_LEVEL` 抓不到 C 数组）。
+// 这个常量把它变成一个必须一起改的地方，而 teardown 与 create 都读它。
+constexpr uint32_t kMaterialCount = 2;
+
 // 生成"基础色被整体染色"的立方体顶点。
 //
 // 【为什么把颜色烘进顶点缓冲，而不是走常量缓冲】
@@ -216,8 +226,19 @@ void SceneContext::StartSystems()
     // "设备建好之后，由设备的持有者建内容"。
     Daedalus::Renderer::EngineRenderContext::SetupCallbacks setup;
     setup.setup = &SceneContext::OnSetupContent;
+    // 【teardown 与 setup 必须成对设，而且必须落在同一处】
+    // 见 `engine_render_context.hpp` 里 `TeardownCallback` 的说明：
+    // 销毁必须跑在**设备的归属线程**上，所以它只能经回调 ——
+    // `ShutdownSystems` 在 Threaded 下跑在主线程，那里的所有权不对。
+    setup.teardown = &SceneContext::OnTeardownContent;
     setup.user = this;
     m_render.SetSetupCallbacks(setup);
+
+    // 【尺寸变化的执行回调（D15）】
+    // 它由 `RenderOnce` 的开头调用 —— 那是唯一同时满足
+    // "在设备归属线程上"与"不在任何命令列表生命周期内"的位置。
+    // 见 `engine_render_context.hpp` 里 `ResizeCallback` 的说明。
+    m_render.SetResizeCallback(&SceneContext::OnRequestedResize, this);
 
     if (!m_render.Initialize(render_desc))
     {
@@ -280,11 +301,37 @@ void SceneContext::ShutdownSystems()
 {
     if (m_render.GetDevice() != nullptr)
     {
-        // 【顺序：先网格，后设备】
-        // Renderer::Shutdown 会释放网格，而它需要 Device& ——
-        // 必须在 EngineRenderContext::Shutdown（它销毁设备）之前。
-        // 这一条曾经是"要靠人记得"的约定，现在由调用顺序强制。
-        m_render.GetRenderer()->Shutdown();
+        // 【为什么这里**只有**一行，不再自己调 `Renderer::Shutdown()`】
+        //
+        // 原来这里是两行：
+        //     m_render.GetRenderer()->Shutdown();   // ← 已删除
+        //     m_render.Shutdown();
+        // 注释写着"先网格、后设备，这一条由调用顺序强制"。
+        //
+        // 那两行**两个模式都错**，而且错法不同（2026-10 架构审计发现）：
+        //
+        //   Threaded：`m_render.Shutdown()` 内部第一步才是
+        //     `StopRenderThread()`（`engine_render_context.cpp:440`），
+        //     所以那一行在主线程上、**渲染线程仍然活着**的时候就拆掉了
+        //     Renderer —— 它会 `m_meshes.DestroyAll(*m_device)`（32 次设备
+        //     销毁）并 `m_pending.clear(); shrink_to_fit()`，而渲染线程此刻
+        //     可能正在 `EndPass` 里索引 `m_pending`。**释放它正在读的数组。**
+        //     今天不炸只因为 `--scene` 在 600 帧后已不再发包：那是探针的
+        //     性质，不是引擎的性质。
+        //
+        //   Immediate：`m_render.Shutdown()` 内部顺序是
+        //     停线程（空操作）→ 尺寸资源 → **`m_renderer.Shutdown()`（:445）**
+        //     → 交换链 → **设备（:447）**。也就是说
+        //     **`EngineRenderContext` 自己已经保证"网格先于设备"** ——
+        //     外面那一行是重复的。
+        //
+        // 【所以正确的修法是删掉，不是挪到最后】
+        // 挪到 `m_render.Shutdown()` 之后会让它跑在**设备已经销毁**之后，
+        // 而 `Renderer::Shutdown` 需要 `Device&` 去 Destroy 网格 ——
+        // 那是把一个竞态换成一个确定的 UAF。
+        // 删掉之后：Threaded 由渲染线程在退出前做掉（`Renderer::Shutdown`
+        // 幂等），Immediate 由 `:445` 做掉，两个模式下"网格先于设备"
+        // 都由 `EngineRenderContext` 内部强制，不再靠调用方记得。
         m_render.Shutdown();
     }
 
@@ -353,6 +400,121 @@ bool SceneContext::OnSetupContentImpl(
 
     return CreateShaders(*setup.device) && CreatePipeline(*setup.device) &&
            CreateObjects(*setup.device) && CreateReadback(*setup.device, setup.swap_chain);
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 内容销毁（D08）
+//
+// 【它补的是什么洞】在这个函数出现之前，`scene_context.cpp` 全文**零个
+// `Destroy`** —— 而它建了 10 种 RHI 对象（3 个 shader、1 个 layout、
+// 2 条 PSO、2 个材质 CB、1 个材质 BindGroup、每 slot 一个 FrameCB 与
+// FrameBindGroup、1 个回读缓冲）以及 16 个网格与 2 个材质登记项。
+// 全都在 `RHI::Device::Destroy` 时被兜底释放。
+//
+// 危险不在于"漏了释放"（设备析构会兜），而在于**兜底让顺序问题隐形**：
+// 资源以设备析构的任意顺序释放，而"PSO 在 layout 之前销毁"这类要求
+// 在两个后端上表现不同 —— Vulkan 侧没有退役队列，D3D12 侧
+// `ReportLiveObjects` 又在资源池析构**之前**跑（所以它永远报存活对象，
+// 分不清"应用漏了"与"依赖兜底"）。
+//
+// 【顺序：从"依赖别人的"到"被别人依赖的"】
+// 材质登记项先摘 —— 因为它**引用** PSO/布局/BindGroup（`material.hpp`
+// 的那三个句柄）。先摘登记再销毁被引用者，句柄不会出现"指向已释放对象"
+// 的中间状态。然后按创建顺序的**逆序**销毁 RHI 对象。
+//
+// 【网格为什么不在这个函数里销毁 —— 这不是遗漏】
+// 因为两个池的所有权规则**有意相反**（`mesh.hpp` 与 `material.hpp`
+// 的文件头各写了一次）：
+//     `MeshPool::DestroyAll` : 池创建了缓冲，所以池销毁它们 →
+//                              `Renderer::Shutdown` 已经做了
+//     `MaterialPool::Destroy`: 池什么都没创建，只摘登记项 → 零调用者，
+//                              所以由本函数摘
+// 两条规则的表现不同，是因为**它们拥有的东西不同**，不是因为不一致。
+void SceneContext::OnTeardownContent(
+    const Daedalus::Renderer::EngineRenderContext::SetupContext& setup, void* user)
+{
+    static_cast<SceneContext*>(user)->OnTeardownContentImpl(setup);
+}
+
+void SceneContext::OnTeardownContentImpl(
+    const Daedalus::Renderer::EngineRenderContext::SetupContext& setup)
+{
+    using Daedalus::Renderer::MaterialHandle;
+
+    // 【归属判据与创建侧对称】创建时断言了"在设备的持有者线程上"，
+    // 销毁必须断言同一件事 —— 而它的必要性更高：在归属者之外销毁
+    // 正在被 GPU 引用的资源，Vulkan 侧是 UAF（没有退役队列兜底）。
+    const Daedalus::ThreadId owner = setup.device->GetRenderOwner();
+    const Daedalus::ThreadId here = Daedalus::ThisThreadId();
+    std::fprintf(stderr,
+                 "[scene] content teardown on thread %u (device owner %u, %s)\n",
+                 here,
+                 owner,
+                 (here == owner) ? "same -- D08 holds" : "DIFFERENT");
+
+    // ① 材质登记项（摘掉它们对 PSO / 布局 / BindGroup 的引用）
+    for (MaterialHandle handle : m_material_sequence)
+    {
+        setup.renderer->DestroyMaterial(handle);
+    }
+    m_material_sequence.clear();
+
+    // ② 每帧常量缓冲与它的 BindGroup（按 slot）
+    for (uint32_t slot = 0; slot < Daedalus::Renderer::FramePacket::kMaxFrameSlots; ++slot)
+    {
+        setup.device->Destroy(m_frame_bind_groups[slot]);
+        setup.device->Destroy(m_frame_constant_buffers[slot]);
+    }
+
+    // ③ 每材质常量缓冲与它的 BindGroup
+    for (uint32_t i = 0; i < kMaterialCount; ++i)
+    {
+        setup.device->Destroy(m_material_bind_groups[i]);
+        setup.device->Destroy(m_material_constant_buffers[i]);
+    }
+
+    // ④ 管线与布局（PSO 引用布局，所以 PSO 先）
+    setup.device->Destroy(m_pipeline_tinted);
+    setup.device->Destroy(m_pipeline);
+    setup.device->Destroy(m_layout);
+
+    // ⑤ 着色器（PSO 引用它们，所以最后）
+    setup.device->Destroy(m_ps_tinted);
+    setup.device->Destroy(m_ps);
+    setup.device->Destroy(m_vs);
+
+    // ⑥ 回读缓冲
+    setup.device->Destroy(m_readback_buffer);
+
+    // 【为什么把句柄逐个重置成默认值，而不是整体赋值】
+    // 它们是**定长 C 数组**（`BufferHandle[2]` / `[kMaxFrameSlots]`），
+    // 数组类型不可赋值。逐个置默认值就够 —— `Handle` 的默认值是
+    // `kInvalidIndex`，那正是"无效"的表达。
+    for (uint32_t slot = 0; slot < Daedalus::Renderer::FramePacket::kMaxFrameSlots; ++slot)
+    {
+        m_frame_bind_groups[slot] = {};
+        m_frame_constant_buffers[slot] = {};
+    }
+    for (uint32_t i = 0; i < kMaterialCount; ++i)
+    {
+        m_material_bind_groups[i] = {};
+        m_material_constant_buffers[i] = {};
+    }
+    m_pipeline_tinted = {};
+    m_pipeline = {};
+    m_layout = {};
+    m_ps_tinted = {};
+    m_ps = {};
+    m_vs = {};
+    m_readback_buffer = {};
+
+    // 【网格的句柄在这一层没有单独记】它们记在 `m_objects[i].mesh` 上，
+    // 而释放由 `Renderer::Shutdown` 的 `DestroyAll` 完成（它在那之前已经
+    // 跑过 —— 见 `EngineRenderContext::Shutdown` 的调用顺序）。
+    // 所以这里只把场景对象清空，不逐个 `DestroyMesh`：那会是**第二份**
+    // 释放同一批网格的代码，而"同一概念两份实现"正是本项目反复踩的坑。
+    m_objects.clear();
+    m_index_count = 0;
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -790,6 +952,206 @@ bool SceneContext::CreateReadback(RHI::Device& device_ref, RHI::SwapChainHandle 
     return true;
 }
 
+bool SceneContext::HandleWindowResize()
+{
+    // 【这个函数补的是"没有任何一层负责"（D15）】
+    //
+    // 三块拼图里已经有两块现成，缺的是**把它们接起来的那一块**：
+    //   * `WindowSystem::GetWindowSize()`  —— 现在实时问平台（本轮修的）
+    //   * `EngineRenderContext::Resize()`  —— 早就能重建，但**零调用者**
+    //   * 场景自己的 `m_desc` 与回读缓冲 —— 它们按**旧尺寸**分配，
+    //     而回读缓冲的尺寸必须与后备缓冲一致，否则 `m_readback_region`
+    //     会指向一块比它小的缓冲
+    //
+    // 【为什么尺寸取自窗口，而不是取自 `m_render`】
+    // 因为"窗口现在是多大"是窗口的事实。`m_render` 的 `m_width/m_height`
+    // 是**交换链**的尺寸 —— 它是结果，不是原因。用结果当原因会让这个
+    // 函数在重建失败之后永远认为"已经同步了"。
+    if (!m_scene_ready || window_system == nullptr)
+    {
+        return false;
+    }
+
+    const std::array<uint16_t, 2> window_size = window_system->GetWindowSize();
+    const uint32_t width = window_size[0];
+    const uint32_t height = window_size[1];
+
+    // 尺寸没变 —— 这是**绝大多数帧**的情形，所以它必须便宜。
+    if (width == m_desc.width && height == m_desc.height)
+    {
+        return false;
+    }
+
+    // ── 分模式：谁能碰设备，谁就负责重建 ─────────────────────────
+    //
+    // 【这一条是本轮实测撞出来的，不是设计出来的】
+    // 第一版让这个函数无条件直接调 `m_render.Resize()`，于是：
+    //   `Immediate` ✅ 一切正常
+    //   `Threaded`  ❌ 两个后端以不同方式拒绝：
+    //       D3D12 ：`ResizeBuffers failed (hr=0x887A0005)` —— 主线程在
+    //               销毁渲染线程仍在用的后备缓冲（命令队列有存活引用）
+    //       Vulkan：`[thread] MISUSE: GetCurrentBackBuffer ran on thread 1,
+    //               but this device is owned by thread 2` —— 归属守卫直接拒绝
+    //
+    // `Resize` 会 `WaitIdle` + `ResizeSwapChain` + 重建深度缓冲，**全是
+    // 设备操作**，所以它只能跑在设备的归属线程上。`Immediate` 下那就是
+    // 调用方线程，可以当场做；`Threaded` 下是渲染线程，所以这里只能
+    // **记下意图**，由消费侧在执行时读走。
+    //
+    // 【为什么不是"等在下一帧生效"这么简单就完了】
+    // 因为在 Threaded 下这个函数跑在主线程，而 `m_desc` 的更新、回读缓冲
+    // 的重建也都必须发生在重建**成功之后** —— 那件事发生在渲染线程上。
+    // 所以 `m_desc` 与回读由 `ApplyPendingResize()` 在消费侧更新
+    // （见那里的说明），而这个函数只负责"发现"与"表达意图"。
+    if (m_desc.render_mode == Daedalus::Renderer::RenderMode::Threaded)
+    {
+        m_pending_width = width;
+        m_pending_height = height;
+        return true;  // 意图已记录 —— 是否生效由消费侧的日志说了算
+    }
+
+    // Immediate：当场做。
+    //
+    // 【为什么把"渲染上下文拒绝重建"当成"没变"】
+    // `Resize` 在三种情况下返回 false：未初始化、宽或高为 0、尺寸相同。
+    // 前两种都意味着**现在不该重建**（最小化时 framebuffer 就是 0x0），
+    // 而第三种到不了这里。所以直接返回 —— 不更新 `m_desc`，
+    // 于是下一帧会再问一次，窗口恢复大小时自然接上。
+    return ApplyResize(width, height);
+}
+
+bool SceneContext::ApplyResize(uint32_t width, uint32_t height)
+{
+    // 【这个函数是"重建"的全部内容，两个模式与两个调用点共用它】
+    // 它**必须是设备归属线程上执行的** —— 见 `HandleWindowResize` 里
+    // 那段实测记录（主线程直接调会让 D3D12 的 ResizeBuffers 失败，
+    // 并让 Vulkan 的归属守卫拒绝）。
+    //
+    // 调用点：
+    //   `Immediate` → `HandleWindowResize` 直接调（调用方就是归属线程）
+    //   `Threaded`  → `ApplyPendingResize` 从 `RenderOnce` 里调
+    //                 （那里跑在渲染线程上）
+    if (!m_render.Resize(width, height))
+    {
+        return false;
+    }
+
+    // 【顺序：先把 desc 改成新尺寸，再重建回读缓冲】
+    // 因为 `CreateReadback` 自己从 `m_desc` 取区域尺寸 —— 反过来的话
+    // 它会按**旧**尺寸建一块缓冲，而交换链已经是新的了。
+    //
+    // 【但旧值必须先存下来，否则打点会恒真】
+    // 第一版直接在打印里读 `m_desc.width`，而那时它**已经被改成新值** ——
+    // 于是那行日志永远是 `800x450 -> 800x450`，看起来像"什么都没变"。
+    // 一个"看不出变化"的打点比没有打点更糟：它会让人以为尺寸没变过。
+    const uint32_t old_width = m_desc.width;
+    const uint32_t old_height = m_desc.height;
+
+    m_desc.width = width;
+    m_desc.height = height;
+
+    if (m_render.GetDevice() != nullptr)
+    {
+        if (!CreateReadback(*m_render.GetDevice(), m_render.GetSwapChain()))
+        {
+            // 【失败要报，但不算致命】画面仍然是对的，只是回读读不到 ——
+            // 而回读是验证路径，不是渲染路径。把它说清楚，
+            // 否则症状是"像素签名突然全零"，指向完全无关的地方。
+            //
+            // （`m_last_error` 是 `const char*`，默认 "none" —— 它**不是**
+            //   std::string，所以没有 `.empty()`。）
+            std::fprintf(stderr,
+                         "[scene] resize to %ux%u succeeded but the READBACK buffer could not be "
+                         "recreated (%s). Rendering continues; readback will be wrong.\n",
+                         width,
+                         height,
+                         m_last_error);
+        }
+    }
+
+    // 【打点：它是判据的一半】
+    // 另一半在验收脚本里断言的"回读尺寸 == 新尺寸"上。数字必须来自
+    // **重建之后**（也就是 `m_render.GetWidth()`），而不是来自调用方的
+    // 请求 —— 后者验的是"我请求了"，不是"它生效了"。
+    //
+    // 【它同时说明"在哪条线程上生效"】Threaded 下这行只可能由渲染线程
+    // 打出来 —— 于是"尺寸变化真的在归属线程上执行了"这件事在日志里
+    // 可见，而不需要读代码。
+    std::fprintf(stderr,
+                 "[scene] resized: %ux%u -> %ux%u (swap chain reports %ux%u; readback recreated; "
+                 "applied on thread %u)\n",
+                 old_width,
+                 old_height,
+                 width,
+                 height,
+                 m_render.GetWidth(),
+                 m_render.GetHeight(),
+                 Daedalus::ThisThreadId());
+    return true;
+}
+
+void SceneContext::OnRequestedResize(uint32_t width, uint32_t height, void* user)
+{
+    static_cast<SceneContext*>(user)->OnRequestedResizeImpl(width, height);
+}
+
+void SceneContext::OnRequestedResizeImpl(uint32_t width, uint32_t height)
+{
+    // 【这个函数由 `RenderOnce` 的开头调用 —— 那是唯一正确的时机】
+    // 三条约束同时被满足的地方只有它：
+    //   ① 在设备的归属线程上（`RenderOnce` 整个跑在消费线程上）
+    //   ② 不在任何命令列表的生命周期内（上一帧的刚在 `EndFrame` 提交并丢弃，
+    //      这一帧的还没取）
+    //   ③ 由内容侧执行（本类持有渲染上下文与回读缓冲）
+    //
+    // 详见 `engine_render_context.hpp` 里 `ResizeCallback` 的说明，
+    // 以及 `OnAfterPass` 顶部那段"试过错位置"的记录。
+    //
+    // 【`width/height` 是参数，不是从 `m_pending_*` 读的】
+    // 它们来自**包**（生产方在那一帧发现的尺寸）。参数化之后，这个函数
+    // 与"意图存在哪里"解耦 —— 而 `m_pending_*` 只是生产侧的表达方式。
+    if (width == 0 || height == 0)
+    {
+        return;
+    }
+
+    // 意图已经被执行，清掉它 —— 否则下一帧会重复重建（而 `Resize`
+    // 对"尺寸相同"会返回 false，所以不会死循环，但那是一次无谓的尝试）。
+    m_pending_width = 0;
+    m_pending_height = 0;
+
+    // 【失败不重试，下一帧重新发现】
+    // `Resize` 返回 false 的两种情形（未初始化、零尺寸）都意味着
+    // "现在不该重建"，而下一帧 `HandleWindowResize` 会重新发现尺寸
+    // 仍然不同并再次记下意图 —— 所以这里丢掉是安全的。
+    ApplyResize(width, height);
+}
+
+bool SceneContext::ApplyPendingResize()
+{
+    // 【保留它，但不再是主要路径】
+    // `OnRequestedResizeImpl`（经回调）是 Threaded 下的实际路径 ——
+    // 它由 `RenderOnce` 在正确时机触发。这个函数留给"有人想手动
+    // 把待生效的尺寸应用掉"的场景，语义与回调版一致。
+    if (m_pending_width == 0 || m_pending_height == 0)
+    {
+        return false;
+    }
+
+    const uint32_t width = m_pending_width;
+    const uint32_t height = m_pending_height;
+    m_pending_width = 0;
+    m_pending_height = 0;
+
+    if (!ApplyResize(width, height))
+    {
+        // 【重建失败时把请求丢掉，而不是无限重试】
+        // 理由同上：下一帧会重新发现。
+        return false;
+    }
+    return true;
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // 每帧
 // ─────────────────────────────────────────────────────────────────────
@@ -825,6 +1187,18 @@ void SceneContext::Render()
     {
         return;
     }
+
+    // 【尺寸检查必须在生产之前】（D15）
+    //
+    // `Immediate` 下这一句会**当场**重建（调用方就是设备归属线程），
+    // 于是紧接着的生产与消费都按新尺寸走 —— 顺序天然正确。
+    // `Threaded` 下它只记下意图，而意图经帧包传到消费侧执行。
+    //
+    // 【为什么放在这里而不是让调用方记得调】它紧挨着"用这个尺寸生产"
+    // 那一步，所以"忘了调"的后果（画面冻在旧尺寸上）在代码上是显眼的。
+    // `probe/scene.cpp` 与将来的 `Engine::Run` 都只需每帧调 `Render()`。
+    HandleWindowResize();
+
     m_render.RenderFrame();
 }
 
@@ -857,6 +1231,21 @@ void SceneContext::OnBuildPacketImpl(Daedalus::Renderer::FramePacket& packet)
     //
     // 所以这里只做两件事：从场景的**纯数据**里取值、算矩阵。
     // `m_render.GetDevice()` 在下面出现一次都不行。
+
+    // ── 尺寸变化请求（D15，Threaded）──────────────────────────────
+    //
+    // 【为什么在包里传，而不是生产方直接调 `Resize`】
+    // 因为 `Resize` 全是设备操作，而 Threaded 下设备属于渲染线程。
+    // 直接调会被两个后端以不同方式拒绝（实测，见 `HandleWindowResize`
+    // 里那段记录）。包里传的是**意图**，执行在消费侧 ——
+    // 这与本函数"一个设备调用都没有"的硬约束是同一条。
+    //
+    // 【为什么 0 表示"没有请求"】因为"改成 0x0"不是一个有意义的请求
+    // （`Resize` 自己也会拒绝它），所以 0 可以安全地当作空值。
+    // 位置在函数**最前面**：它描述的是"这一帧整体怎么跑"，
+    // 而不是"画什么" —— 与后面那些 per-object 的数据不同层。
+    packet.requested_width = m_pending_width;
+    packet.requested_height = m_pending_height;
 
     // ── 每帧全局（set 0）─────────────────────────────────────────
     //
@@ -911,6 +1300,21 @@ void SceneContext::OnBuildPacketImpl(Daedalus::Renderer::FramePacket& packet)
 void SceneContext::OnAfterPass(const Daedalus::Renderer::FrameContext& frame, void* user)
 {
     SceneContext* self = static_cast<SceneContext*>(user);
+
+    // 【尺寸变化的生效点**不在这里** —— 试过，两个后端都以不同方式炸了】
+    //
+    // 第一版把 `ApplyPendingResize()` 放在这里，理由听起来很对：
+    // "消费侧唯一能跑内容代码的地方"。实测结果：
+    //   D3D12 ：**访问违例**（exit 0xC0000005）
+    //   Vulkan：回读全零（geometry=0 all_zero=360000）
+    //
+    // 根因是时机：这一帧的命令列表**已经录进了旧后备缓冲的拷贝**
+    // （就在下面那句），而 `Resize` 会销毁那些后备缓冲并在池里创建新的 ——
+    // 于是刚才录的那条拷贝指向一块**已释放**的资源。回读全零正是它的表现。
+    //
+    // 正确的时机是"整帧结束之后、下一帧开始之前"，因为那时命令列表
+    // 已经提交且**每帧都会被丢弃重建**。那个点在 `RenderOnce` 的开头
+    // （`BeginFrame` 之前），见那里的调用。
     if (!self->m_readback_ready)
     {
         return;
@@ -947,6 +1351,37 @@ SceneContext::ReadbackResult SceneContext::ReadBackLastFrame()
     //
     // `Immediate` 下这是一个空操作。
     m_render.WaitForRenderedFrames(m_frame_index);
+
+    // ── 【D09：等它画完之后，再取得独占】────────────────────────
+    //
+    // 【顺序是实测定下来的，不能反】第一版把 `SuspendRenderThread()`
+    // 放在 `WaitForRenderedFrames()` **之前**，理由听起来对（"先独占再等，
+    // 免得它继续跑"）。实测结果：
+    //
+    //     WaitForRenderedFrames 每次都**超时**
+    //     geometry 43699 → 43834（clear 877901 → 877766）
+    //
+    // 原因：渲染线程在"已发布但还没消费完"的尾帧上被暂停了 ——
+    // 于是主线程等的那个帧号**永远不会到达**，超时后读到的是上一张图。
+    // 也就是说：**暂停早了，把要等的东西一起冻住了。**
+    //
+    // 正确的顺序是"先让它把已发布的帧跑完，再独占" ——
+    // 因为暂停的语义是"别再开始新帧"，而不是"手头这帧也别做完"。
+    //
+    // 【为什么用 RAII 而不是在末尾配对调用】这个函数有**四个 return 点**
+    // （两次失败早退 + 正常返回），而漏掉任何一处配对都会让渲染线程
+    // **永久停住** —— 症状是挂起，不是报错。RAII 让"恢复"与作用域绑定，
+    // 于是它不可能被漏掉。
+    m_render.SuspendRenderThread();
+    struct RenderThreadResume
+    {
+        Daedalus::Renderer::EngineRenderContext* context;
+        ~RenderThreadResume()
+        {
+            context->ResumeRenderThread();
+        }
+    };
+    const RenderThreadResume resume_guard{&m_render};
 
     device->WaitIdle();
 

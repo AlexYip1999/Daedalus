@@ -42,6 +42,34 @@ Renderer::~Renderer()
 
 bool Renderer::Initialize(const RendererDesc& desc)
 {
+    // 【可重入必须被拒绝，而不是被容忍】
+    //
+    // 原来这里没有守卫，于是 `Initialize → Shutdown → Initialize` 会得到：
+    //   ① `m_shutdown_done` **仍然是 true**（本函数不清它），于是第二次
+    //      `Shutdown()` 在第一行就返回 → `MeshPool::DestroyAll` 永不执行
+    //      → 第二轮创建的网格只由设备析构兜底，而且 `~Renderer` 也不警告
+    //      （`m_initialized` 已经是 true 了）。**完全无声。**
+    //      （2026-10 架构审计 D12。）
+    //   ② 即使清了 `m_shutdown_done`，第二次 `Initialize` 也会覆盖
+    //      `m_device` / `m_debug_name`，而第一轮的网格还挂在池里 ——
+    //      那些网格属于**上一个设备**。
+    //
+    // 所以正确的形状是**拒绝**第二次：一个 Renderer 实例对应一次
+    // "拿到设备"的生命周期。要换设备就换一个实例，或者显式
+    // `Shutdown()` 之后重建（那就需要一个 reset 语义，而它现在没有 ——
+    // 与其猜一个，不如让调用方明确地失败）。
+    if (m_initialized)
+    {
+        std::fprintf(
+            stderr,
+            "[renderer] Initialize REFUSED: '%s' is already initialized (shutdown_done=%d). "
+            "One Renderer instance corresponds to one device lifetime -- use a new "
+            "instance, or Shutdown() this one first.\n",
+            m_debug_name ? m_debug_name : "<unnamed>",
+            m_shutdown_done ? 1 : 0);
+        return false;
+    }
+
     if (desc.device == nullptr)
     {
         std::fprintf(stderr, "[renderer] Initialize: desc.device is null\n");
@@ -51,6 +79,13 @@ bool Renderer::Initialize(const RendererDesc& desc)
     m_device = desc.device;
     m_debug_name = desc.debug_name;
     m_initialized = true;
+
+    // 【`m_shutdown_done` 与 `m_initialized` 必须一起复位】
+    // 上面已经拒绝了"已初始化"的情况，所以这一行今天到不了 ——
+    // 但它是**成对语义的一部分**：两个标志描述同一个生命周期，任何
+    // 一方单独复位都会造出"已初始化但已收尾"这种矛盾的中间态。
+    // 留着它，是为了让下一个改动这个函数的人不必重新推导一遍。
+    m_shutdown_done = false;
 
     // 预留提交数组的容量。16 个物体是 --scene 的现状；给到 64 是为了让
     // 稳态下 EndPass 不再重新分配 —— 但那只是省一次 malloc，

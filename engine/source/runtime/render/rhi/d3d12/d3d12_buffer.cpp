@@ -23,6 +23,10 @@
 // 与本文件毫无关系的类的完整定义。
 #include "runtime/render/rhi/d3d12/d3d12_translate.hpp"
 
+// 【D09：归属检查需要它】`MapBuffer` / `UnmapBuffer` / `Destroy(BufferHandle)`
+// 各有一条归属守卫。
+#include "runtime/core/thread/thread_affinity.hpp"
+
 #include <d3d12sdklayers.h>
 #include <windows.h>
 
@@ -328,6 +332,13 @@ void D3D12Device::SetTrackedBufferState(BufferHandle handle, ResourceState state
 // ─────────────────────────────────────────────────────────────────────
 Device::MappedBuffer D3D12Device::MapBuffer(BufferHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "MapBuffer"))
+    {
+        return MappedBuffer{};
+    }
     MappedBuffer result;
 
     D3D12BufferEntry* entry = GetBufferEntry(handle);
@@ -399,6 +410,13 @@ uint32_t D3D12Device::GetReadbackRowPitch(BufferHandle handle) const
 
 void D3D12Device::UnmapBuffer(BufferHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "UnmapBuffer"))
+    {
+        return;
+    }
     D3D12BufferEntry* entry = GetBufferEntry(handle);
     if (entry == nullptr || entry->resource == nullptr || entry->mapped == nullptr)
     {

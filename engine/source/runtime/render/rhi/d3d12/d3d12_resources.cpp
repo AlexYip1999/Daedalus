@@ -209,16 +209,54 @@ Device::TextureInfo D3D12Device::GetTextureInfo(TextureHandle handle) const
 // 每帧从当前 slot 的块里线性分配，BeginFrame 时整体复位。
 // 不要每帧从堆里 new/delete 描述符，也不要用一个全局堆。
 // ─────────────────────────────────────────────────────────────────────
+// ── 【D09：这 8 个 Destroy 各有一次归属检查】───────────────────────
+//
+// 契约是"触碰设备状态必须是设备的所有者线程"。**销毁**要补一个例外：
+// 关停路径上所有者线程已经退出（`EngineRenderContext::Shutdown` 先
+// `StopRenderThread()`，再销毁交换链与设备 —— 那是正确顺序，因为线程
+// 还活着时销毁设备资源在 Vulkan 侧是 UAF）。
+//
+// 所以判据是 `RenderOwnerOrStopped`：正常运行时必须在所有者线程上，
+// 而已排空/已暂停之后任意线程都行。
+//
+// 【它抓到的是真东西】加上这些守卫之后实测发现：`Threaded` 下主线程
+// 回读时会调 `Destroy(Texture)` / `DestroySwapChain`，而那时渲染线程
+// **仍在跑** —— 5 条 MISUSE。那促成了 `EngineRenderContext` 的
+// `SuspendRenderThread()/ResumeRenderThread()`：回读路径现在先取得
+// 独占，之后这些入口才**真的**满足判据（而不是靠"探针恰好静止"）。
 // ─────────────────────────────────────────────────────────────────────
-// 销毁 —— 【注意：不是立即释放】
+// ─────────────────────────────────────────────────────────────────────
+// 销毁 —— 【注意：不是"所有 Destroy 都立即释放"，也不是"所有都延迟"】
 //
-// 每个 Destroy* 都走同一条路：
-//     auto resource = m_pool.Release(handle);      // 句柄立刻失效，防止上层再用
-//     RetireObject([resource]() mutable { resource.Reset(); });  // GPU 用完才真释放
+// 【这一段曾经声称"每个 Destroy* 都走同一条路"，那句话是错的】
+// 原文（2026-10 架构审计 D18）：
 //
-// 顺序很关键：先让句柄失效（这样「释放后继续用」会立刻被检测到），
-// 再延迟真正释放 GPU 资源（这样「GPU 还在用」不会变成 use-after-free）。
-// 这两件事必须分开处理 —— 把它们合成一件事正是 UE 引用计数模型的问题所在。
+//     每个 Destroy* 都走同一条路：
+//         auto resource = m_pool.Release(handle);      // 句柄立刻失效
+//         RetireObject([resource]() mutable { resource.Reset(); });
+//
+// 逐个数下来，**八个里只有四个**真的退役，另外四个是立即回收：
+//
+//     走退役队列（4）  Buffer / Texture / PipelineLayout / BindGroup
+//     立即回收（4）    Sampler / Shader / Pipeline / Fence
+//
+// 而"立即回收"那四个**各自有理由**，不是漏了：
+//     Sampler  没有 GPU 资源（desc 存在池里，描述符在 BindGroup 创建时写入）
+//     Shader   只有 CPU 侧字节码（真正的 DXIL 已经进了 PSO）
+//     Pipeline PSO 是 GPU 对象，但 D3D12 的 PSO 绑定发生在**录制期**，
+//              提交后 GPU 只认命令流里已经记下的东西 —— 见该函数里的说明
+//     Fence    用户级 fence 还没实现（CreateFence 是存根）
+//
+// 【为什么这条过期注释值得单独改】它把"退役"说成**唯一**的路，
+// 于是下一个加 Destroy 的人会照着抄一遍 `RetireObject` —— 那对一个
+// 纯 CPU 条目是白等 F 帧，而对 PSO 那种"提交后不再被引用"的类型
+// 是白占一份退役槽位。**一条把特例说成通则的注释，会教出错误的新代码。**
+//
+// 【两条共用的、真正的不变量】八个都遵守：
+//   ① 先让**句柄失效**（`Release` 递增 generation），这样"释放后再用"
+//      会立刻被检测到 —— 与底层资源何时真正释放无关。
+//   ② 只有**GPU 在提交后仍可能引用**的对象才延迟释放。
+// 这两件事必须分开 —— 把它们合成一件事正是 UE 引用计数模型的批评点。
 //
 // 【这段设计注释写在实现之前很久，而实现一直是空的】
 // 上面那段话在本文件里放了十几轮，而八个 Destroy 全是 `{ (void)handle; }`。
@@ -228,11 +266,18 @@ Device::TextureInfo D3D12Device::GetTextureInfo(TextureHandle handle) const
 //
 // 现在它是真的了，靠的是 ResourcePool<T>（见 rhi/resource_pool.hpp）：
 //   * Release 递增 generation -> 旧句柄立刻失效（悬垂检测生效）
-//   * 条目被移动出来 -> 交给退役队列，GPU 用完才 Reset
+//   * 需要延迟的条目被移动出来 -> 交给退役队列，GPU 用完才 Reset
 // ─────────────────────────────────────────────────────────────────────
 
 void D3D12Device::Destroy(BufferHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(BufferHandle)"))
+    {
+        return;
+    }
     // 缓冲没有需要 GPU 之后才释放的独立对象 —— resource 本身就是那个
     // 要等的东西，所以把整条目交给退役队列即可。
     D3D12BufferEntry released;
@@ -261,6 +306,13 @@ void D3D12Device::Destroy(BufferHandle handle)
 
 void D3D12Device::Destroy(TextureHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(TextureHandle)"))
+    {
+        return;
+    }
     D3D12TextureEntry released;
     if (!m_textures.Release(handle, released))
     {
@@ -288,6 +340,13 @@ void D3D12Device::Destroy(TextureHandle handle)
 
 void D3D12Device::Destroy(SamplerHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(SamplerHandle)"))
+    {
+        return;
+    }
     // 采样器没有 GPU 资源（desc 存在池里，描述符在 BindGroup 创建时写入），
     // 所以不需要退役 —— 立即回收槽位是安全的。
     //
@@ -310,6 +369,13 @@ void D3D12Device::Destroy(SamplerHandle handle)
 
 void D3D12Device::Destroy(ShaderHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(ShaderHandle)"))
+    {
+        return;
+    }
     // 着色器只有一份 CPU 侧字节码（真正的 DXIL 已经进了 PSO），
     // 所以同样是立即回收。
     D3D12ShaderEntry released;
@@ -327,6 +393,13 @@ void D3D12Device::Destroy(ShaderHandle handle)
 
 void D3D12Device::Destroy(PipelineHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(PipelineHandle)"))
+    {
+        return;
+    }
     // PSO 是 GPU 对象，但**命令列表一旦录制完就不再引用它**——
     // D3D12 的 PSO 绑定发生在录制期，提交后 GPU 只认命令流里已经
     // 烘进去的状态。所以严格说可以立即释放。
@@ -355,6 +428,13 @@ void D3D12Device::Destroy(PipelineHandle handle)
 
 void D3D12Device::Destroy(PipelineLayoutHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(PipelineLayoutHandle)"))
+    {
+        return;
+    }
     D3D12PipelineLayoutEntry released;
     if (!m_pipeline_layouts.Release(handle, released))
     {
@@ -376,6 +456,13 @@ void D3D12Device::Destroy(PipelineLayoutHandle handle)
 
 void D3D12Device::Destroy(BindGroupHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(BindGroupHandle)"))
+    {
+        return;
+    }
     D3D12BindGroupEntry released;
     if (!m_bind_groups.Release(handle, released))
     {
@@ -392,6 +479,13 @@ void D3D12Device::Destroy(BindGroupHandle handle)
 
 void D3D12Device::Destroy(FenceHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(FenceHandle)"))
+    {
+        return;
+    }
     // 用户级 fence 还没实现（CreateFence 是存根），所以这里只报一次。
     // 【为什么仍然写出来】留空会让"销毁了一个 fence"看起来成功了。
     std::fprintf(stderr,

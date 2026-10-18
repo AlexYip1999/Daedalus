@@ -519,6 +519,11 @@ void D3D12Device::Shutdown()
     WaitIdle();
     DrainQueue();
 
+    // ── 【D09：GPU 已排空 —— 从这里往下不再要求归属线程】──
+    // 位置是选出来的：必须在两次排空之后（那之后没有在飞的工作），
+    // 且在后面所有 Release / 交换链释放之前（那些正是需要放行的入口）。
+    m_render_stopped = true;
+
     // ①b 关闭命令列表，并把分配器**重置**（而不是释放）。
     //
     // 【关键：分配器必须活到交换链被释放之后】
@@ -564,8 +569,13 @@ void D3D12Device::Shutdown()
     }
 
     // 收割退役队列（可能包含之前请求销毁的交换链）
+    //
+    // 【这里是无条件清空，与 `CollectRetiredObjects` 的逐条判断不同 —— 是有意的】
+    // 关停路径上 `WaitIdle` 已经跑过（见本函数开头），所以 GPU 上没有任何
+    // 在飞的工作，**所有**戳号的条目都安全。逐条判断在这里只是多余。
     for (auto& queue : m_retire_queue)
     {
+        m_pending_retire_count -= queue.size();  // 见下：原来漏了这一步
         queue.clear();
     }
     m_retire_queue.clear();
@@ -707,7 +717,10 @@ void D3D12Device::BeginFrame()
     }
 
     // fence 已通过 -> 这一帧占用的资源不再被 GPU 引用 -> 收割退役队列
-    CollectRetiredObjects(slot);
+    //
+    // 【传的是这次真正等到的值（D03）】`wait_value` 是本槽上一次使用时的
+    // 栅栏值（没等过就是 0）。收割按它逐条判断，而不是"这一槽全放"。
+    CollectRetiredObjects(slot, wait_value);
 
     // 重置本 slot 的分配器。
     //
@@ -1398,6 +1411,13 @@ void D3D12Device::DrainQueue()
 
 void D3D12Device::WaitIdle()
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "WaitIdle"))
+    {
+        return;
+    }
     if (!m_command_queue || !m_frame_fence)
     {
         return;
@@ -1442,11 +1462,30 @@ void D3D12Device::RetireObject(std::function<void()>&& deleter)
         return;
     }
 
-    m_retire_queue[m_frame_index].push_back(std::move(deleter));
+    // 【戳上本帧的栅栏值】
+    //
+    // `m_frame_slots[m_frame_index].fence_value` 在本帧的 `EndFrame` 里
+    // 被设成"本帧要 signal 的值"，而那一步发生在**帧内**（在推进
+    // `m_frame_index` 之前）—— 所以帧内任何时刻入队都能读到本帧的值。
+    //
+    // 【它把一条不变量变成代码里可见的东西】
+    // 契约是"第 N 帧销毁的资源，等第 N+F 帧的栅栏过了才释放"。
+    // 这条性质**原本也能成立**，但成立的理由绕：
+    //   帧 N 内入队 → 落在 `queue[N % F]` → 它要等 `BeginFrame(N+F)`
+    //   才被收割，而那时 `BeginFrame` 等的正是 `fence[N]` —— 于是安全。
+    // 也就是说它依赖"条目会在队列里留 F 帧"这个**循环计数**的论证。
+    //
+    // 戳上值之后，安全条件变成 `stamp <= 本次等到的值`，**在收割处直接可见**
+    // 并可直接断言，不必再推一遍循环计数。
+    //
+    // 【2026-10 的更正：审计报的"少等一帧"是误报】见 `CollectRetiredObjects`
+    // 顶部那段——实测 `stamp` 与旧代码的 `wait_value` 相等，两种实现等价。
+    const uint64_t stamp = m_frame_slots[m_frame_index].fence_value;
+    m_retire_queue[m_frame_index].push_back(RetireEntry{stamp, std::move(deleter)});
     ++m_pending_retire_count;
 }
 
-void D3D12Device::CollectRetiredObjects(uint32_t frame_slot)
+void D3D12Device::CollectRetiredObjects(uint32_t frame_slot, uint64_t completed_fence)
 {
     auto& queue = m_retire_queue[frame_slot];
     if (queue.empty())
@@ -1454,8 +1493,67 @@ void D3D12Device::CollectRetiredObjects(uint32_t frame_slot)
         return;
     }
 
-    m_pending_retire_count -= queue.size();
-    queue.clear();  // std::function 析构时触发 COM Release
+    // ── 【2026-10 更正：审计报的"少等一帧"是**误报**，这一节记下为什么】──
+    //
+    // 审计（D03）的推理是：帧 N 中间 `Destroy` → 入队 `queue[N % F]` →
+    // `BeginFrame(N+1)` 只等到帧 `N+1-F` 的栅栏就把整个队列清掉 →
+    // **帧 N 的 GPU 工作没被等过** → 少等了整整一个流水线深度。
+    //
+    // 那个推理漏了一步：**`BeginFrame(N+1)` 清的不是 `queue[N % F]`。**
+    // 它清的是 `queue[(N+1) % F]` —— 另一个槽。帧 N 入队的条目要一直留到
+    // `BeginFrame(N+F)` 才轮到自己的槽，而**那一次等的正是 `fence[N]`**：
+    //
+    //     queue[N%F] 的归位点是 BeginFrame(N+F)   （循环计数，环长 F）
+    //     BeginFrame(N+F) 的 wait_value == fence[N]（该槽上一次使用就是帧 N）
+    //     ⇒ 释放时帧 N 的 GPU 工作**恰好已经等过**
+    //
+    // 而且条目在中间那些 `BeginFrame` 里**碰不到自己那个槽**，所以
+    // "提前清掉"这件事在结构上不可能发生。
+    //
+    // 【实测证据】给入队处与收割处各加一条诊断并排打印，这个探针里：
+    //     Retire stamp=4 (slot=1)  ←  新代码的戳号
+    //     BeginFrame(slot=1) waited_for=4  ←  旧代码会用的值
+    // **两者相等**，所以两种实现等价（`stamp <= completed` 与
+    // `waited_for >= stamp` 给出同一个结论）。
+    //
+    // 【那这次改动留下了什么】留下的是**理由的形状**：
+    // 原来"什么时候可以放"要靠上面那段循环计数的论证才成立；
+    // 现在它是收割处一行可直接读的 `stamp <= completed`。
+    // 一个依赖计数论证的不变量，与一个写在代码里的不变量，**值一样但可靠度不同**。
+    //
+    // 【为什么仍然逐条判断而不是回到 `clear()`】
+    // 因为逐条判断让"这个条目还不能放"这件事在代码里**表达得出来**，
+    // 而 `clear()` 只能靠读者相信循环计数是对的。多出的代价是一次
+    // O(n)（队列通常只有几条）与一次比较。
+
+    // 【留下的是"还没到"的条目，而它必须被说出来】
+    // 沉默地留下会让"pending_retire 为什么还在涨"变成一个需要读代码的问题。
+    // 只在真的留下时打印，所以稳态下没有输出。
+    const size_t before_count = queue.size();
+    queue.erase(std::remove_if(queue.begin(),
+                               queue.end(),
+                               [completed_fence](const RetireEntry& entry)
+                               {
+                                   return entry.fence_stamp <= completed_fence;
+                               }),
+                queue.end());
+
+    const size_t released = before_count - queue.size();
+    m_pending_retire_count -= released;
+
+    // 【留下的是"还没到"的条目，而它必须被说出来】
+    // 沉默地留下会让"pending_retire 为什么还在涨"变成一个需要读代码的问题。
+    // 只在真的留下时打印，所以稳态下没有输出。
+    if (!queue.empty())
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CollectRetiredObjects(slot=%u): released %zu, %zu still waiting "
+                     "(their fence stamps are ahead of completed=%llu)\n",
+                     frame_slot,
+                     released,
+                     queue.size(),
+                     static_cast<unsigned long long>(completed_fence));
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────

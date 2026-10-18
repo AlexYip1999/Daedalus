@@ -72,6 +72,11 @@ DXGI_FORMAT ToDXGIFormat(TextureFormat format)
 // ─────────────────────────────────────────────────────────────────────
 SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
 {
+    // 【D09：RenderOwner 档】调用点决定了它 —— 两种模式下它都跑在归属线程上。
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY(ThreadAffinity::RenderOwner, m_render_owner, "CreateSwapChain"))
+    {
+        return {};
+    }
     if (desc.native_window == nullptr)
     {
         std::fprintf(stderr, "[RHI][D3D12] CreateSwapChain: native_window is null\n");
@@ -400,6 +405,13 @@ void D3D12Device::ReleaseBackBufferReferences(D3D12SwapChain& chain)
 
 void D3D12Device::DestroySwapChain(SwapChainHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "DestroySwapChain"))
+    {
+        return;
+    }
     if (!handle.IsValid() || handle.index >= m_swap_chains.size())
     {
         return;
@@ -547,6 +559,11 @@ void D3D12Device::DestroySwapChain(SwapChainHandle handle)
 // ─────────────────────────────────────────────────────────────────────
 void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height)
 {
+    // 【D09：RenderOwner 档】调用点决定了它 —— 两种模式下它都跑在归属线程上。
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY(ThreadAffinity::RenderOwner, m_render_owner, "ResizeSwapChain"))
+    {
+        return;
+    }
     if (!handle.IsValid() || handle.index >= m_swap_chains.size() || !m_swap_chains[handle.index])
     {
         return;
@@ -779,6 +796,38 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
         // 尺寸也要更新 —— SetRenderTargets 从这里取 viewport
         entry.info.width = width;
         entry.info.height = height;
+
+        // ── 【这一段是补的：ResizeSwapChain 建出的条目以前永远是 format 0】──
+        //
+        // `CreateSwapChain`（本文件 :305-312）设了六项：
+        //     width / height / depth / mip_levels / array_size / format / is_valid
+        // 而这里原来只设了 width / height / is_valid / current_state ——
+        // **`format` 从来没被设过**，它保持默认值 0。
+        //
+        // 后果是一个很难归因的报错链（2026-10 实现 D15 的判据时实测撞到）：
+        //
+        //     [RHI][D3D12] cannot compute a row pitch for texture format 0
+        //                  -- it has no defined byte size.
+        //     [RHI][D3D12] CreateBuffer: size is 0
+        //
+        // 也就是"回读缓冲建不出来"，而报错指向**纹理格式**与**缓冲大小**，
+        // 与真正的原因（resize 少填了几个字段）完全脱节。
+        //
+        // 【为什么它一直没被发现】因为 `ResizeSwapChain` 只有
+        // `--swapchain-probe` 直接调过（硬编码尺寸），而**没有任何一条
+        // 真实路径调用过 `Resize`** —— 那条验的是"resize 之后能 Present"，
+        // 不碰 `info` 的字段。这正是 D15 的形状："代码存在但从未被走过"。
+        //
+        // 【为什么现在把四项都补上，而不是只补 format】
+        // `depth` / `mip_levels` / `array_size` 同样是创建路径设了、
+        // 这里没设的字段。今天没人读它们（后备缓冲是 2D、单 mip、单层），
+        // 但"创建路径与重建路径必须设置同一组字段"是一条**结构性**要求 ——
+        // 只补被撞到的那一个，就是把下一次同样的坑留着。
+        // 两处现在逐字段对应，`CreateSwapChain` 那边加字段时这里会显眼地缺一块。
+        entry.info.depth = 1;
+        entry.info.mip_levels = 1;
+        entry.info.array_size = 1;
+        entry.info.format = chain.format;
         entry.info.is_valid = true;
 
         entry.is_back_buffer = true;

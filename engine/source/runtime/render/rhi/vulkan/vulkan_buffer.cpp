@@ -28,6 +28,8 @@
 // Vulkan 侧需要 memory type 的选择逻辑，而 D3D12 侧只需要三个枚举。
 // ─────────────────────────────────────────────────────────────────────
 #include "runtime/render/rhi/vulkan/vulkan_device.hpp"
+// 【D09：归属检查需要它】
+#include "runtime/core/thread/thread_affinity.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -430,6 +432,13 @@ Device::BufferInfo VulkanDevice::GetBufferInfo(BufferHandle handle) const
 // ─────────────────────────────────────────────────────────────────────
 Device::MappedBuffer VulkanDevice::MapBuffer(BufferHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "MapBuffer"))
+    {
+        return MappedBuffer{};
+    }
     MappedBuffer out;
 
     VulkanBufferEntry* entry = m_buffers.Get(handle);
@@ -472,6 +481,13 @@ Device::MappedBuffer VulkanDevice::MapBuffer(BufferHandle handle)
 
 void VulkanDevice::UnmapBuffer(BufferHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "UnmapBuffer"))
+    {
+        return;
+    }
     VulkanBufferEntry* entry = m_buffers.Get(handle);
     if (entry == nullptr || entry->mapped == nullptr)
     {
@@ -587,6 +603,13 @@ void VulkanDevice::SetReadbackRowPitch(BufferHandle handle, uint32_t row_pitch)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanDevice::Destroy(BufferHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(BufferHandle)"))
+    {
+        return;
+    }
     VulkanBufferEntry released;
     if (!m_buffers.Release(handle, released))
     {

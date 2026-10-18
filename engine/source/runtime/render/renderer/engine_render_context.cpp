@@ -4,16 +4,59 @@
 
 #include <cstdio>
 #include <cstring>
+// 【D09：暂停握手里用 `wait_for` 的超时，需要 <chrono>】
+#include <chrono>
 
 namespace Daedalus::Renderer
 {
 
 EngineRenderContext::~EngineRenderContext()
 {
+    // 【析构不能负责全部收尾，但**必须**停线程 —— 这两件事的原因不同】
+    //
+    // 原来的析构只打印一句警告，理由是"设备可能在 Shutdown 之前就已经被
+    // 销毁，那时去 Destroy 是在解引用悬垂指针 —— 比泄漏更糟"。
+    // **那条理由只覆盖设备，完全没覆盖 T5 引入的新事实：自己那条线程
+    // 还在跑。**（2026-10 架构审计 D06。）
+    //
+    // 不停线程的后果分两种，都不可接受：
+    //   ① `Daedalus::Thread` 里的 `std::thread` 在 joinable 时析构
+    //      → **`std::terminate`**。这是**确定性**的 abort，不是竞态 ——
+    //      只要 Threaded 模式下有一条不调 `Shutdown()` 的退出路径就会中
+    //      （游戏里最常见的形态：资产加载失败就 `return 1`）。
+    //   ② 派生对象的成员（`SceneContext` 的 `m_readback_*`）可能在
+    //      本对象析构之前就已经没了，而渲染线程的 `after_pass` 回调
+    //      仍在读写它们 = UAF。`SceneContext` 的成员声明顺序使这一点
+    //      必然成立，不是"可能"。
+    //
+    // 【为什么"停线程"在这里是安全的，而"销毁设备"不是】
+    // 看头文件的成员声明顺序：`m_render_thread`（:356）在
+    // `m_queue`（:333）、`m_renderer`（:309）、`m_callbacks`（:310）
+    // **之后**声明 → 逆序析构 → **本析构体执行时它们全都还活着**。
+    // 所以 `StopRenderThread()`（它要 `m_queue` 与 `m_render_thread`）
+    // 在这里是完备的。
+    //
+    // 而设备不行：`m_device`（:305）声明在**更前面** → 更晚析构，但它的
+    // 生死由**调用方**决定（`RHI::Device::Destroy` 是显式的），析构体
+    // 无法知道指针是否还有效。所以这里**只停线程，仍然不碰设备** ——
+    // 保留原来那句警告的位置与理由，只是不再把它当作"什么都不做"的借口。
+    //
+    // 【这就是"析构可以少做，但不能不做"的边界】
+    // 停线程：析构能做、且必须做（它只依赖本对象自己的成员）。
+    // 销毁设备：析构不能做（它依赖外部的生命周期）。
+    if (m_render_thread.IsRunning())
+    {
+        StopRenderThread();
+        std::fprintf(stderr,
+                     "[render-context] '%s' destroyed while the render thread was still running. "
+                     "The thread has been stopped (otherwise its std::thread would terminate the "
+                     "process), but the device was NOT released -- call Shutdown() to do that.\n",
+                     m_debug_name ? m_debug_name : "<unnamed>");
+        return;
+    }
+
     // 【析构不是收尾的地方，但也不能静默】
     // 与 Renderer 的约定一致：不说"我替你收好了"，而是把"你忘了"说出来。
-    // 因为设备可能在 Shutdown 之前就已经被销毁，那时去 Destroy 是在
-    // 解引用悬垂指针 —— 比泄漏更糟。
     if (m_initialized)
     {
         std::fprintf(stderr,
@@ -69,6 +112,39 @@ void EngineRenderContext::DestroySizeDependentResources()
 
 bool EngineRenderContext::Initialize(const Desc& desc)
 {
+    // ── ⓪ 重入守卫：必须在**任何副作用之前** ──────────────────────
+    //
+    // 原来没有守卫（2026-10 架构审计 D13），于是第二次 `Initialize` 会：
+    //   * `m_device = RHI::Device::Create(...)` **覆盖**第一个设备指针
+    //     → 第一个设备 + 交换链 + 深度缓冲 + 窗口 **全部泄漏**，
+    //       而且没有任何一条日志说这件事发生了
+    //   * Threaded 变体先撞 `Thread::Start` 的"已在运行"拒绝 → 返回 false，
+    //     而**第一条渲染线程仍在跑**
+    //   * `m_queue.Initialize()` 再跑一遍，把在建的队列状态重置掉
+    //
+    // 【为什么放在参数校验之前】
+    // 校验是纯读的、没有副作用，所以顺序在语义上无所谓 —— 但"重入"
+    // 是比"参数不合法"**更根本**的错误：调用方搞错了对象的生命周期，
+    // 而不是填错了一个字段。先报更根本的那条，诊断才不会跑偏。
+    //
+    // 【判据为什么是两个条件的或】
+    // `m_initialized` 覆盖成功过一次的情形；`m_device != nullptr` 覆盖
+    // "上一次 Initialize 失败在中途、但设备已经建出来了"的情形
+    // （见 `Shutdown` 里关于 D07 的说明）。只看 `m_initialized` 会漏掉后者，
+    // 而那正是会泄漏的那一种。
+    if (m_initialized || m_device != nullptr)
+    {
+        std::fprintf(stderr,
+                     "[render-context] Initialize REFUSED: '%s' is already initialized "
+                     "(initialized=%d device=%s). Call Shutdown() first, or use a new instance -- "
+                     "re-initializing would overwrite the device pointer and leak the whole first "
+                     "generation.\n",
+                     m_debug_name ? m_debug_name : "<unnamed>",
+                     m_initialized ? 1 : 0,
+                     m_device != nullptr ? "non-null" : "null");
+        return false;
+    }
+
     if (desc.native_window == nullptr)
     {
         std::fprintf(stderr, "[render-context] Initialize: native_window is null\n");
@@ -132,7 +208,22 @@ bool EngineRenderContext::Initialize(const Desc& desc)
     //  主线程调的。两条路径调用同一段代码，差别只在"谁调"。)
     if (m_render_mode == RenderMode::Threaded)
     {
-        m_initialized = true;  // 线程体里会检查它
+        // 【这一行原来带着一句假注释："线程体里会检查它"】
+        //
+        // `RenderThreadLoop` **从来没有读过 `m_initialized`**
+        // （2026-10 架构审计 D18 逐行对过）。
+        //
+        // 【它为什么不只是"过期的说明"】那句话在为**置位时机**背书：
+        // 有了它，在 `Start()` **之前**置 `m_initialized = true` 看起来是
+        // 安全的（"线程会检查它"）。而实际上那个窗口里 `m_device` 还是
+        // nullptr —— 任何读到"已初始化"就去用设备的人都会解引用空指针。
+        // 我实现 D13 的重入守卫时正是先读了这句话，才不得不自己去核一遍。
+        //
+        // 【真实情况】它置在这里是因为**启动序列需要一个"正在初始化"的
+        // 标记**：三条失败路径（起线程失败、就绪超时、setup 失败）都要
+        // 把它回滚成 false（现在统一走 `AbortThreadedSetup`）。
+        // 它不是给线程读的，是给**本对象的状态机**用的。
+        m_initialized = true;
 
         if (!m_render_thread.Start("DaedalusRenderThread",
                                    [this]
@@ -144,7 +235,7 @@ bool EngineRenderContext::Initialize(const Desc& desc)
                          "[render-context] FAILED to start the render thread. Refusing to continue "
                          "rather than silently falling back to Immediate (that would make 'both "
                          "modes render the same' trivially true).\n");
-            m_initialized = false;
+            AbortThreadedSetup();
             return false;
         }
 
@@ -155,9 +246,11 @@ bool EngineRenderContext::Initialize(const Desc& desc)
             std::fprintf(stderr,
                          "[render-context] the render thread never became ready (see its log "
                          "above for the reason)\n");
-            m_queue.RequestStop();
-            m_render_thread.Join();
-            m_initialized = false;
+            // 【注意这里**不能**只 `m_initialized = false` 就返回】
+            // 原代码正是那么做的，于是"主线程放弃了、但渲染线程之后把设备
+            // 建成功了"这一种情形留下一个**永不销毁的设备**（D07）。
+            // `AbortThreadedSetup` 等线程退出、再按**资源是否存在**收尾。
+            AbortThreadedSetup();
             return false;
         }
 
@@ -168,8 +261,7 @@ bool EngineRenderContext::Initialize(const Desc& desc)
             // 于是"起来了但建失败"被读成"没起来" —— 要查的地方完全不同。
             std::fprintf(stderr,
                          "[render-context] the render thread started but its setup FAILED\n");
-            m_render_thread.Join();
-            m_initialized = false;
+            AbortThreadedSetup();
             return false;
         }
 
@@ -191,11 +283,25 @@ bool EngineRenderContext::Initialize(const Desc& desc)
 
 bool EngineRenderContext::CreateDeviceAndSwapChain(const Desc& desc)
 {
+    // 【这里没有 `native_window` 守卫，而且不该有】
+    //
+    // 2026-10 我差点在这里加一条：当时读到"`native_window` 为 null 时
+    // 后端各自拒绝"，就以为公共层没有守卫。**实际上 `Initialize` 开头
+    // 已经检查过了**（本文件 :74，打印 `[render-context] Initialize:
+    // native_window is null`）。再加一条会得到两处检查、两处文案，
+    // 而它们迟早会分叉 —— 这正是本项目反复踩的那类"同一概念两份实现"。
+    //
+    // 【本函数**不**校验设备：它没有设备可校验】
+    // 设备是**本函数自己创建**的（下面 `RHI::Device::Create`），
+    // `Desc` 里没有 device 字段。Threaded 下整条 `CreateDeviceAndSwapChain`
+    // 跑在渲染线程上 —— 那正是 T1"设备由谁创建就归谁"的来源。
     RHI::DeviceDesc device_desc;
     device_desc.api = desc.api;
     device_desc.frames_in_flight = desc.frames_in_flight;
     device_desc.debug_name = desc.debug_name;
 
+    // （`m_width` / `m_height` 在 `Initialize` 开头已经取过 `desc` 的值 ——
+    //   这里不重复赋值，那只会多一处要同步的地方。）
     m_device = RHI::Device::Create(device_desc);
     if (m_device == nullptr)
     {
@@ -375,9 +481,51 @@ void EngineRenderContext::RenderThreadLoop()
 
     while (!m_queue.IsStopRequested())
     {
+        // ── 【暂停检查必须在**帧边界**上】（D09）──────────────────
+        //
+        // 位置是刻意的：在等包**之前**。于是暂停发生在"上一帧已经画完、
+        // 下一帧还没开始"那一刻 —— 正是主线程安全地碰设备的唯一时机。
+        //
+        // 【为什么主线程需要它】`SceneContext::ReadBackLastFrame()` 跑在
+        // 主线程，而它要做 `WaitIdle` / `MapBuffer` / `UnmapBuffer`
+        // —— 全是设备操作。而渲染线程**仍在跑**：它会继续消费帧、
+        // 继续写那块回读缓冲，甚至在 resize 时销毁并重建它。
+        // `WaitForRenderedFrames` 只保证"第 N 帧画完了"，**不保证
+        // 渲染线程停下来了** —— 所以那里是一个真实的并发窗口。
+        //
+        // 有了这一段，"主线程碰设备"与"渲染线程跑帧"就互斥了 ——
+        // 而那正是 D09 想给那些入口加守卫时缺的前提。
+        if (m_suspend_requested.load(std::memory_order_acquire))
+        {
+            ParkUntilResumed();
+            continue;  // 恢复后重新取包（期间可能有新包，也可能已请求停止）
+        }
+
         // 【等"下一帧 或 退出"，不是自旋】见
         // `FramePacketQueue::WaitForPacketOrStop` 的说明：只阻塞等帧会
         // 在关停时死锁，只自旋会烧 CPU。同一个条件变量同时覆盖两件事。
+        //
+        // 【超时值保持默认的 100ms —— 我试过收到 5ms，实测**改变了像素**】
+        //
+        // 收小它的动机是"让暂停请求被更快看到"。实测结果：
+        //
+        //     --scene --render-mode threaded  →  geometry 43699 → 43834
+        //                                       clear    877901 → 877766
+        //     而 WaitForRenderedFrames 从"不超时"变成"每次都超时"
+        //
+        // 原因不是暂停机制本身，而是**轮询频率变了之后渲染线程多跑了一帧**：
+        // 原来生产者领先、消费者每 100ms 才醒一次，于是主线程在
+        // `WaitForRenderedFrames` 里等到的"第 N 帧"与交换链里那张图是同一张；
+        // 5ms 之后消费者追上了那个尾帧，主线程读到的就**换了一帧**。
+        //
+        // 那是"读到了另一张（同样正确的）图"—— 但**签名变了就是判据破了**，
+        // 而这一整套验证的价值正建立在"四组合逐字节相同"上。
+        // 所以恢复 100ms：代价是暂停最多晚 100ms 生效，而它只发生在
+        // 回读那一刻（一次），换来的是基线不动。
+        //
+        // 【如果将来真的需要更快的暂停】正确的做法是让暂停**打断那次等待**
+        // （用 `m_suspend_condition` 而不是靠超时轮询），而不是缩短超时 ——
+        // 缩短超时会顺带改变消费者的调度节奏，而那是**判据**的一部分。
         const FramePacket* packet = m_queue.WaitForPacketOrStop();
         if (packet == nullptr)
         {
@@ -404,7 +552,132 @@ void EngineRenderContext::RenderThreadLoop()
     // ⑦ 设备是本线程的，所以渲染层资源也由本线程释放。
     m_renderer.Shutdown();
 
+    // ⑧ 内容侧的 teardown —— **必须在渲染线程上**（D08）
+    //
+    // 位置在 `Renderer::Shutdown()` **之后**：那一句已经释放了网格，
+    // 而场景的材质登记项引用 PSO / 布局 / BindGroup，先摘材质再销毁它们。
+    //
+    // 【为什么不能由主线程在 `Shutdown()` 里代劳】
+    // 实测过那种写法，threaded 模式下会打印
+    // `content teardown on thread 1 (device owner 2, DIFFERENT)` ——
+    // 主线程销毁渲染线程的设备资源。它之所以没出事，是因为那些
+    // `Destroy` 入口**没有归属守卫**（D09，静默绕过），而不是因为那样是对的。
+    //
+    // 内容创建跑在哪条线程上，销毁就必须跑在哪条线程上。
+    if (m_setup_callbacks.teardown != nullptr && !m_teardown_done)
+    {
+        SetupContext teardown_context;
+        teardown_context.device = m_device;
+        teardown_context.renderer = &m_renderer;
+        teardown_context.swap_chain = m_swap_chain;
+        teardown_context.width = m_width;
+        teardown_context.height = m_height;
+        m_setup_callbacks.teardown(teardown_context, m_setup_callbacks.user);
+        m_teardown_done = true;
+    }
+
     std::fprintf(stderr, "[render-thread] down\n");
+}
+
+void EngineRenderContext::ParkUntilResumed()
+{
+    // 【这条线程停在这里，直到主线程放行】**在帧边界上**，
+    // 所以设备此刻是静止的（上一帧的 `EndFrame` 已经提交并 Present）。
+    {
+        const std::lock_guard<std::mutex> lock(m_suspend_mutex);
+        m_render_thread_parked = true;
+    }
+    m_suspend_condition.notify_all();
+
+    // 【等"放行 或 退出"】两件事共用一个条件变量，理由与
+    // `WaitForPacketOrStop` 把"有帧"与"要停"合并是同一个：
+    // 分开等会漏掉一个，而漏掉"要停"就是关停时死锁。
+    std::unique_lock<std::mutex> lock(m_suspend_mutex);
+    m_suspend_condition.wait(lock,
+                             [this]
+                             {
+                                 return !m_suspend_requested.load(std::memory_order_acquire) ||
+                                        m_queue.IsStopRequested();
+                             });
+    m_render_thread_parked = false;
+}
+
+void EngineRenderContext::SuspendRenderThread()
+{
+    // 【为什么 Immediate 下是空操作】那种模式**没有第二条线程** ——
+    // 调用方本来就是设备的归属者，独占已经天然成立。
+    // 让它也走一遍暂停/放行只会多出两个无意义的状态转换。
+    if (m_render_mode != RenderMode::Threaded || !m_render_thread.IsRunning())
+    {
+        return;
+    }
+
+    {
+        // 【这里**不能**是 `const std::unique_lock`】`wait_for` 要释放并
+        // 重新获取这把锁，所以它取的是非 const 引用（编译错误会明说
+        // "cannot convert from const std::unique_lock to ...&"）。
+        std::unique_lock<std::mutex> lock(m_suspend_mutex);
+        m_suspend_requested.store(true, std::memory_order_release);
+        // 【等它真的停住，不是等它收到请求】
+        // 只置标志就返回，渲染线程可能正好在 `RenderOnce` 中间 ——
+        // 那时主线程去碰设备就是我们要防的那件事。所以必须等应答。
+        //
+        // 超时只是保险：正常情况下渲染线程在 5ms 内就会到检查点
+        // （`WaitForPacketOrStop(5)` 的周期）。
+        m_suspend_condition.wait_for(lock,
+                                     std::chrono::milliseconds(2000),
+                                     [this]
+                                     {
+                                         return m_render_thread_parked ||
+                                                !m_render_thread.IsRunning();
+                                     });
+    }
+
+    if (!m_render_thread_parked)
+    {
+        // 【说出来，而不是静默放行】静默放行会让调用方在"以为独占"的
+        // 情况下碰设备 —— 那正是这一整套机制要防的。
+        std::fprintf(stderr,
+                     "[render-context] SuspendRenderThread: the render thread did not park "
+                     "within 2s. Proceeding WITHOUT exclusive access -- device calls from "
+                     "this thread may race with the render thread.\n");
+        return;
+    }
+
+    // ── 【告诉设备"渲染停了"，这样销毁类入口的判据才成立】（D09）──
+    //
+    // 位置在**确认停住之后**：早置位会让"还没停就允许任意线程销毁"。
+    //
+    // 【为什么暂停也算"停了"】因为那些入口真正需要的前提是
+    // "没有在飞的工作"，而暂停恰好给了这个前提 —— 与关停给的是同一件事，
+    // 只是线程还活着。`ThreadAffinity::RenderOwnerOrStopped` 那一档
+    // 表达的就是这两种情形的并集。
+    if (m_device != nullptr)
+    {
+        m_device->SetRenderStopped(true);
+    }
+}
+
+void EngineRenderContext::ResumeRenderThread()
+{
+    if (m_render_mode != RenderMode::Threaded || !m_render_thread.IsRunning())
+    {
+        return;
+    }
+
+    // 【先收回"已停"，再放行渲染线程】顺序不能反：反过来的话，
+    // 渲染线程可能已经开始下一帧，而设备还以为"已停"——
+    // 那正是这一整套要防的窗口。
+    if (m_device != nullptr)
+    {
+        m_device->SetRenderStopped(false);
+    }
+
+    {
+        const std::lock_guard<std::mutex> lock(m_suspend_mutex);
+        m_suspend_requested.store(false, std::memory_order_release);
+    }
+    m_suspend_condition.notify_all();
 }
 
 void EngineRenderContext::StopRenderThread()
@@ -419,11 +692,86 @@ void EngineRenderContext::StopRenderThread()
     m_queue.ReturnAllCredits();
     m_queue.RequestStop();
     m_render_thread.Join();
+
+    // 【线程真的退出了 —— 现在"已停"是事实，不是意图】（D09）
+    //
+    // 位置在 `Join()` **之后**：`Join` 返回意味着那条线程已经结束，
+    // 于是它的写与这里的读之间有了 happens-before —— 这也正是那个
+    // 普通 bool 不需要额外同步的理由。
+    //
+    // 关停路径上后面的 `DestroySwapChain` / `Destroy` 都靠它放行
+    // （那时归属线程已经不在，而销毁必须在它之后 —— Vulkan 侧是 UAF）。
+    if (m_device != nullptr)
+    {
+        m_device->SetRenderStopped(true);
+    }
+}
+
+void EngineRenderContext::AbortThreadedSetup()
+{
+    // 【这个函数存在的理由：失败路径以前各写各的，而且都不清资源】
+    //
+    // `Initialize` 的 Threaded 分支有三条失败路径（起线程失败、就绪超时、
+    // setup 失败），它们原来都只是 `m_initialized = false; return false;`。
+    // 问题在于**渲染线程可能已经把设备建出来了** —— 主线程的放弃与线程的
+    // 成功是两件独立的事，所以那三条路径都可能留下一个永远不会被销毁的
+    // 设备、交换链、深度缓冲（2026-10 架构审计 D07）。
+    //
+    // 现在三条路径都走这里，于是它们**不可能分叉** —— 与"两种模式共用
+    // 同一段 `RenderOnce`"是同一个手法：把重复的收尾收敛成一个调用点，
+    // 分叉就只可能来自这个函数本身，而它一眼能看完。
+    //
+    // 【为什么先 Join 再收资源，而不是反过来】
+    // 设备属于那条线程（T1）。在它还活着的时候去 `Destroy`，两个后端都会
+    // 撞上"资源仍在被另一条线程使用"—— 而 Vulkan 侧的资源销毁没有退役
+    // 队列兜底，那是 UAF。所以：先让线程彻底退出，再按事实收尾。
+    if (m_render_thread.IsRunning())
+    {
+        m_queue.RequestStop();
+        m_render_thread.Join();
+    }
+
+    // 【按"资源是否存在"收尾，不按标志位】理由见 `Shutdown` 里那段说明。
+    // `Shutdown` 的守卫是 `!m_initialized && m_device == nullptr`，而在
+    // 这三条失败路径上 `m_device` **可能非空** —— 所以直接调它是安全的，
+    // 而且它做的正是我们要的（尺寸资源 → renderer → 交换链 → 设备）。
+    // `m_initialized` 此时是 false，`Shutdown` 末尾会再置一次，无害。
+    Shutdown();
 }
 
 void EngineRenderContext::Shutdown()
 {
-    if (!m_initialized)
+    // 【守卫查的是"还有没有东西要收"，不是"标志位说初始化成功了"】
+    //
+    // 原来的守卫是 `if (!m_initialized) return;`，而它在**失败路径上是错的**
+    // （2026-10 架构审计 D07）：
+    //
+    //   `Initialize` 的 Threaded 分支有两条失败路径（超时、setup 失败）会
+    //   `m_initialized = false` 之后直接 return。而**渲染线程可能已经把
+    //   设备建好了** —— 它的 setup 与主线程的超时是两件事，
+    //   只不过主线程先放弃了。于是：
+    //
+    //       m_initialized == false   而   m_device != nullptr
+    //
+    //   任何以 `m_initialized` 为判据的收尾都会**整体空转** → D3D12/Vulkan
+    //   设备、交换链、深度缓冲**永不销毁**，而且析构体也不警告（它测的
+    //   也是 `m_initialized`）。**静默泄漏，没有任何一条日志。**
+    //
+    //   顺带暴露的是同一个问题有两个不同判据：`SceneContext` 用
+    //   `GetDevice() != nullptr`，本类用 `m_initialized` —— 而它们在失败
+    //   路径上正好相反。
+    //
+    // 【为什么"看资源"是对的、"看标志位"是错的】
+    // 标志位记录的是**意图**，资源记录的是**事实**。收尾要对事实负责：
+    // 设备在就销毁它，不在就跳过。这样无论 `Initialize` 走到哪一步失败，
+    // 收尾都是幂等且完整的。
+    //
+    // 【为什么"线程还在跑"也要处理】
+    // 超时路径里主线程已经 `Join()` 过，但 setup 失败路径与"从未走到
+    // Start"都不是 —— 而 `~EngineRenderContext` 已知会停线程。
+    // 这里显式写出来，是为了让"停线程"成为**本函数的第一件事**这件事
+    // 在代码里可见，而不是藏在别处。
+    if (!m_initialized && m_device == nullptr)
     {
         return;
     }
@@ -443,15 +791,57 @@ void EngineRenderContext::Shutdown()
     {
         DestroySizeDependentResources();
         m_renderer.Shutdown();
+
+        // ── 内容侧的 teardown（D08）────────────────────────────────
+        //
+        // 【只有 Immediate 会走到这里 —— 这不是巧合，是"归属"决定的】
+        //
+        // 第一次实现把 teardown 只放在这一个汇合点，结果 threaded 模式下
+        // 实测打印出：
+        //
+        //     [scene] content teardown on thread 1 (device owner 2, DIFFERENT)
+        //
+        // 也就是说**主线程在销毁渲染线程的设备资源**。它之所以没有立刻
+        // 出事，正是因为那些 `Destroy` 入口**没有归属守卫** —— 那恰好是
+        // D09 记的缺陷：静默绕过。
+        //
+        // 内容创建跑在渲染线程上（T4），所以销毁也必须跑在渲染线程上 ——
+        // 这不是对称的美感，而是同一份约束的两端。Threaded 下由
+        // `RenderThreadLoop` 的退出路径调用（那里也调 `Renderer::Shutdown`）。
+        //
+        // 【`m_teardown_done` 为什么必须存在】因为它有**两个可能**的调用点，
+        // 而两者在不同线程上：渲染线程（Threaded，`RenderThreadLoop` 末尾）
+        // 与主线程（Immediate，这里）。标志位保证内容只被拆一次 ——
+        // 拆两次的后果是第二次作用在已释放的句柄上（句柄已被置无效，
+        // 所以是"打印一堆话然后返回"，不是 UAF，但那已经是噪音）。
+        if (m_setup_callbacks.teardown != nullptr && !m_teardown_done)
+        {
+            SetupContext teardown_context;
+            teardown_context.device = m_device;
+            teardown_context.renderer = &m_renderer;
+            teardown_context.swap_chain = m_swap_chain;
+            teardown_context.width = m_width;
+            teardown_context.height = m_height;
+            m_setup_callbacks.teardown(teardown_context, m_setup_callbacks.user);
+            m_teardown_done = true;
+        }
+
         m_device->DestroySwapChain(m_swap_chain);
         RHI::Device::Destroy(m_device);
         m_device = nullptr;
     }
 
+    // 【下次 `Initialize` 时要能重新拆】虽然 `Initialize` 现在拒绝重入，
+    // 但把"拆过了"这个状态带出 `Shutdown` 会让下一个改动它的人踩坑。
+    m_teardown_done = false;
+
     m_swap_chain = {};
     m_render_thread_id = Daedalus::kInvalidThreadId;
     m_render_thread_ready = false;
     m_initialized = false;
+    // 【`m_depth_owned` 也要一起复位】否则下一次（失败的）`Initialize`
+    // 会以为深度缓冲还在自己手上。
+    m_depth_owned = false;
 }
 
 bool EngineRenderContext::Resize(uint32_t width, uint32_t height)
@@ -542,6 +932,12 @@ void EngineRenderContext::SetSetupCallbacks(const SetupCallbacks& callbacks)
     m_setup_callbacks = callbacks;
 }
 
+void EngineRenderContext::SetResizeCallback(ResizeCallback callback, void* user)
+{
+    m_resize_callback = callback;
+    m_resize_user = user;
+}
+
 void EngineRenderContext::SetPassDesc(const PassDesc& pass)
 {
     m_pass = pass;
@@ -554,14 +950,60 @@ void EngineRenderContext::SetRenderMode(RenderMode mode)
         return;
     }
 
+    // ── 初始化之后**拒绝**切换 ───────────────────────────────────
+    //
+    // 【为什么拒绝，而不是"等这一帧做完再切"】
+    // 因为**设备的归属在启动时就定了**（T1：设备由谁创建就归谁）。
+    // `Immediate` 下设备由调用方线程创建，`Threaded` 下由渲染线程创建。
+    // 要在运行期换模式，就得换"谁是设备的 owner" —— 那是
+    // `RHIReleaseThreadOwnership` 那种**显式交接**，是另一件事，
+    // 不该藏在一次 `SetRenderMode` 里。
+    //
+    // 【为什么必须先拒绝：两个方向都会坏，而且坏法不同】
+    //   I -> T：`Initialize` 只在模式为 Threaded 时起线程（本文件 :133），
+    //           所以**没有任何消费者**。生产者每帧取一份信用，两块缓冲
+    //           写满后第 3 帧永久阻塞在 `CountedSemaphore::Acquire()`
+    //           （**它没有超时**）—— 症状是挂起，不是崩溃。
+    //   T -> I：渲染线程仍活着，主线程同时走 Immediate 分支 → 两条线程
+    //           同时进 `Renderer::BeginFrame/RenderOnce`。Debug 下主线程的
+    //           `GetCommandList()` 被归属断言拒绝返回 nullptr（Release 下
+    //           断言被裁掉，变成对 Renderer/Device 的数据竞争）。
+    //
+    // 【为什么这次判据是 `m_initialized` 而不是别的】
+    // 启动路径（`--render-mode`）不经过这里 —— 它写的是
+    // `desc.render_mode`（:97），在 `Initialize` 内部赋值。所以
+    // "`m_initialized == false`"精确地等于"这次设置仍然是启动期设置"，
+    // 也就是唯一安全的那一次。
+    //
+    // 【修法为什么是"拒绝"而不是"实现交接"】
+    // 完整交接的形状是明确的：先等渲染线程把在飞的帧做完 → 停掉它 →
+    // 把设备所有权交回去 → 反向重建。难点全在交接，不在开关。
+    // 那是一步独立的工作，而**当前这个 API 零调用点** —— 也就是说
+    // 现在没有人在等它。拒绝是那一步之前唯一诚实的形状：
+    // 它把"允许但两条路都坏"换成"明确拒绝"，而后者可以被验证。
+    if (m_initialized)
+    {
+        std::fprintf(stderr,
+                     "[render] SetRenderMode REFUSED: render mode is fixed at Initialize time. "
+                     "Requested %s -> %s, but this context is already initialized.\n"
+                     "         Reason: the device belongs to the thread that created it (T1), and "
+                     "that thread differs between the two modes. Switching at runtime would need "
+                     "an explicit ownership handover -- see EngineRenderContext::SetRenderMode.\n"
+                     "         Pass the mode in RenderContextDesc::render_mode (or use the "
+                     "--render-mode startup argument) instead.\n",
+                     ToString(m_render_mode),
+                     ToString(mode));
+        return;
+    }
+
+    // 【这一条注释是原样保留的】它记着当时的判断，而那个判断至今成立：
+    // 等真要接运行期切换时，这一步该写在"交接"里，而不是写在开关里。
+    //
     // 【为什么直接切，而不是"等这一帧做完再切"】
     // 因为 `Immediate` 模式下 `RenderFrame()` 返回时这一帧**已经做完了**。
     // `Threaded` 模式（T3/T5）之后这里要多一步：等渲染线程把在飞的帧
     // 处理完再切 —— 否则一个 packet 会用新模式的归属断言去跑旧模式的
     // 数据。到那时这条要求会写在 `T4` 的 fence 上。
-    //
-    // 【现在就把这个判断写下来，是因为它是一条**未来才会成立**的约束】
-    // 而不是"以后再说"。留着不写，T5 的实现者不会知道这里有个坑。
     std::fprintf(
         stderr, "[render] render mode: %s -> %s\n", ToString(m_render_mode), ToString(mode));
 
@@ -672,6 +1114,39 @@ void EngineRenderContext::BuildPacket(FramePacket& packet)
 
 void EngineRenderContext::RenderOnce(const FramePacket& packet)
 {
+    // ── ⓪ 上一帧留下的尺寸请求：在这里生效（D15）──────────────────
+    //
+    // 【为什么是这个位置，而不是 `after_pass` 里】
+    // 试过 `after_pass` —— 那是"消费侧唯一能跑内容代码的地方"，
+    // 听起来是对的位置，实测两个后端都以不同方式炸了：
+    //
+    //     D3D12 ：访问违例（exit 0xC0000005）
+    //     Vulkan：回读全零（geometry=0 all_zero=360000）
+    //
+    // 根因是**时机**：`after_pass` 时这一帧的命令列表**已经录入了旧后备
+    // 缓冲的拷贝**，而 `Resize` 会销毁那些后备缓冲、在池里创建新的 ——
+    // 刚录的那条拷贝于是指向一块已释放的资源。
+    //
+    // 正确的位置必须满足两条：**在设备的归属线程上**（`RenderOnce` 满足），
+    // 且**不在任何命令列表的生命周期内**。这里两条都满足：
+    //   * `RenderOnce` 整个跑在消费线程上 —— Threaded 下就是渲染线程
+    //   * 上一帧的命令列表在 `EndFrame` 里已经提交并丢弃，
+    //     而这一帧的还没取（下面才 `BeginFrame`）
+    //
+    // 【为什么"销毁会重建"这件事在这里是前提而不是巧合】
+    // 命令列表是**每帧新建**的（见 device 的 `GetCommandList` 契约：
+    // 分配器与列表的绑定不跨帧边界）。所以"上一帧录的东西已经不在了"
+    // 是一条**结构性**保证，而不是时机凑巧。
+    //
+    // 【`transplant` 的方向】请求从包来（生产方写的），但要执行的是
+    // **内容侧**的代码 —— 而本类不能持有内容的类型。所以走回调：
+    // `m_resize_callback` 由内容注册，这里只负责"什么时候"。
+    if ((packet.requested_width != 0 || packet.requested_height != 0) &&
+        m_resize_callback != nullptr)
+    {
+        m_resize_callback(packet.requested_width, packet.requested_height, m_resize_user);
+    }
+
     // ── ① 帧开始 ─────────────────────────────────────────────────
     //
     // 【顺序：BeginFrame 必须在前，取后备缓冲在后】
@@ -684,7 +1159,45 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
     // 详见 renderer.hpp 的 BeginFrame 契约。
     m_renderer.BeginFrame();
 
+    // ── ② 命令列表：拿不到就配对收尾后跳过 ───────────────────────
+    //
+    // 【为什么判空本来就有意义】
+    // `GetCommandList()` 有**四条**返回 nullptr 的路径，而且都是合法的
+    // 运行期状态，不是"不该发生"：
+    //   D3D12  归属断言拒绝（`d3d12_resources.cpp:410`）
+    //          `CreateCommandList` 失败（`:444`）—— 设备丢失 / 资源耗尽
+    //          slot 越界（`:422`）
+    //   Vulkan 归属断言拒绝，或 `!m_frame_open`（`vulkan_swapchain.cpp:1619`）
+    // 原来这里直接对结果 `cmd->Begin()`：Debug 下访问违例，而"设备丢失"
+    // 本该有一条能读的诊断。
+    //
+    // 【教训：判空不能挪到 `BeginFrame()` 之前（我试过，被实测否掉）】
+    // 试过把这段提到 `m_renderer.BeginFrame()` 上面 —— **Vulkan 立刻
+    // 每一帧都返回 nullptr**：
+    //
+    //     [RHI][Vulkan] GetCommandList called outside BeginFrame/EndFrame.
+    //                   The command pool for this slot may still be in use by the GPU.
+    //
+    // 也就是说在 Vulkan 上"能拿到命令列表"**本身就是 `BeginFrame` 建立的
+    // 状态**（它内部才 `vkBeginCommandBuffer` / 开帧）。所以顺序不能动，
+    // 只能在**已经开帧之后**处理拿不到的情况 —— 那就必须配对收尾。
+    //
+    // 【配对收尾照抄同文件下面 slot 越界那个分支的形状】
+    // 它也是"已经开帧、但要放弃这一帧"，做法是 `cmd->End();
+    // m_renderer.EndFrame();` 再 return。这里多一层考虑：**cmd 是 nullptr，
+    // 所以不能调 `cmd->End()`** —— 命令列表根本不存在，没有什么要结束的。
+    // 渲染器那一侧则必须收，否则 `BeginFrame` 会永远配不上 `EndFrame`。
     RHI::CommandList* cmd = m_device->GetCommandList();
+    if (cmd == nullptr)
+    {
+        std::fprintf(stderr,
+                     "[render] RenderOnce: GetCommandList() returned null (device lost, or the "
+                     "caller is not the render-owner thread). Closing the renderer frame that "
+                     "BeginFrame() just opened, and skipping this frame entirely.\n");
+        m_renderer.EndFrame();
+        return;
+    }
+
     cmd->Begin();
 
     const RHI::TextureHandle back_buffer = m_device->GetCurrentBackBuffer(m_swap_chain);
@@ -718,6 +1231,18 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
     m_frame.frame_slot = frame_slot;
     m_frame.width = m_width;
     m_frame.height = m_height;
+
+    // 【把生产方的尺寸请求搬进 `FrameContext`】（D15）
+    //
+    // `FramePacket` 是生产侧的类型，而消费侧的内容代码（`after_pass`
+    // 回调）拿到的是 `FrameContext` —— 请求要跨过那道边界，
+    // 就必须是 `FrameContext` 的一部分。见那里的字段说明。
+    //
+    // 【为什么是"搬运"而不是"在这里执行"】执行要调内容的 `Resize`，
+    // 而 `EngineRenderContext` 不能持有内容的类型（回调才是那道边界）。
+    // 所以这里只搬运，执行由内容在归属线程上做。
+    m_frame.requested_width = packet.requested_width;
+    m_frame.requested_height = packet.requested_height;
 
     // ── ② pass：**完全由 packet 驱动** ───────────────────────────
     //

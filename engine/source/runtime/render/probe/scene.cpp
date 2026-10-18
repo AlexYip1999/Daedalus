@@ -64,7 +64,10 @@ int RunScene(const char* shader_output_dir,
              Daedalus::RHI::BackendApi api,
              const char* shader_extension,
              const char* vs_entry,
-             const char* ps_entry)
+             const char* ps_entry,
+             uint32_t resize_at_frame,
+             uint32_t resize_to_width,
+             uint32_t resize_to_height)
 {
     std::printf("=== rhi_scene: %ux%u grid, render mode = %s ===\n",
                 grid_size,
@@ -122,8 +125,40 @@ int RunScene(const char* shader_output_dir,
     {
         window->ProcessMessage();
 
+        // ── 尺寸检查：**必须每帧问一次**（D15）────────────────────
+        //
+        // 【为什么这一句不能省，以及它原来为什么会缺】
+        // `EngineRenderContext::Resize` 早就能正确重建交换链与深度缓冲，
+        // 但它**全仓库零调用者** —— 因为"窗口尺寸变了吗"这个问题
+        // 没有任何一层负责问。而 `WindowSystem::GetWindowSize()` 当时
+        // 返回的是 `Initialize` 时记下的值，**永远不变** ——
+        // 所以即使有人问，答案也会是"没变"。
+        //
+        // 两件事都在本轮修了：窗口侧改成实时问平台，这里每帧比较一次。
+        // 位置在 `Render()` **之前**，于是"重建"发生在下一帧被渲染、
+        // 被回读之前 —— 否则那一帧的回读会对着旧尺寸的后备缓冲。
+        //
+        // 【主动改尺寸（验证用）】
+        // 拖动窗口没法自动化，所以 `--scene-resize-*` 让探针自己改一次。
+        // 它走的是同一个 `SetWindowSize`，于是**检测路径与真实拖动完全一致** ——
+        // 变的只是"谁触发了尺寸变化"。
+        if (resize_at_frame != 0 && frame == resize_at_frame)
+        {
+            std::printf("[scene] frame %u: requesting window resize to %ux%u\n",
+                        frame,
+                        resize_to_width,
+                        resize_to_height);
+            std::fflush(stdout);
+            window->SetWindowSize(static_cast<uint16_t>(resize_to_width),
+                                  static_cast<uint16_t>(resize_to_height));
+        }
+
         // 【没有限帧，也没有 delta_time 驱动的动画】
         // 场景的 Update 只推进帧号，所以传什么 delta_time 都不影响画面。
+        //
+        // 【尺寸检查不在这里】它已经并进 `SceneContext::Render()` ——
+        // 那里紧挨着"按尺寸生产"那一步，所以"忘了调"在代码上是显眼的。
+        // 驱动方只需每帧调 Render()，这是它本来就该做的。
         scene.Update(0.0f);
         scene.Render();
 
@@ -213,11 +248,47 @@ int RunScene(const char* shader_output_dir,
     // 一个像素是 (0,0,0) —— **不是"少"，是"零"**。
     // 分辨率、场景内容、清屏色怎么变，这条都成立。
     const bool not_blank = (readback.all_zero_pixels == 0);
-    const bool has_geometry = (readback.geometry_pixels > 20000);
+
+    // ── 【"几何覆盖了像素"必须是**比例**，不是绝对数】（D15 实现时撞到）──
+    //
+    // 原来是 `readback.geometry_pixels > 20000`。它对 1280x720 成立
+    // （43699 个像素），而**窗口一变尺寸就失效**：
+    //
+    //     1280x720 : 43699 / 921600 = 4.74%
+    //      800x450 : 17070 / 360000 = 4.74%   ← 比例一模一样
+    //
+    // 而 17070 < 20000，所以断言翻红。**那是一次假失败**：
+    // 画面完全正确（两个后端逐字节相同），失败的是我选错了判据 ——
+    // 一个与分辨率无关的性质，被写成了一个与分辨率有关的数。
+    //
+    // 【为什么不是简单地把 20000 调小】那只是把阈值挪到另一个分辨率上
+    // 失效而已。正确的是让判据跟着分辨率走。
+    //
+    // 【地板值为什么必须有】比例判据在极小窗口上会退化成恒真：
+    // 4.7% 的 64x64 = 192 个像素，"超过 0 个像素"什么都证明不了。
+    // 取 100 是因为它明显高于噪声（清屏色不产生几何像素），
+    // 又远低于任何合理分辨率下的真实值（800x450 给 17070）。
+    const uint64_t total_pixels =
+        static_cast<uint64_t>(readback.width) * static_cast<uint64_t>(readback.height);
+    const uint64_t geometry_floor = (total_pixels / 100 > 100) ? (total_pixels / 100) : 100;
+    const bool has_geometry = (readback.geometry_pixels >= geometry_floor);
     const bool many_colors = (readback.distinct_hues >= 4);
 
+    if (has_geometry)
+    {
+        std::fprintf(stderr,
+                     "[scene] geometry coverage: %u px of %llu (%.2f%%), floor is %llu px\n",
+                     readback.geometry_pixels,
+                     static_cast<unsigned long long>(total_pixels),
+                     total_pixels > 0
+                         ? (100.0 * static_cast<double>(readback.geometry_pixels) /
+                            static_cast<double>(total_pixels))
+                         : 0.0,
+                     static_cast<unsigned long long>(geometry_floor));
+    }
+
     Step("scene", not_blank, "readback is not blank");
-    Step("scene", has_geometry, "scene geometry covers pixels");
+    Step("scene", has_geometry, "scene geometry covers pixels (>= 1% of the frame)");
     Step("scene", many_colors, "multiple differently-coloured objects visible");
     bool scene_ok = not_blank && has_geometry && many_colors;
 

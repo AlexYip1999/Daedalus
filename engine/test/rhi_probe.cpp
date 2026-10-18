@@ -31,6 +31,7 @@
 //
 #include "runtime/core/thread/thread.hpp"
 #include "runtime/core/thread/thread_affinity.hpp"
+#include "runtime/render/renderer/engine_render_context.hpp"
 #include "runtime/render/renderer/render_mode.hpp"
 #include "runtime/render/renderer/renderer.hpp"
 #include "runtime/render/rhi/device.hpp"
@@ -48,6 +49,30 @@ namespace Daedalus::Shader
 {
 int RunShaderProbe(const char* shader_output_dir);  // render/rhi/d3d12/create_shader_test.cpp
 }
+
+// ── 【后端缺失时**不要**在这里另定义一个同名函数】（D20）──────────────
+//
+// 第一版的替身是 `#if !Daedalus_RHI_HAS_D3D12 int RunShaderProbe(...) {...} #endif`
+// —— 完全互补的条件，看起来不可能冲突。**但它冲突了**，实测症状：
+//
+//     （D3D12 打开的构建里）--shader-probe 打出了"this probe was NOT built"
+//
+// 因为两个定义**同时存在**：`create_shader_test.cpp` 里的真实现在库里，
+// 而 `rhi_probe.obj` 里有一个同名符号 —— 链接器在 obj 里找到了，
+// **就没去库里取**。互补的 `#if` 保证了"源码层面只有一个定义"，
+// 但保证不了"链接器会挑对那个"。
+//
+// 【正确的形状：缺失时不在这一层定义函数，只在**调用点**处理】
+// 这样"谁提供 `RunShaderProbe`"永远只有一个答案：
+//   D3D12 打开 → `create_shader_test.cpp`（在库里）
+//   D3D12 关闭 → 没人提供，而两个调用点自己打印原因并返回 2
+//
+// 【替身曾经住过两个更糟的地方，一并记下】
+//   ① `create_shader_test.cpp` 的 `#else` —— 那里在 D20 之后**整个文件不进
+//      编译**，所以 `#else` 不存在（症状：LNK2019）
+//   ② 这里，用互补 `#if` —— 症状：链接器挑了这个 obj 里的
+// 两处的共同教训：**替身的位置要么由构建配置唯一决定，
+// 要么就干脆不要有第二个定义。**
 
 namespace Daedalus::Render
 {
@@ -72,7 +97,11 @@ int RunScene(const char* shader_output_dir,
              Daedalus::RHI::BackendApi api,
              const char* shader_extension,
              const char* vs_entry,
-             const char* ps_entry);  // probe/scene.cpp
+             const char* ps_entry,
+             // 0 表示"不主动改尺寸"（默认，与加这两个参数之前逐字节一致）
+             uint32_t resize_at_frame,
+             uint32_t resize_to_width,
+             uint32_t resize_to_height);  // probe/scene.cpp
 int RunContractTest();  // probe/contract_test.cpp
 int RunRenderPassProbe(Daedalus::RHI::BackendApi api);  // probe/render_pass_probe.cpp
 int RunFormatProbe(Daedalus::RHI::BackendApi api);  // probe/format_probe.cpp
@@ -135,7 +164,18 @@ int RunMilestoneCheck()
 {
     // ② 枚举适配器。这一步对排查「选错显卡」非常有用 ——
     //    本机有多个虚拟/集成显示适配器，必须先看清楚有哪些。
+    //
+    // 【守卫的是"这个后端被编进来了吗"，不是"这是不是 Windows"】
+    // `EnumerateD3D12Adapters` 的声明与定义都在 `rhi/d3d12/` 里，所以
+    // `Daedalus_RHI_HAS_D3D12=0` 的构建里它不存在。以前这里的判据是平台
+    // （在 `device.hpp` 里），与"宏关掉了这一个后端"是两件事
+    // —— 那正是 D11 的形态。（2026-10 架构审计。）
+    //
+    // （`RunShaderProbe` 那两处调用点**需要**各自的守卫：本构建里它可能
+    //   根本不存在 —— 替身已经取消，见声明上方那段说明。）
+#if Daedalus_RHI_HAS_D3D12
     Daedalus::RHI::Backend::EnumerateD3D12Adapters();
+#endif
 
     // ③ 创建 RHI 设备
     PrintHeader("creating D3D12 device");
@@ -503,6 +543,264 @@ int RunSelfTest()
                      lifetime_ok ? "OK" : "FAILED");
     }
 
+    // ── 用例 7：`SetRenderMode` 必须接受"启动前"、拒绝"启动后" ──────
+    //
+    // 【为什么这一条必须存在】
+    // 2026-10 的架构审计发现 `SetRenderMode` **允许运行期切换**，而
+    // `docs/render-thread-design.md` §2.7 却声称它"明确拒绝" ——
+    // 文档与代码相反，而两个方向都会坏：
+    //
+    //   I -> T：`Initialize` 只在 Threaded 时起线程，所以没有消费者 ——
+    //           队列信用写满后主线程**永久阻塞**（Acquire 无超时）
+    //   T -> I：渲染线程仍活着，主线程也去 `GetCommandList()` →
+    //           归属断言拒绝返回 nullptr（Release 下是数据竞争）
+    //
+    // 修法是"只允许 `m_initialized == false` 的那一次"。而**一个
+    // 从不拒绝的守卫与一个正确的守卫看起来完全一样** —— 所以这里必须
+    // 让它两侧都被踩到：初始化前必须成功、初始化后必须被拒。
+    //
+    // 【为什么用 Immediate 而不是 Threaded】
+    // 这条用例验的是**守卫**，与线程无关，而 Immediate 一行线程都不起 ——
+    // 用例更快，也不会和用例 1-6 的帧生命周期纠缠。
+    {
+        std::printf("[selftest] case 7: SetRenderMode accepts pre-init, refuses post-init\n");
+        SELFTEST_FRAME("SetRenderMode guard");
+
+        bool accepted_pre_init = false;
+        bool refused_post_init = false;
+        bool rejected_without_window = false;
+
+        {
+            Daedalus::Renderer::EngineRenderContext context;
+
+            // ① 初始化**之前**：必须接受，否则启动期设模式这条路就断了。
+            const Daedalus::Renderer::RenderMode before = context.GetRenderMode();
+            context.SetRenderMode(Daedalus::Renderer::RenderMode::Threaded);
+            accepted_pre_init =
+                (context.GetRenderMode() == Daedalus::Renderer::RenderMode::Threaded);
+            context.SetRenderMode(before);  // 还原
+
+            // ② 没有窗口时必须**干净失败**，而不是走到后端再报错。
+            //    这条守卫是同一轮加的：`native_window` 原本只在后端内部
+            //    被拒，调用方看到的报错没有调用点。
+            Daedalus::Renderer::EngineRenderContext::Desc bad_desc;
+            bad_desc.native_window = nullptr;
+            bad_desc.debug_name = "no-window";
+            rejected_without_window = !context.Initialize(bad_desc);
+
+            // ③ 真初始化之后：必须拒绝。
+            //    这里要一个真窗口 + 真设备 —— 用与用例 1-6 同一个隐藏窗口。
+            auto window = std::make_unique<Daedalus::GlfwWindow>();
+            Daedalus::WindowCreateInfo wci;
+            // 【`is_visible`，不是 `hidden`】`WindowCreateInfo` 没有 hidden 字段。
+            // 隐藏窗口仍会被真实创建（DXGI 要一个真 HWND），只是不显示 ——
+            // 这正是其余探针用的手法。
+            wci.width = 256;
+            wci.height = 256;
+            wci.title = "DaedalusRenderModeGuard";
+            wci.is_visible = false;
+
+            // 【`Initialize` 返回 void】`WindowSystem::Initialize` 没有失败返回 ——
+            // 失败会让 `GetNativeWindowHandle()` 给出 nullptr，而下面那条
+            // 交给 `EngineRenderContext` 之后正好会**被它新加的守卫拒绝**。
+            window->Initialize(wci);
+
+            {
+                Daedalus::Renderer::EngineRenderContext::Desc desc;
+                desc.native_window = window->GetNativeWindowHandle();
+                desc.width = 256;
+                desc.height = 256;
+                desc.debug_name = "render-mode-guard";
+
+                if (context.Initialize(desc))
+                {
+                    const Daedalus::Renderer::RenderMode mode_before = context.GetRenderMode();
+                    context.SetRenderMode(Daedalus::Renderer::RenderMode::Threaded);
+                    refused_post_init = (context.GetRenderMode() == mode_before);
+                    context.Shutdown();
+                }
+            }
+            window->ShutdownSystem();
+        }
+
+        const bool guard_ok = accepted_pre_init && rejected_without_window && refused_post_init;
+        if (!guard_ok)
+        {
+            ++assertion_failures;
+        }
+        std::fprintf(stderr,
+                     "[selftest] SetRenderMode guard: accepted_pre_init=%d "
+                     "rejected_without_window=%d refused_post_init=%d -> %s\n",
+                     accepted_pre_init ? 1 : 0,
+                     rejected_without_window ? 1 : 0,
+                     refused_post_init ? 1 : 0,
+                     guard_ok ? "OK" : "FAILED");
+    }
+
+    // ── 用例 8：Threaded 下**不调 Shutdown()** 也不能终止进程 ────────
+    //
+    // 【为什么这一条必须存在】
+    // `~EngineRenderContext` 原来只打印一句警告、**不停线程**。而
+    // `Daedalus::Thread` 里的 `std::thread` 在 joinable 时析构 →
+    // **`std::terminate`**（确定性 abort，不是竞态）。
+    //
+    // 触发路径是最常见的那种：Threaded 模式下 `Initialize` 成功之后，
+    // 任何一条不调 `Shutdown()` 就离开作用域的路径 —— 例如资产加载失败
+    // 就 `return 1`。现有两条退出路径（`probe/scene.cpp` 的两处）都调了
+    // `Shutdown()`，所以这个缺陷在自动化里**从来没被走过**。
+    //
+    // 【它为什么能放进 --selftest】
+    // 要证明的正是"不调 Shutdown 也不会死"，所以用例只需一个真窗口 +
+    // 真设备让 Threaded 初始化成功，然后**故意不调 Shutdown()**。
+    //
+    // 【注入方式（本条的可证伪性）】
+    // 把 `~EngineRenderContext` 里那次 `StopRenderThread()` 删掉，
+    // 本条会以 `std::terminate` 收场（进程在 `~Thread` 处 abort，退出码非 0）
+    // —— 所以它的"失败形态"是**进程级**的，而不是打印一行 FAILED。
+    // 这正是它值得单独立案的原因：它不会给你一条可读的报错。
+    {
+        std::printf(
+            "[selftest] case 8: Threaded init destroyed without Shutdown() must not terminate\n");
+        SELFTEST_FRAME("destructor stops the render thread");
+
+        bool threaded_init_ok = false;
+        {
+            auto window = std::make_unique<Daedalus::GlfwWindow>();
+            Daedalus::WindowCreateInfo wci;
+            wci.width = 256;
+            wci.height = 256;
+            wci.title = "DaedalusDtorThread";
+            wci.is_visible = false;
+            window->Initialize(wci);
+
+            {
+                Daedalus::Renderer::EngineRenderContext context;
+                Daedalus::Renderer::EngineRenderContext::Desc desc;
+                desc.native_window = window->GetNativeWindowHandle();
+                desc.width = 256;
+                desc.height = 256;
+                desc.debug_name = "dtor-thread";
+                desc.render_mode = Daedalus::Renderer::RenderMode::Threaded;
+
+                threaded_init_ok = context.Initialize(desc);
+
+                // 【故意不调 context.Shutdown()】
+                // 这一句就是本条用例的全部内容 —— 析构体必须自己停掉线程。
+                // 走出这个作用域而没有 abort，就说明 D06 的修复生效了。
+            }
+            window->ShutdownSystem();
+        }
+
+        // 【判据分两层，因为两层失败形态不同】
+        //   `threaded_init_ok` —— 线程化初始化真的成功了。若它为 false，
+        //      这条用例**什么都没验到**（根本没有线程可泄漏），必须报
+        //      FAILED 而不是"没崩就算过"。
+        //   执行到这一行      —— 进程没有在 `~Thread` 处 terminate。
+        const bool dtor_ok = threaded_init_ok;
+        if (!dtor_ok)
+        {
+            ++assertion_failures;
+        }
+        std::fprintf(stderr,
+                     "[selftest] destructor stops the render thread: threaded_init=%d "
+                     "no_terminate=1 -> %s\n",
+                     threaded_init_ok ? 1 : 0,
+                     dtor_ok ? "OK" : "FAILED");
+    }
+
+    // ── 用例 9：二次 `Initialize` 必须被**拒绝**（D12 + D13）─────────
+    //
+    // 【为什么这一条必须存在】
+    // `Renderer::Initialize` 原来没有重入守卫，于是
+    // `Initialize → Shutdown → Initialize → Shutdown` 的第二次收尾
+    // 会在第一行返回（`m_shutdown_done` 仍是 true）→ `DestroyAll` 永不执行
+    // → 静默泄漏；而 `EngineRenderContext::Initialize` 同样没有守卫，
+    // 第二次会**覆盖** `m_device` → 整个第一代设备泄漏。
+    //
+    // 【判据为什么是"必须被拒"而不是"必须能重来"】
+    // 因为一个 Widget 实例对应一次"拿到设备"的生命周期。与其猜一个
+    // reset 语义（那需要论证"第一个设备的资源怎么办"），不如让调用方
+    // 明确失败 —— 这就是 `Renderer::Initialize` 现在返回 false 的理由。
+    //
+    // 【它同时是一条"设备没泄漏"的间接证据】
+    // 第二次 `Initialize` 被拒 = 没有第二个设备被创建 = 第一个没有被覆盖。
+    // 直接数设备数量做不到（RHI 没有那个查询），所以判据落在这里。
+    //
+    // 【证伪时顺带发现的：二次初始化不只是泄漏，它还会当场失败】
+    // 注入"守卫失效"之后，D3D12 侧立刻报：
+    //
+    //     [RHI][D3D12] CreateSwapChainForHwnd failed (hr=0x80070005)
+    //
+    // `0x80070005` = `E_ACCESSDENIED`。也就是说在同一窗口上建第二个
+    // 交换链在 D3D12 上是**被拒绝**的 —— 所以这个守卫挡掉的不只是
+    // 一次静默泄漏，还有一个具体的、每个后端表现不同的失败
+    // （Vulkan 那边未必拒绝，那就成了跨后端分歧）。
+    // 这条证据比"泄漏"更有说服力：它说明重入在**今天**就会坏。
+    {
+        std::printf("[selftest] case 9: a second Initialize must be refused, not leak\n");
+        SELFTEST_FRAME("re-entrant Initialize is refused");
+
+        bool renderer_refused = false;
+        bool context_refused = false;
+
+        {
+            Daedalus::Renderer::Renderer renderer;
+            Daedalus::Renderer::RendererDesc rd;
+            rd.device = device;
+            rd.debug_name = "reentrant-renderer";
+            const bool first = renderer.Initialize(rd);
+
+            // 【故意不调 Shutdown()】—— 那才是"还活着"的状态，
+            // 也是重入守卫要挡的那一种。`m_shutdown_done` 为 false，
+            // 所以拒绝的理由必须是 `m_initialized`，而不是已收尾。
+            Daedalus::Renderer::RendererDesc rd2;
+            rd2.device = device;
+            rd2.debug_name = "reentrant-renderer-2";
+            const bool second = renderer.Initialize(rd2);
+
+            renderer_refused = first && !second;
+            renderer.Shutdown();
+        }
+
+        {
+            auto window = std::make_unique<Daedalus::GlfwWindow>();
+            Daedalus::WindowCreateInfo wci;
+            wci.width = 256;
+            wci.height = 256;
+            wci.title = "DaedalusReentrant";
+            wci.is_visible = false;
+            window->Initialize(wci);
+
+            {
+                Daedalus::Renderer::EngineRenderContext context;
+                Daedalus::Renderer::EngineRenderContext::Desc desc;
+                desc.native_window = window->GetNativeWindowHandle();
+                desc.width = 256;
+                desc.height = 256;
+                desc.debug_name = "reentrant-context";
+
+                const bool first = context.Initialize(desc);
+                // 第二次必须被拒 —— 允许它就会覆盖 m_device 并泄漏第一代。
+                const bool second = context.Initialize(desc);
+                context_refused = first && !second;
+
+                context.Shutdown();
+            }
+            window->ShutdownSystem();
+        }
+
+        const bool reentrant_ok = renderer_refused && context_refused;
+        if (!reentrant_ok)
+        {
+            ++assertion_failures;
+        }
+        std::fprintf(stderr,
+                     "[selftest] re-entrant Initialize refused: renderer=%d context=%d -> %s\n",
+                     renderer_refused ? 1 : 0,
+                     context_refused ? 1 : 0,
+                     reentrant_ok ? "OK" : "FAILED");
+    }
+
 #undef SELFTEST_FRAME
 
     Daedalus::RHI::Device::Destroy(device);
@@ -578,6 +876,34 @@ struct ProbeOptions
     Daedalus::RHI::BackendApi backend{Daedalus::RHI::BackendApi::D3D12};
     uint32_t scene_grid{4};
     Daedalus::Renderer::RenderMode render_mode{Daedalus::Renderer::RenderMode::Immediate};
+
+    // ── 主动改窗口尺寸（D15 的判据用）────────────────────────────
+    //
+    // 【默认全 0 = 不主动改】于是不带这些开关时 `--scene` 的行为与
+    // 加它们之前**逐字节一致** —— 默认值必须是"现在就该通过的东西"。
+    //
+    // 【为什么要有它们】"拖动窗口"没法自动化，而 D15（resize 无主）
+    // 的症状（Vulkan 画面冻结）恰恰只在尺寸变化之后才出现。
+    // 让探针自己调一次 `SetWindowSize`，走的是与真实拖动**完全相同**
+    // 的检测路径 —— 变的只是"谁触发了尺寸变化"。
+    //
+    // 【为什么 `--scene-resize-at` 默认 300 而不是"必填"】
+    // 第一版要求三个开关一起给（只给宽高是"想改但没说何时"，听起来该报错）。
+    // 那条校验与 `--help-probe` 的契约**直接冲突**：它逐行把开关喂回解析器，
+    // 而"每行只有它自己"必然违反"必须一起给"。
+    //
+    // 两条规则都是对的，所以该改的是**让必填项少一个**：
+    // 给一个在 600 帧里明显安全的默认值（300），于是用户只需说"改成多大"。
+    // 这不是放宽正确性 —— "只给 at 不给尺寸"仍然被拒绝（那才真的没法执行）。
+    uint32_t scene_resize_at{300};
+    uint32_t scene_resize_width{0};
+    uint32_t scene_resize_height{0};
+
+    // 【只留一个"给过没有"的标志】尺寸是这个开关的**必填参数**：
+    // 只想改尺寸而不说改成多大，没有任何合理语义。
+    bool scene_resize_at_given{false};
+    bool scene_resize_width_given{false};
+    bool scene_resize_height_given{false};
 };
 
 // 需要"置位之外的额外动作"的开关。其余的默认 None。
@@ -587,6 +913,10 @@ enum class FlagId : uint8_t
     Scene,  // 可选数值参数：--scene <grid>
     Backend,  // 必填后端名：--backend <d3d12|vulkan>
     RenderMode,  // 必填模式名：--render-mode <immediate|threaded>
+    // 主动改窗口尺寸（D15）。三个可以任意组合，缺的那个保持默认。
+    SceneResizeAt,  // 必填帧号
+    SceneResizeWidth,  // 必填像素宽
+    SceneResizeHeight,  // 必填像素高
 };
 
 struct FlagDoc
@@ -656,6 +986,28 @@ constexpr FlagDoc kFlagDocs[] = {
      "render a grid of cubes and report stats",
      &ProbeOptions::scene,
      FlagId::Scene},
+    // ── 主动改窗口尺寸（D15 的判据）──────────────────────────────
+    //
+    // 三个开关配合使用。缺一个时那个维度保持默认（0 = 不改）。
+    // 默认全 0 时 `--scene` 与加它们之前逐字节一致。
+    {"--scene-resize-at",
+     nullptr,
+     " <frame>",
+     "resize the window at this frame (D15: resize must rebuild the swap chain)",
+     &ProbeOptions::scene_resize_at_given,
+     FlagId::SceneResizeAt},
+    {"--scene-resize-width",
+     nullptr,
+     " <px>",
+     "target width for --scene-resize-at",
+     &ProbeOptions::scene_resize_width_given,
+     FlagId::SceneResizeWidth},
+    {"--scene-resize-height",
+     nullptr,
+     " <px>",
+     "target height for --scene-resize-at",
+     &ProbeOptions::scene_resize_height_given,
+     FlagId::SceneResizeHeight},
     {"--swapchain-probe",
      nullptr,
      nullptr,
@@ -807,6 +1159,42 @@ bool ParseProbeArgs(
                 }
                 break;
 
+            case FlagId::SceneResizeAt:
+            case FlagId::SceneResizeWidth:
+            case FlagId::SceneResizeHeight:
+            {
+                // 【这三个都是"必须带值"】没给值就是写错了调用方 ——
+                // 与 `--backend` / `--render-mode` 同一处理方式：
+                // 报出来并失败，而不是默默用一个默认值把判据变成恒真。
+                if (i + 1 >= argc || argv[i + 1][0] == '-')
+                {
+                    std::fprintf(stderr, "[probe] %s requires a value\n", argv[i]);
+                    return false;
+                }
+                const long v = std::atol(argv[i + 1]);
+                if (v <= 0)
+                {
+                    std::fprintf(stderr, "[probe] %s needs a positive value (got '%s')\n",
+                                 argv[i],
+                                 argv[i + 1]);
+                    return false;
+                }
+                if (doc->id == FlagId::SceneResizeAt)
+                {
+                    out.scene_resize_at = static_cast<uint32_t>(v);
+                }
+                else if (doc->id == FlagId::SceneResizeWidth)
+                {
+                    out.scene_resize_width = static_cast<uint32_t>(v);
+                }
+                else
+                {
+                    out.scene_resize_height = static_cast<uint32_t>(v);
+                }
+                ++i;
+                break;
+            }
+
             case FlagId::Backend:
                 if (i + 1 >= argc)
                 {
@@ -859,6 +1247,31 @@ bool ParseProbeArgs(
                 break;
         }
     }
+
+    // ── 跨开关校验：尺寸是这个开关的必填参数 ─────────────────────
+    //
+    // 【为什么只留这一条，去掉了"三个必须一起给"】
+    // 第一版要求三个 resize 开关一起给，理由是"只给宽高而不说何时，
+    // 那次 resize 永远不会发生"。那条推理是对的，但它与 `--help-probe`
+    // 的契约冲突：那个探针逐行把开关喂回解析器，而"每行只有它自己"
+    // 必然违反"必须一起给"。
+    //
+    // 修法是**让必填项少一个**（`--scene-resize-at` 有了默认值 300），
+    // 于是"何时"不再是必填，两条规则不再冲突。保留的这条校验针对的是
+    // 真正无法执行的组合：说了要改尺寸却没说改成多大。
+    if (out.scene_resize_at_given &&
+        !(out.scene_resize_width_given && out.scene_resize_height_given))
+    {
+        std::snprintf(err,
+                      err_size,
+                      "--scene-resize-at needs BOTH --scene-resize-width and "
+                      "--scene-resize-height (at=%u width=%d height=%d)",
+                      out.scene_resize_at,
+                      out.scene_resize_width_given ? 1 : 0,
+                      out.scene_resize_height_given ? 1 : 0);
+        return false;
+    }
+
     return true;
 }
 
@@ -936,9 +1349,55 @@ int RunHelpProbe()
                 // 结果也"对"。选一个与默认值不同的，才能证明值真的被吃进去了。
                 value = "threaded";
             }
+            else if (doc.id == FlagId::SceneResizeAt || doc.id == FlagId::SceneResizeWidth ||
+                     doc.id == FlagId::SceneResizeHeight)
+            {
+                value = "1";
+            }
 
-            const char* fake_argv[3] = {"rhi_probe", spelling, value};
-            const int fake_argc = (value != nullptr) ? 3 : 2;
+            // ── 跨开关依赖：本表的这三个必须一起给 ────────────────
+            //
+            // 【为什么这一节必须存在】解析器有一条校验：三个 resize 开关
+            // 只能一起给，只给一个或两个是调用方写错了 —— 因为那样那次
+            // resize 永远不会发生，而验收会读到旧尺寸并**通过**。
+            //
+            // 而本探针逐行喂回解析器，每行只有它自己 —— 于是那三个开关
+            // 会被自己的校验拒绝。**两条好规则撞在一起**：一条说"必须一起给"，
+            // 一条说"逐个验"。修法不是放宽任何一条，而是让这里**知道**
+            // 那条依赖，把这条假命令行补全。
+            //
+            // 【为什么补的是其它两个而不是跳过它们】
+            // 跳过就等于那三行不再被验证 —— 而它们恰恰是最新加的，
+            // 最需要被"喂回解析器"验一遍。补全之后每一行仍然被单独验，
+            // 只是命令行本身是合法的。
+            const char* extra[6] = {};
+            int extra_count = 0;
+            if (doc.id == FlagId::SceneResizeAt || doc.id == FlagId::SceneResizeWidth ||
+                doc.id == FlagId::SceneResizeHeight)
+            {
+                if (doc.id != FlagId::SceneResizeAt)
+                {
+                    extra[extra_count++] = "--scene-resize-at";
+                    extra[extra_count++] = "1";
+                }
+                if (doc.id != FlagId::SceneResizeWidth)
+                {
+                    extra[extra_count++] = "--scene-resize-width";
+                    extra[extra_count++] = "1";
+                }
+                if (doc.id != FlagId::SceneResizeHeight)
+                {
+                    extra[extra_count++] = "--scene-resize-height";
+                    extra[extra_count++] = "1";
+                }
+            }
+
+            const char* fake_argv[8] = {"rhi_probe", spelling, value};
+            int fake_argc = (value != nullptr) ? 3 : 2;
+            for (int e = 0; e < extra_count; ++e)
+            {
+                fake_argv[fake_argc++] = extra[e];
+            }
 
             ProbeOptions opts;
             char err[256] = {};
@@ -949,10 +1408,44 @@ int RunHelpProbe()
                 continue;
             }
 
+            // 【"恰好一个"这条契约需要一处例外：补进来的伴随开关】
+            //
+            // 本探针断言"只有它自己那个成员被置起"。而那三个 resize 开关
+            // 之间有一条**真实依赖**：`--scene-resize-width/height` 必须成对
+            // 出现（否则没有"改成多大"这个语义）。所以为了构造一条合法的
+            // 假命令行，上面补了缺的那一个 —— 而补进来的那个当然会被置起。
+            //
+            // 于是这里的期望从"只有 doc 为真"变成"doc 与它的伴随为真，
+            // 其余为假"。**这不是放宽**：伴随项是被**显式要求**为真的，
+            // 而且如果解析器漏掉了它们，这条断言照样会失败。
+            const auto is_resize_flag = [](FlagId id)
+            {
+                return id == FlagId::SceneResizeAt || id == FlagId::SceneResizeWidth ||
+                       id == FlagId::SceneResizeHeight;
+            };
+            const bool doc_is_resize = is_resize_flag(doc.id);
+            const bool resize_pair =
+                (doc.id == FlagId::SceneResizeWidth || doc.id == FlagId::SceneResizeHeight);
+
             for (const FlagDoc& other : kFlagDocs)
             {
                 const bool got = opts.*(other.flag);
-                const bool want = (&other == &doc);
+                bool want = (&other == &doc);
+                if (!want && doc_is_resize && is_resize_flag(other.id))
+                {
+                    // 【伴随项的期望 = 上面那段补全真的补了什么】
+                    // 补全逻辑是：
+                    //   doc 是 `at`        → 补 width + height
+                    //   doc 是 width/height → 补**另外两个**（含 `at`）
+                    // 所以三种情形下三个 resize 标志**全部为真**。
+                    //
+                    // 这里曾经分情况写成"width/height 时 `at` 应为 false"，
+                    // 而那与补全块不一致 —— 于是那两条断言恒假。
+                    // **两处必须表达同一件事**：这条断言验的是解析器是否
+                    // 按表置位，不是补全策略；补全策略本身由"值真的被吃进去"
+                    // 那几条单独覆盖。
+                    want = true;
+                }
                 if (got != want)
                 {
                     std::fprintf(stderr,
@@ -1079,7 +1572,17 @@ int main(int argc, char* argv[])
 
     if (opts.shader_probe)
     {
+        // 【后端缺失时在**调用点**处理，而不是在别处另定义一个同名函数】
+        // 见 `RunShaderProbe` 声明上方那段：互补的 `#if` 会造出两个定义，
+        // 而链接器挑的是 obj 里的那个。所以这里只有一条路：
+#if Daedalus_RHI_HAS_D3D12
         return Daedalus::Shader::RunShaderProbe(Daedalus_SHADER_OUTPUT_DIR);
+#else
+        std::fprintf(stderr,
+                     "[shader-probe] not built: Daedalus_RHI_HAS_D3D12 == 0. It needs the D3D12 "
+                     "backend; use the Vulkan backend for shader-pipeline checks.\n");
+        return 2;
+#endif
     }
 
     if (opts.contract)
@@ -1178,7 +1681,10 @@ int main(int argc, char* argv[])
                                           opts.backend,
                                           use_vulkan ? "spv" : "dxil",
                                           use_vulkan ? "VSMain" : "main",
-                                          use_vulkan ? "PSMain" : "main");
+                                          use_vulkan ? "PSMain" : "main",
+                                          opts.scene_resize_at,
+                                          opts.scene_resize_width,
+                                          opts.scene_resize_height);
     }
 
     if (opts.cube_probe)
@@ -1253,5 +1759,12 @@ int main(int argc, char* argv[])
     //
     // 交换链探针**不**放进默认路径：它在 M2 完成前必然失败，
     // 而默认路径必须是"当前该通过的东西"。
+#if Daedalus_RHI_HAS_D3D12
     return Daedalus::Shader::RunShaderProbe(Daedalus_SHADER_OUTPUT_DIR);
+#else
+    std::fprintf(stderr,
+                 "[shader-probe] not built: Daedalus_RHI_HAS_D3D12 == 0. It needs the D3D12 "
+                 "backend; use the Vulkan backend for shader-pipeline checks.\n");
+    return 2;
+#endif
 }

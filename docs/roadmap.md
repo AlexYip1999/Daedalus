@@ -267,6 +267,7 @@ T0 ✅ 线程原语 → T1 ✅ 归属断言 → T2 ✅ 模式
 | `rendering-pipeline-design.md` | RHI 与渲染管线的设计决策 + M0–M7 定义 |
 | `renderer-layer-proposal.md` | `renderer/` 层接口 + R1–R4 |
 | `material-abstraction-layers.md` | **材质上层封装的判据**：UE/Unity 那四层各在为谁解决什么、何时该加。**不含进度** —— 排期只在本文件 |
+| `architecture-defect-registry.md` | **"引擎还有哪些已知缺陷"的唯一真源**（2026-10 四维审计的产出 + 验证纪律 + "查过确认干净"的清单）。**不含排期** |
 | `render-thread-design.md` | 专职渲染线程的设计 + T0–T5 |
 | `ue-critique-and-our-roadmap.md` | UE 的批评 → 我们的 L1–L3 长期方向 |
 | `ue-and-modern-api-correspondence.md` | UE 概念与现代图形 API 的对照 |

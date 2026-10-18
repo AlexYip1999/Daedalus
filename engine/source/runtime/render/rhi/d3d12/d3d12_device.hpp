@@ -687,7 +687,9 @@ private:
     // 退役队列：第 N 帧请求销毁的资源，等第 N + frames_in_flight 帧的 fence 通过后再释放。
     // 这就是为什么不需要 UE 那种全局 MPMC 收尸队列 —— 见设计文档决策 1、2。
     void RetireObject(std::function<void()>&& deleter);
-    void CollectRetiredObjects(uint32_t frame_slot);
+    // 收割退役队列。`completed_fence` 是**这次真正等到**的栅栏值 ——
+    // 只有戳号不高于它的条目才释放（见 .cpp 里的说明，D03）。
+    void CollectRetiredObjects(uint32_t frame_slot, uint64_t completed_fence);
 
     // ─────────────────────────────────────────────────────────────────
     // 排空命令队列：等**包括 Present 在内**的全部工作结束
@@ -782,8 +784,35 @@ private:
     // 附带的好处往往比主要的那个更耐用。
     std::vector<D3D12FrameSlot> m_frame_slots;
 
-    // ── 退役队列（按 frame slot 分槽）────────────────────────────
-    std::vector<std::vector<std::function<void()>>> m_retire_queue;
+    // ── 退役队列（按 frame slot 分槽，**每条带栅栏戳**）────────────
+    //
+    // 【为什么每条要带栅栏戳（D03）】
+    // 契约是"第 N 帧销毁的资源，等第 N + frames_in_flight 帧的栅栏通过
+    // 之后才释放"。而原来的实现按**入队时落在哪个槽**来决定何时释放：
+    //
+    //     帧 N 中间 `Destroy` → 入队 `queue[N % F]`
+    //     `BeginFrame(N+1)` → 等的是**本槽上一次**用它的那一帧的栅栏，
+    //                          也就是帧 `N+1-F` 的 → 然后清空 `queue[N % F]`
+    //
+    // 帧 N 的 GPU 工作**没有被等过**，而它完全可能还在引用那个资源。
+    // 所以实际等待是"0 帧"而不是"F 帧" —— 少等了整整一个流水线深度。
+    //
+    // 【修法：戳上"本帧结束时会被 signal 的那个值"】
+    // `EndFrame` 在本帧内就已经把 `m_frame_slots[slot].fence_value` 设成了
+    // 本帧要 signal 的值（见那里的顺序说明），所以**入队时就能拿到它** ——
+    // 不必等帧结束。收割时改成"谁的值到了才放谁"。
+    //
+    // 【为什么不是"多等一帧"那种近似】因为在帧内销毁的物品，其栅栏戳
+    // 与帧边界销毁的**不同**（前者是本帧的、后者是下一帧的）。近似会让
+    // 其中一种要么多等要么少等，而两者都可观测。
+    struct RetireEntry
+    {
+        // 必须已 signal 的栅栏值。0 表示"设备还没有过任何 signal"
+        // （初始化期），那时直接释放是安全的（GPU 上没有任何东西）。
+        uint64_t fence_stamp{0};
+        std::function<void()> deleter;
+    };
+    std::vector<std::vector<RetireEntry>> m_retire_queue;
 
     // ── 交换链 ──────────────────────────────────────────────────
     // 用 shared_ptr：DestroySwapChain 要把整个对象交给退役队列，
@@ -885,6 +914,29 @@ private:
     // 构造函数运行在调用 `Device::Create` 的那条线程上，所以这里的
     // `ThisThreadId()` 就是"创建线程" —— 正是我们要的那个值。
     ThreadId m_render_owner{ThisThreadId()};
+
+    // ── "渲染已经停下"（D09）─────────────────────────────────────
+    //
+    // 由 Shutdown 在**排空 GPU 之后**置 true，之后 Destroy* /
+    // DestroySwapChain / MapBuffer / WaitIdle 不再要求调用者是
+    // 归属线程 —— 因为已经没有在飞的工作了。
+    //
+    // 【它为什么不是 m_initialized 取反】两者含义与**时机**都不同：
+    // m_initialized 在清理末尾才置 false，而排空在开头 —— 两者之间
+    // 那段窗口里"设备还有效、但 GPU 已经空了"，正是这些入口要的判据。
+    //
+    // 【它不需要同步】只在归属线程上写，而后的读要么也在那条线程上，
+    // 要么在 Join 之后（此时写已经 happens-before）。
+    bool m_render_stopped{false};
+
+public:
+    // 【D09】见 hi/device.hpp 上的契约说明。
+    void SetRenderStopped(bool stopped) override
+    {
+        m_render_stopped = stopped;
+    }
+
+private:
 
     uint32_t m_frame_index{0};
     uint32_t m_frames_in_flight{2};

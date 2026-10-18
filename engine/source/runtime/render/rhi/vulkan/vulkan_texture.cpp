@@ -18,6 +18,8 @@
 // "什么时候把 layout 转过去"。
 //
 #include "runtime/render/rhi/vulkan/vulkan_device.hpp"
+// 【D09：归属检查需要它】
+#include "runtime/core/thread/thread_affinity.hpp"
 #include "runtime/render/rhi/vulkan/vulkan_translate.hpp"
 
 #include <cstdio>
@@ -376,6 +378,13 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanDevice::Destroy(TextureHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(TextureHandle)"))
+    {
+        return;
+    }
     TextureMapEntry released;
     if (!m_textures.Release(handle, released))
     {

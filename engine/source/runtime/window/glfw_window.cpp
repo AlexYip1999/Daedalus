@@ -46,6 +46,67 @@ void GlfwWindow::SetTitle(char const* const text) const
     glfwSetWindowTitle(m_window, text);
 }
 
+std::array<uint16_t, 2> GlfwWindow::GetWindowSize() const
+{
+    // 【问平台，不回答记账值】
+    //
+    // 原来的基类实现返回 `m_width/m_height`，而它们只在 `Initialize`
+    // 里写过一次 —— 于是"窗口被拖大了"这件事**永远不会被发现**，
+    // 而 `EngineRenderContext::Resize`（它本来会重建交换链）就没有
+    // 任何人调用。Vulkan 侧的症状是画面冻结（acquire 返回
+    // OUT_OF_DATE → Present 直接 return），D3D12 侧是旧尺寸的后备缓冲
+    // 被拉伸。两者都是**静默**的。（2026-10 架构审计 D15。）
+    //
+    // 【为什么用 framebuffer size 而不是 window size】
+    // 高 DPI 下二者不同：framebuffer 是物理像素，window 是逻辑尺寸。
+    // 交换链/深度/回读全都按物理像素分配，所以必须用前者 ——
+    // 用逻辑尺寸会让 150% 缩放下所有尺寸相关资源都小一圈。
+    int fb_width = 0;
+    int fb_height = 0;
+    glfwGetFramebufferSize(m_window, &fb_width, &fb_height);
+
+    // 【最小化时是 0x0，而那不是"尺寸变了吗"的答案】
+    // 窗口最小化时 framebuffer 尺寸就是 0。把它原样报上去会让宿主
+    // 去重建一个 0 尺寸的交换链（后端会拒绝，而且是每帧一次）。
+    // 所以退回记账值 —— 那让"最小化"表现为"尺寸没变"，
+    // 也就是**不动**，这正是想要的。
+    if (fb_width <= 0 || fb_height <= 0)
+    {
+        return {m_width, m_height};
+    }
+
+    // 【夹到 uint16_t 的范围】基类的字段是 uint16_t，而 GLFW 给的是 int。
+    // 8K 宽是 7680，远在范围内；但把窄化写成显式的，比让编译器
+    // 悄悄截断好 —— 后者在超宽屏上会得到一个回绕的尺寸。
+    const auto clamp16 = [](int v) -> uint16_t
+    {
+        if (v < 0)
+        {
+            return 0;
+        }
+        if (v > 0xFFFF)
+        {
+            return 0xFFFF;
+        }
+        return static_cast<uint16_t>(v);
+    };
+    return {clamp16(fb_width), clamp16(fb_height)};
+}
+
+void GlfwWindow::SetWindowSize(uint16_t width, uint16_t height)
+{
+    // 记账值先更新：即使平台拒绝了这次 resize（隐藏窗口上某些
+    // 窗口管理器会拒绝），"我认为窗口现在是这个尺寸"也必须跟上，
+    // 否则下一次 `GetWindowSize()` 会报告一个我们没打算要的值。
+    m_width = width;
+    m_height = height;
+
+    if (m_window != nullptr)
+    {
+        glfwSetWindowSize(m_window, static_cast<int>(width), static_cast<int>(height));
+    }
+}
+
 void* GlfwWindow::GetNativeWindowHandle() const
 {
 #if defined(GLFW_EXPOSE_NATIVE_WIN32)

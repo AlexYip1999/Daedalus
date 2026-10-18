@@ -17,10 +17,31 @@
 // 它**不**拥有游戏内容（场景、网格布局、材质）—— 那是调用方的事，
 // 通过 DrawCallback 交进来。
 //
-// 【依赖方向】
-// 本文件属于 render 层，但它 include 的 `window_system.hpp` 是平台的，
-// 不是后端的 —— 后者没有 d3d12/vulkan 任何符号。所以它不破坏
-// `check_rhi_boundary.ps1` 的公共层规则（那个脚本不许出现的是 ID3D12* / Vk*）。
+// 【依赖方向 —— 这段曾经是错的，而且错得有害】
+//
+// 原文写的是：
+//
+//     "本文件属于 render 层，但它 include 的 `window_system.hpp` 是平台的，
+//      不是后端的…… 所以它不破坏 `check_rhi_boundary.ps1` 的公共层规则
+//      （那个脚本不许出现的是 ID3D12* / Vk*）。"
+//
+// **本文件从来没有 include 过 `window_system.hpp`**（2026-10 架构审计
+// 逐条对过 include 列表）。窗口句柄在这里只以 `void* native_window`
+// 的形式穿过 —— 见 `Desc`。
+//
+// 留着这段的危害不是"过期的说明"，而是**它教的规则是错的**：
+// 它的论证是"检查器抓不到，所以允许"。而那个脚本查的是**后端 token**
+// （ID3D12*/Vk*），它从来不查层间方向 —— 所以"没被它抓到"与"分层允许"
+// 是两件完全不同的事。
+//
+// 【真实的理由】renderer/ 不依赖平台层，不是因为检查器不查，
+// 而是因为**它不需要**：交换链要的只是一个 `void*`，那已经在
+// `RHI::SwapChainDesc` 里表达完了。窗口由谁创建、创建成什么样，
+// 是应用层的事 —— 那些决定不该让渲染层知道。
+//
+// 依赖方向**真正被检查**的地方见 `engine/cmake/README.md`：
+// 边界脚本只覆盖"后端类型泄漏"，层间方向目前**没有自动化检查**
+// （那是 D10 被修掉时扩了覆盖范围、但仍未覆盖方向的原因）。
 //
 #include "runtime/core/thread/thread.hpp"
 #include "runtime/render/renderer/frame_packet.hpp"
@@ -33,6 +54,10 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+// 【为什么需要 <atomic>（D09）】暂停握手里有一个跨线程读写的标志
+// （`m_suspend_requested`）。它必须原子 —— 普通的 bool 在两条线程上
+// 读写是数据竞争，而症状是"偶尔不暂停"，正是这套机制要防的事。
+#include <atomic>
 
 namespace Daedalus::Renderer
 {
@@ -59,6 +84,24 @@ struct FrameContext
     uint32_t frame_slot{0};
     uint32_t width{0};
     uint32_t height{0};
+
+    // ── 生产者请求的尺寸变化（D15）───────────────────────────────
+    //
+    // **0 表示没有请求**（"改成 0x0"不是有意义的请求，`Resize` 自己也会
+    // 拒绝它，所以 0 可以安全当空值）。非零表示"这一帧期间请把交换链
+    // 改成这个尺寸"。
+    //
+    // 【为什么它必须出现在这里，而不是在包里面就够了】
+    // 因为这些字段描述的是"这一帧"，而 `after_pass` 回调——也就是内容
+    // 侧唯一能在消费线程上跑代码的地方——拿到的是 `FrameContext`，
+    // 不是 `FramePacket`。请求要跨过那道边界，就必须是 `FrameContext`
+    // 的一部分。
+    //
+    // 【它表达的仍然是意图，不是"已经改好了"】真正改尺寸的是内容侧
+    // 调 `Resize`（在归属线程上）。这两个字段只是把"生产方发现了尺寸
+    // 变化"这件事带到消费侧。
+    uint32_t requested_width{0};
+    uint32_t requested_height{0};
 };
 
 class EngineRenderContext
@@ -123,13 +166,59 @@ public:
     // 返回 false 表示内容创建失败，`Initialize` 会失败并回滚。
     using SetupCallback = bool (*)(const SetupContext& setup, void* user);
 
+    // 【teardown：与 setup 对称的另一半，跑在**同一条线程**上】
+    //
+    // 起因是 2026-10 架构审计的 D08：内容侧建的 RHI 资源
+    // （shader / layout / PSO / CB / bind group / readback）
+    // **一个销毁者都没有** —— `Renderer::Shutdown` 只释放网格，
+    // 其余全都活到 `RHI::Device::Destroy` 才被兜底。而"只收自己开的"
+    // 是本项目明确的所有权规则（见 `renderer/mesh.hpp` 与 `material.hpp`）。
+    //
+    // 【为什么它必须是回调，而不是让内容自己调】
+    // 因为在 `Threaded` 下**设备属于渲染线程**，而调用方（`SceneContext`）
+    // 的 `ShutdownSystems` 跑在主线程上。在归属者之外销毁设备资源，
+    // 两个后端都会撞上"资源仍被另一条线程使用"，而 Vulkan 侧没有退役
+    // 队列兜底 —— 那是 UAF。
+    //
+    // `setup` 之所以在渲染线程上跑，理由与此**完全相同**（T4 的成果）。
+    // 销毁是它的逆操作，所以它必须落在同一条线程上 —— 这不是对称的美感，
+    // 而是同一份约束的两端。
+    //
+    // 【调用点】`EngineRenderContext::Shutdown` 里：
+    //   停线程 → 尺寸资源 → `Renderer::Shutdown` → **teardown** → 交换链 → 设备
+    // 选在 `Renderer::Shutdown` 之后，是因为那一句已经释放了网格；
+    // 选在交换链与设备之前，是因为内容资源引用设备。
+    using TeardownCallback = void (*)(const SetupContext& setup, void* user);
+
     struct SetupCallbacks
     {
         SetupCallback setup{nullptr};
+        // 【可以留空】那时的语义是"这个内容没有与设备绑定的资源要收"，
+        // 而 `Renderer::Shutdown` 仍然会释放网格。为 null 是合法配置。
+        TeardownCallback teardown{nullptr};
         void* user{nullptr};
     };
 
     void SetSetupCallbacks(const SetupCallbacks& callbacks);
+
+    // ── 尺寸变化的执行回调（D15）─────────────────────────────────
+    //
+    // 【它解决的是"时机"问题，而不是"谁做"问题】
+    // 尺寸变化必须由**内容侧**在**设备的归属线程**上、**不在任何命令
+    // 列表的生命周期内**执行。`RenderOnce` 的开头是唯一同时满足这三条的
+    // 位置：它跑在消费线程上（Threaded 下 = 渲染线程），而那时上一帧的
+    // 命令列表已经提交并丢弃、这一帧的还没取。
+    //
+    // 本类不能持有内容的类型（那是回调存在的理由），所以它只负责
+    // **什么时候**调，内容负责**做什么**。
+    //
+    // 【试错记录：为什么不放在 `after_pass` 回调里】
+    // 那里是"消费侧唯一能跑内容代码的地方"，看起来最自然。实测两个后端
+    // 都以不同方式失败：D3D12 访问违例，Vulkan 回读全零。原因是
+    // `after_pass` 时这一帧的命令列表**已经录入了旧后备缓冲的拷贝**，
+    // 而重建会销毁那些后备缓冲 —— 那条拷贝于是指向已释放的资源。
+    using ResizeCallback = void (*)(uint32_t width, uint32_t height, void* user);
+    void SetResizeCallback(ResizeCallback callback, void* user);
 
     // 窗口尺寸变化时调用。重建交换链与所有与尺寸绑定的资源。
     // 与尺寸无关的资源（网格、着色器）不受影响。
@@ -234,6 +323,32 @@ public:
     // 返回时就已经满足了。
     void WaitForRenderedFrames(uint64_t frame_index, uint32_t timeout_ms = 10000);
 
+    // ── 【D09：让调用方取得设备的独占】────────────────────────────
+    //
+    // 【为什么它在**公共**接口上】因为它解决的是一个**调用方**的问题：
+    // `Threaded` 下主线程要做 `WaitIdle` / `MapBuffer` 这类设备操作
+    // （回读路径），而渲染线程**仍在跑** —— 它会继续消费帧、继续写回读
+    // 缓冲，甚至在 resize 时销毁并重建它。`WaitForRenderedFrames` 只保证
+    // "第 N 帧画完了"，**不保证渲染线程停下来了**，所以那里是一个真实的
+    // 并发窗口。
+    //
+    // 这两个方法把渲染线程**停在帧边界**上（上一帧已 Present、下一帧未开始），
+    // 于是"设备静止"从假设变成被强制的前提。加在 `Destroy*` / `MapBuffer`
+    // 那些入口上的归属守卫，只有在调用方先做这一步之后才可能不误报。
+    //
+    // 【用法必须是配对的，而且要用 RAII】
+    //     SuspendRenderThread();
+    //     ... 碰设备 ...
+    //     ResumeRenderThread();
+    // 漏掉恢复会让渲染线程**永久停住**（症状是挂起，不是报错），
+    // 所以调用方应当把恢复绑在一个析构上 —— `SceneContext::ReadBackLastFrame`
+    // 就是这么做的（它有四个 return 点）。
+    //
+    // 【Immediate 下两者都是空操作】那种模式没有第二条线程，
+    // 调用方本来就是归属者，独占天然成立。
+    void SuspendRenderThread();
+    void ResumeRenderThread();
+
     // ── 访问 ─────────────────────────────────────────────────────
     RHI::Device* GetDevice() const
     {
@@ -309,6 +424,10 @@ private:
     Renderer m_renderer;
     FrameCallbacks m_callbacks{};
     SetupCallbacks m_setup_callbacks{};
+
+    // 尺寸变化的执行回调（D15）。见 `SetResizeCallback` 的说明。
+    ResizeCallback m_resize_callback{nullptr};
+    void* m_resize_user{nullptr};
     PassDesc m_pass{};
     FrameContext m_frame{};
 
@@ -368,6 +487,36 @@ private:
     void RenderThreadLoop();
     bool WaitForRenderThreadReady();
     void StopRenderThread();
+
+    // （`SuspendRenderThread` / `ResumeRenderThread` 在**公共**区 —— 见那里
+    //   的说明：它们解决的是**调用方**的问题，不是本类的内部细节。）
+
+    // 渲染线程自己在帧边界上调它：应答"已暂停"，然后阻塞到被放行。
+    void ParkUntilResumed();
+
+    // ── 暂停机制的状态（D09）──────────────────────────────────────
+    //
+    // 【为什么用独立的互斥量 + 条件变量，不蹭 `m_ready_mutex`】
+    // 因为语义不同：`m_ready_mutex` 保护的是"就绪栅栏与已渲染帧数"，
+    // 而这里是"暂停握手"。共用一个锁会让两条不相关的等待互相干扰 ——
+    // 比如主线程在等就绪时，渲染线程在等放行。
+    std::mutex m_suspend_mutex;
+    std::condition_variable m_suspend_condition;
+    // 主线程置"请暂停"；渲染线程在检查点上读它。
+    std::atomic<bool> m_suspend_requested{false};
+    // 渲染线程置"我停了"；主线程等它。**由 `m_suspend_mutex` 保护**
+    // （它是"被等的条件"，必须与条件变量配对使用）。
+    bool m_render_thread_parked{false};
+    // `Initialize` 的 Threaded 分支三条失败路径**共用**的收尾：
+    // 先让线程退出，再按"资源是否存在"销毁设备/交换链/深度缓冲。
+    // 见 .cpp 里的定义处 —— 它存在的理由就是那三条路径以前各写各的，
+    // 且都不清资源（D07）。
+    void AbortThreadedSetup();
+
+    // 内容侧 teardown 是否已经跑过。**它有两个可能的调用点，位于不同线程**：
+    // 渲染线程（Threaded，`RenderThreadLoop` 末尾）与主线程
+    // （Immediate，`Shutdown` 里）。见 .cpp 里的说明。
+    bool m_teardown_done{false};
 
     bool m_initialized{false};
     bool m_depth_owned{false};

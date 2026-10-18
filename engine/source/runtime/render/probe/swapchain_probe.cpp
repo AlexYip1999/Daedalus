@@ -126,8 +126,22 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     window_info.width = 640;
     window_info.height = 360;
     window_info.title = "Daedalus swapchain probe (hidden)";
-    // TEMP: 诊断用 —— 判断 CreateSwapChainForHwnd 的 E_ACCESSDENIED 是否与窗口可见性有关
-    window_info.is_visible = true;
+    // 【这一行曾经是 `is_visible = true`，带着一条 `TEMP: 诊断用` 的注释】
+    //
+    // 那条诊断问的是"`CreateSwapChainForHwnd` 的 `E_ACCESSDENIED` 是不是
+    // 与窗口可见性有关"。**答案是否定的** —— 那次调查的结论是 D22：
+    // `ResizeSwapChain` 没有给 back-buffer 条目设 `info.format`，于是
+    // 行距算不出来、缓冲大小是 0。与可见性无关。
+    //
+    // 诊断撤掉之后这一行却留了下来，而它的代价是实打实的：
+    //   * 标题写着 `(hidden)`，实际却弹出一个**可见窗口**
+    //   * 验收脚本跑到这里会弹窗并抢焦点，一次运行 1–3 分钟
+    //   * 它与另外 6 个探针**不一致** —— 那些都是
+    //     `is_visible = (std::getenv("Daedalus_VISIBLE") != nullptr)`
+    //   * 结果是"跑验收会把用户的桌面卡住"，而那不是任何人的本意
+    //
+    // 现在与其它探针一致：默认隐藏，要看就设 `Daedalus_VISIBLE=1`。
+    window_info.is_visible = (std::getenv("Daedalus_VISIBLE") != nullptr);
     window->Initialize(window_info);
 
     const void* native_handle = window->GetNativeWindowHandle();
@@ -141,7 +155,18 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     swap_desc.native_window = window->GetNativeWindowHandle();
     swap_desc.width = 640;
     swap_desc.height = 360;
-    // TEMP: 诊断用 —— 先关掉 tearing 路径，判断 E_ACCESSDENIED 是否与它有关
+    // 【这里是**故意**不开 tearing 的那个探针】（原来这一行带着一条
+    // `TEMP: 诊断用` 的注释，问"E_ACCESSDENIED 是不是与 tearing 有关"）
+    //
+    // `SwapChainDesc::vsync` 的默认值本来就是 `true`（见 `descriptors.hpp`），
+    // 所以这行赋值**不改变任何行为** —— 它是一句"这里的 vsync 是开着的"。
+    // 而这句话值得留着：**另外 6 个探针全都显式设 `vsync = false`**
+    // （为了跑得快），只有这一个走 vsync 开的路径。删掉它，下一个读的人
+    // 会以为这里漏了设置、或者以为探针都一样。
+    //
+    // 那次诊断的答案本身也是否定的：`E_ACCESSDENIED` 的成因是 D22
+    // （`ResizeSwapChain` 没给 back-buffer 条目设 `info.format`），
+    // 与 tearing、与窗口可见性都无关。
     swap_desc.vsync = true;
 
     Daedalus::RHI::SwapChainHandle swap_chain = device->CreateSwapChain(swap_desc);

@@ -277,6 +277,13 @@ const char* VkResultName(VkResult r)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanDevice::WaitIdle()
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "WaitIdle"))
+    {
+        return;
+    }
     if (m_device == VK_NULL_HANDLE)
     {
         return;
@@ -309,6 +316,11 @@ void VulkanDevice::WaitIdle()
 // ─────────────────────────────────────────────────────────────────────
 SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
 {
+    // 【D09：RenderOwner 档】两种模式下它都跑在归属线程上。
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY(ThreadAffinity::RenderOwner, m_render_owner, "CreateSwapChain"))
+    {
+        return {};
+    }
     if (desc.native_window == nullptr)
     {
         std::fprintf(stderr, "[RHI][Vulkan] CreateSwapChain: native_window is null\n");
@@ -757,6 +769,13 @@ void VulkanDevice::DestroySwapChainInternal(uint32_t index)
 
 void VulkanDevice::DestroySwapChain(SwapChainHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "DestroySwapChain"))
+    {
+        return;
+    }
     if (!handle.IsValid() || handle.index >= m_swap_chains.size())
     {
         // 【无效句柄不报错】与 D3D12 侧一致：重复销毁是上层的常见写法。
@@ -786,6 +805,11 @@ void VulkanDevice::DestroySwapChain(SwapChainHandle handle)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanDevice::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height)
 {
+    // 【D09：RenderOwner 档】两种模式下它都跑在归属线程上。
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY(ThreadAffinity::RenderOwner, m_render_owner, "ResizeSwapChain"))
+    {
+        return;
+    }
     if (!handle.IsValid() || handle.index >= m_swap_chains.size() || !m_swap_chains[handle.index])
     {
         return;

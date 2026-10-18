@@ -18,6 +18,8 @@
 // 而抽象层的接口形状不该因此改变 —— 两边各自按自己的顺序落地。
 //
 #include "runtime/render/rhi/vulkan/vulkan_device.hpp"
+// 【D09：归属检查需要它】
+#include "runtime/core/thread/thread_affinity.hpp"
 #include "runtime/render/rhi/vulkan/vulkan_translate.hpp"
 
 #include <cstdio>
@@ -218,6 +220,13 @@ SamplerHandle VulkanDevice::CreateSampler(const SamplerDesc& desc)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanDevice::Destroy(SamplerHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(SamplerHandle)"))
+    {
+        return;
+    }
     SamplerEntry released;
     if (!m_samplers.Release(handle, released))
     {

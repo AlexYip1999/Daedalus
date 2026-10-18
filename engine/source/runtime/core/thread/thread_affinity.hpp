@@ -72,6 +72,33 @@ enum class ThreadAffinity : uint8_t
 
     // 触碰设备状态或帧状态：必须是设备的所有者线程。
     RenderOwner,
+
+    // ── 【2026-10 加的第三项，D09 逼出来的】（D09）──────────────────
+    //
+    // 触碰设备，但**在渲染已经停下之后是安全的**：所有者的线程身份不再是
+    // 判据，因为已经没有在飞的工作了。
+    //
+    // 【为什么必须有它，而不是"要么 RenderOwner 要么 Any"】
+    // 关停路径上归属线程**已经退出**，所以给这些入口加 `RenderOwner`
+    // 会立刻失败。时序（`EngineRenderContext::Shutdown`）：
+    //
+    //     630  StopRenderThread()        ← 归属线程在这里退出
+    //     ...
+    //     671  m_device->DestroySwapChain(...)   ← 主线程
+    //     672  RHI::Device::Destroy(m_device)    ← 主线程
+    //
+    // 而这两步**必须**在停线程之后（线程还活着时销毁设备资源，Vulkan 侧
+    // 没有退役队列兜底 —— 那是 UAF）。所以"主线程在归属线程退出后销毁设备"
+    // 不是缺陷，是正确顺序。
+    //
+    // 【用它标了哪些入口】`Destroy*` / `DestroySwapChain` /
+    // `MapBuffer` / `UnmapBuffer` / `WaitIdle` —— 都满足"要么在所有者线程上，
+    // 要么在它停下之后"。
+    //
+    // 【它标不了什么】`BeginFrame` / `EndFrame` / `GetCommandList` /
+    // `GetCurrentBackBuffer` / 全部录制操作 —— 那些**在帧内有意义**，
+    // 停线程之后调用它们是逻辑错误，不是"安全"。它们保持 `RenderOwner`。
+    RenderOwnerOrStopped,
 };
 
 // 判据 + 报告。返回 true = 允许继续。
@@ -83,8 +110,15 @@ enum class ThreadAffinity : uint8_t
 // 【为什么 file/line 不会带来 Release 成本】
 // 它们是编译期常量。Debug 下只在失败路径上被格式化，Release 下整个函数
 // 退化成 `return true`，连带调用点的 `if (!...)` 一起被消掉。
-bool CheckThreadAffinity(
-    ThreadAffinity affinity, ThreadId owner, const char* what, const char* file, int line);
+// 【`render_stopped` 为什么是参数】因为"渲染停了没"是**设备**的状态，
+// 而本函数只有 `affinity` 与 `owner` 两个输入。让后端多传一个 bool，
+// 比在这里猜一个更诚实。它只在 `RenderOwnerOrStopped` 那一档被读。
+bool CheckThreadAffinity(ThreadAffinity affinity,
+                         ThreadId owner,
+                         bool render_stopped,
+                         const char* what,
+                         const char* file,
+                         int line);
 
 #if defined(_DEBUG)
 
@@ -114,9 +148,22 @@ void ResetThreadAffinityRefusalCount();
 // 宏在 Release 下**完全不展开实参**，于是那句话是精确的。
 #if defined(_DEBUG)
 #define DAEDALUS_REQUIRE_THREAD_AFFINITY(affinity, owner, what) \
-    ::Daedalus::CheckThreadAffinity((affinity), (owner), (what), __FILE__, __LINE__)
+    ::Daedalus::CheckThreadAffinity((affinity), (owner), false, (what), __FILE__, __LINE__)
+// 【第二个宏存在的理由：`RenderOwnerOrStopped` 需要多传一个状态】
+//
+// 不给第一个宏加第三个参数，是因为那会改掉**已有 4 处调用点**（两个后端
+// 的帧/命令列表入口）—— 而它们与"停了没"无关，传一个恒为 `false` 的字面量
+// 只是噪音。两个宏各自表达一件事：
+//     第一个：这个入口**只在**所有者线程上有意义
+//     第二个：这个入口在所有者线程上**或**渲染停下之后都有意义
+//
+// 名字里的 `_OR_STOPPED` 让调用点自己说明它属于哪一类 —— 读到那一行
+// 就知道"这里允许归属线程已经退出"。
+#define DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(affinity, owner, stopped, what) \
+    ::Daedalus::CheckThreadAffinity((affinity), (owner), (stopped), (what), __FILE__, __LINE__)
 #else
 #define DAEDALUS_REQUIRE_THREAD_AFFINITY(affinity, owner, what) (true)
+#define DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(affinity, owner, stopped, what) (true)
 #endif
 
 }  // namespace Daedalus

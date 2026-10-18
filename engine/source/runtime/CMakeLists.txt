@@ -3,8 +3,62 @@ set(TARGET_NAME DaedalusRuntime)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# ─────────────────────────────────────────────────────────────────────
+# 后端源码的**可选性**在这里决定，不由每个后端文件自己判断（D20）
+#
+# 【GLOB 在这里按平台/开关过滤，而不是让 9 个 .cpp 各自加 `#if`】
+#
+# 2026-10 实测（`-DPLATFORM_WINDOWS=OFF` 配出 `Daedalus_RHI_HAS_D3D12=0`
+# 的构建）：**构建失败**，但错误不是"找不到 d3d12.h"，而是
+#
+#     d3d12_device.cpp(46):   'EnumerateD3D12Adapters': is not a member of
+#                             'Daedalus::RHI::Backend'
+#     d3d12_device.cpp(1609): 'RegisterD3D12': is not a member of ...
+#
+# 因果是**反的**：D11 把 `Backend::RegisterD3D12` / `EnumerateD3D12Adapters`
+# 的**声明**用宏守卫了，而**定义**仍被 GLOB 无条件编进来 ——
+# 于是定义找不到声明。
+#
+# 【两种修法，选了这一种】
+#   甲：9 个后端 .cpp 各加一个 `#if Daedalus_RHI_HAS_D3D12`（还要 6 个头文件）
+#   乙：在这里把整个后端目录从源文件列表里过滤掉   ← **选这个**
+#
+# 理由是审计自己指出的那条：甲的"记得加守卫"是一个**会腐坏的不变量** ——
+# 将来新增一个 `d3d12_*.cpp` 而忘了加 `#if`，症状是构建失败，
+# 报错点在那个新文件里，而根因是"GLOB 会无条件编它"。
+# 乙把判断收敛到**一处**，且新增文件自动被覆盖 —— 没有需要记得的东西。
+#
+# 附带好处：后端文件不再需要那个 `#if` 包裹，读它们时看到的是
+# "这个后端是什么样"，而不是"它在什么条件下存在"。
+#
+# 【两个维度要分开】
+#   PLATFORM_WINDOWS        —— 这个平台**能不能**有 D3D12（Windows SDK）
+#   Daedalus_RHI_BACKEND_*  —— 这次构建**要不要**它
+# 分开之后平台只影响默认值，而开关可以否掉它。这与 `rhi/rhi.cpp` 的注册、
+# `rhi/device.hpp` 的声明读的是同一个宏 —— 三处一个判据。
+# ─────────────────────────────────────────────────────────────────────
+option(Daedalus_RHI_BACKEND_D3D12
+    "Build the D3D12 RHI backend (needs the Windows SDK; ignored on non-Windows)" ON)
+
+set(Daedalus_D3D12_ENABLED OFF)
+if(PLATFORM_WINDOWS AND Daedalus_RHI_BACKEND_D3D12)
+    set(Daedalus_D3D12_ENABLED ON)
+endif()
+
 file(GLOB_RECURSE HEADER_FILES "*.hpp")
 file(GLOB_RECURSE SOURCE_FILES "*.cpp")
+
+if(NOT Daedalus_D3D12_ENABLED)
+    # `list(FILTER ... EXCLUDE REGEX)` 是就地过滤，正则匹配**完整路径**，
+    # 所以用目录片段来锚定。
+    list(FILTER HEADER_FILES EXCLUDE REGEX "/rhi/d3d12/")
+    list(FILTER SOURCE_FILES EXCLUDE REGEX "/rhi/d3d12/")
+    message(STATUS
+        "Daedalus: D3D12 backend is NOT part of this build "
+        "(PLATFORM_WINDOWS=${PLATFORM_WINDOWS}, "
+        "Daedalus_RHI_BACKEND_D3D12=${Daedalus_RHI_BACKEND_D3D12}) -- "
+        "rhi/d3d12/ is excluded from the source list, and Daedalus_RHI_HAS_D3D12=0.")
+endif()
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${HEADER_FILES} ${SOURCE_FILES})
 
@@ -63,12 +117,48 @@ target_compile_options(${TARGET_NAME} PRIVATE
 #
 # Windows SDK 自带 d3d12.h / dxgi1_6.h 与 d3d12.lib / dxgi.lib，
 # 无需 Agility SDK（Enhanced Barriers 等新特性留到后续里程碑再评估）。
+#
+# 【2026-10-06 实测 + 修复（D11 的续篇，登记为 D20）】
+#
+# D11 修了"死宏"：宏现在真的被 C++ 读了（`rhi/rhi.cpp` 的注册、
+# `rhi/device.hpp` 的声明、`d3d12/create_shader_test.cpp` 的整体守卫）。
+# 但那时"关掉 D3D12"仍不可用，而当时只能**凭推理**说"大概会因为没有
+# d3d12.h 而失败"。本轮把它实测了：用 `-DPLATFORM_WINDOWS=OFF` 配出
+# `Daedalus_RHI_HAS_D3D12=0` 的构建，**失败了，但错误与推理的不一样**：
+#
+#     d3d12_device.cpp(46):   'EnumerateD3D12Adapters': is not a member of
+#                             'Daedalus::RHI::Backend'
+#     d3d12_device.cpp(1609): 'RegisterD3D12': is not a member of ...
+#
+# 因果是**反的**：D11 守卫了**声明**，而**定义**仍被 GLOB 无条件编入 ——
+# 定义找不到声明。所以修法不是"给每个文件加 `#if`"，而是在本文件顶部
+# 把整个 `rhi/d3d12/` 从源文件列表里过滤掉（见 `Daedalus_D3D12_ENABLED`）。
+#
+# 现在的状态：**开关是真的，且实测可用** —— 这正是 M5 那条实验要的配置
+# （"Vulkan 唯一后端"）。
 # ─────────────────────────────────────────────────────────────────────
-if(PLATFORM_WINDOWS)
+# 【为什么这里是 PUBLIC 而不是 PRIVATE（D20 实测撞到）】
+#
+# 原来 `Daedalus_RHI_HAS_*` 是 **PRIVATE** —— 只定义在 `DaedalusRuntime`
+# 这个 target 上。于是 `engine/test/rhi_probe.cpp`（另一个 target）
+# **看不到它们**，那里的 `#if Daedalus_RHI_HAS_D3D12` 恒为假。
+#
+# 症状很有误导性：D3D12 明明编进来了（`--backend-probe` 报告注册了
+# 两个后端），而 `--shader-probe` 却说"not built: D3D12 == 0"。
+# 一个 `#if` 在"宏没定义"时取 0，而**没有定义**与**定义为 0** 在
+# 预处理层面完全一样 —— 所以这个错误没有任何编译期提示。
+#
+# 【为什么改 PUBLIC 是对的，而不只是"能让它编过"】
+# "这个二进制里有哪些后端"是**库的属性**，不是内部实现细节：
+# 任何使用 RHI 的代码（app、探针、将来的工具）都需要知道"我能不能
+# 请求 D3D12"，否则它只能在运行期失败之后才发现。
+# 这与"公共层不得出现后端**类型**"不冲突 —— 这里的宏是**名字**，
+# 不含 `ID3D12*`/`Vk*` 任何 token，边界脚本照旧通过（实测）。
+if(Daedalus_D3D12_ENABLED)
     target_link_libraries(${TARGET_NAME} PRIVATE d3d12 dxgi)
-    target_compile_definitions(${TARGET_NAME} PRIVATE "Daedalus_RHI_HAS_D3D12=1")
+    target_compile_definitions(${TARGET_NAME} PUBLIC "Daedalus_RHI_HAS_D3D12=1")
 else()
-    target_compile_definitions(${TARGET_NAME} PRIVATE "Daedalus_RHI_HAS_D3D12=0")
+    target_compile_definitions(${TARGET_NAME} PUBLIC "Daedalus_RHI_HAS_D3D12=0")
 endif()
 
 # ─────────────────────────────────────────────────────────────────────

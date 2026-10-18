@@ -59,6 +59,26 @@ $expected = @(
     # looks identical to a correct one -- so the handshake here is the three
     # digits (empty / created / destroyed), not just the word OK.
     @{ Name = 'IsMeshValid: lifetime flips correctly'; Needle = 'IsMeshValid: empty=1 created=1 destroyed=1 -> OK' }
+    # Case 7: SetRenderMode must accept the pre-init call and refuse the
+    # post-init one. Three digits again, because BOTH failure shapes are
+    # invisible otherwise: a guard that never refuses looks identical to a
+    # correct one, and so does a guard that broke the pre-init path.
+    @{ Name = 'SetRenderMode guard: pre-init ok, post-init refused'; Needle = 'SetRenderMode guard: accepted_pre_init=1 rejected_without_window=1 refused_post_init=1 -> OK' }
+    # Case 8: Threaded init destroyed WITHOUT Shutdown() must not terminate.
+    #
+    # Two things are asserted, and both matter:
+    #   threaded_init=1 -- the test actually created a render thread. If this
+    #     were 0 the case would have verified nothing (no thread to leak) yet
+    #     still "passed" by not crashing.
+    #   no_terminate=1  -- hardcoded, and that is honest: the failure mode of
+    #     this defect is a PROCESS-LEVEL abort in ~Thread, so reaching this
+    #     line at all IS the evidence. The needle exists so the runner can
+    #     tell "case 8 ran" from "case 8 was removed".
+    @{ Name = 'destructor stops the render thread (no terminate)'; Needle = 'destructor stops the render thread: threaded_init=1 no_terminate=1 -> OK' }
+    # Case 9: a second Initialize must be REFUSED. Both flags matter: the
+    # Renderer one and the EngineRenderContext one guard different leaks
+    # (a skipped DestroyAll vs. an overwritten m_device).
+    @{ Name = 're-entrant Initialize is refused'; Needle = 're-entrant Initialize refused: renderer=1 context=1 -> OK' }
 )
 
 $failed = @()

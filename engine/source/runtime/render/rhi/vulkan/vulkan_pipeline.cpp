@@ -24,6 +24,8 @@
 // 这是"抽象层的分区本来就是照现代 API 的形状设计的"的一个直接证据。
 //
 #include "runtime/render/rhi/vulkan/vulkan_device.hpp"
+// 【D09：归属检查需要它】
+#include "runtime/core/thread/thread_affinity.hpp"
 #include "runtime/render/rhi/vulkan/vulkan_translate.hpp"
 
 #include <chrono>
@@ -1092,6 +1094,13 @@ const VulkanDevice::VulkanPipelineEntry* VulkanDevice::GetPipelineEntry(Pipeline
 // ─────────────────────────────────────────────────────────────────────
 void VulkanDevice::Destroy(ShaderHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(ShaderHandle)"))
+    {
+        return;
+    }
     VulkanShaderEntry released;
     if (!m_shaders.Release(handle, released))
     {
@@ -1118,6 +1127,13 @@ void VulkanDevice::Destroy(ShaderHandle handle)
 
 void VulkanDevice::Destroy(PipelineHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(PipelineHandle)"))
+    {
+        return;
+    }
     VulkanPipelineEntry released;
     if (!m_pipelines.Release(handle, released))
     {
@@ -1146,6 +1162,13 @@ void VulkanDevice::Destroy(PipelineHandle handle)
 
 void VulkanDevice::Destroy(PipelineLayoutHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(PipelineLayoutHandle)"))
+    {
+        return;
+    }
     VulkanPipelineLayoutEntry released;
     if (!m_pipeline_layouts.Release(handle, released))
     {

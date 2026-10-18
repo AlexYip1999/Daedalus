@@ -12,6 +12,8 @@
 // 那些地方就是抽象层真实的缺陷，而它们比"Vulkan 后端写完了"有价值得多。
 //
 #include "runtime/render/rhi/vulkan/vulkan_device.hpp"
+// 【D09：归属检查需要它】
+#include "runtime/core/thread/thread_affinity.hpp"
 // 【必须】持有 unique_ptr<VulkanCommandList> 的类，其析构必须在
 // 完整类型可见的翻译单元里实例化，否则报
 // "can't delete an incomplete type"（错误指向 <memory> 内部，
@@ -978,6 +980,10 @@ void VulkanDevice::DestroyVulkanObjects()
 
     WaitIdle();
 
+    // 【D09：GPU 已排空 —— 从这里往下不再要求归属线程】
+    // 与 D3D12 侧对应（那里在 WaitIdle/DrainQueue 之后）。
+    m_render_stopped = true;
+
     // ② 交换链（每个都要走完整的销毁序列 —— 视图要销毁、图像不能销毁）
     for (uint32_t i = 0; i < m_swap_chains.size(); ++i)
     {
@@ -1257,6 +1263,13 @@ FenceHandle VulkanDevice::CreateFence(uint64_t)
 // （而那正是缺陷 11 的成因）。
 void VulkanDevice::Destroy(FenceHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(FenceHandle)"))
+    {
+        return;
+    }
     (void)handle;
     NotCreatedYet("Destroy(fence)");
 }

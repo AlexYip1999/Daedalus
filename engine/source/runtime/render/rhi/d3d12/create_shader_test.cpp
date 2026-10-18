@@ -52,6 +52,35 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 
+// ─────────────────────────────────────────────────────────────────────
+// 【这个文件由构建配置决定是否参与编译，不由平台决定】
+//
+// 它是本仓库里唯一**无条件** include `<d3d12.h>` 的文件，而源文件是按
+// `file(GLOB_RECURSE *.cpp)` 无条件编入的 —— 于是
+//
+//     非 Windows（或将来一个禁掉 D3D12 的构建配置）
+//       → 找不到 d3d12.h → 整个 DaedalusRuntime 库编译失败
+//
+// 报错点在**后端目录里**，而根因是构建配置。这正是 `rhi/device.hpp`
+// 里那条注释警告过的形态："平台与构建配置是两个维度，混在一起会在
+// 往 Linux 移植时立刻出问题。"
+//
+// 【为什么用 `Daedalus_RHI_HAS_D3D12` 而不是 `PLATFORM_WINDOWS`】
+// 因为 CMake **已经**定义了这个宏（`runtime/CMakeLists.txt:69`：Windows 上
+// 为 1、否则为 0），而它在此之前**从未被任何 C++ 引用** —— 一个死宏：
+// 看起来有开关，实际没有。（2026-10 架构审计 D11。）
+//
+// 【整段包住而不是只包 include】
+// 因为本文件**整体**就是那一个探针——`RunShaderProbe` 与它的全部辅助
+// 函数都在这里。所以"这个文件参与编译"与"这个探针存在"是同一件事，
+// 用一个 `#if` 表达它比在每个函数上分别判断更不容易漏。
+//
+// 对应的调用侧（`engine/test/rhi_probe.cpp`）用同一个宏包住前置声明与
+// 两个调用点，否则会得到一个"声明了一个不存在的函数"的链接错误 ——
+// 那个报错也不会指向这里。
+// ─────────────────────────────────────────────────────────────────────
+#if Daedalus_RHI_HAS_D3D12
+
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
@@ -422,3 +451,18 @@ int RunShaderProbe(const char* shader_output_dir)
 }
 
 }  // namespace Daedalus::Shader
+
+// 【这个文件整体被 `#if Daedalus_RHI_HAS_D3D12` 包住，见文件开头】
+//
+// 【这里原来还有一个 `#else` 分支，提供 `RunShaderProbe` 的报错替身 ——
+//   D20 时删掉了，理由是它**永远不会被编译到**】
+//
+// 因为 `Daedalus_RHI_HAS_D3D12=0` 时发生的不再是"文件被编、内容被 `#if` 掉"，
+// 而是**整个 `rhi/d3d12/` 从源文件列表里被过滤掉**
+// （见 `runtime/CMakeLists.txt` 顶部的 `Daedalus_D3D12_ENABLED`）。
+// 文件不进编译，里面的 `#else` 自然也不存在。
+//
+// 替身于是搬到了唯一的调用方：`engine/test/rhi_probe.cpp`。
+// 那条推理错在哪，记在那里 —— 一句话是：
+// **"内容级守卫"与"文件级排除"是两种机制，住在被排除目录里的替身不存在。**
+#endif  // Daedalus_RHI_HAS_D3D12

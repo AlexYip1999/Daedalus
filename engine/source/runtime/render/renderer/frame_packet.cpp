@@ -142,6 +142,31 @@ void FramePacketQueue::WakeAll()
 
 void FramePacketQueue::ReturnAllCredits()
 {
+    // 【为什么它必须自己持锁】
+    //
+    // `m_has_credit_to_return` 与 `m_credit_return_pending` 是**普通非原子**
+    // 成员，它们唯一的另一处读写在 `TakeReadyLocked()` 里、**持锁**进行
+    // （`frame_packet.cpp:174-179`）。
+    //
+    // 而本函数原本**不持锁**读写同一个 `m_has_credit_to_return` —— 于是
+    // "检查后清除"在两侧都不是原子的：
+    //
+    //     if (m_has_credit_to_return) { Release(); m_has_credit_to_return = false; }
+    //
+    // 消费侧（渲染线程，`TakeReadyLocked` 内）与生产侧（主线程，
+    // `StopRenderThread` 里）**可能同时读到 true**，于是 `m_slot_credits`
+    // 被**重复 Release** —— 信用从 2 变 3，生产者就能覆盖消费者正在读的
+    // 那一块。那正是这套机制本身要防的事（见头文件里那段"它挡住的缺陷"），
+    // 而这里等于在上锁的门上开了一扇不锁的窗。
+    //
+    // 【为什么修基元，而不是删掉调用点】
+    // 审计建议过直接删掉 `StopRenderThread` 里那次调用。但 `:416-417`
+    // 那条理由成立："只 `RequestStop()` 不够 —— 它唤醒的是等在消费侧的
+    // 线程，而主线程可能正等在 `BeginProduce()` 的信用上。"
+    // 删掉它会把一个**可能**的竞态换成一个**可能**的死锁，那不是改进。
+    // 让它持锁，则两个调用点（渲染线程退出路径、生产者侧的关停兜底）
+    // 都安全 —— 这也正是 `TakeReadyLocked` 名字里那个 `Locked` 的纪律。
+    std::lock_guard<std::mutex> lock(m_mutex);
     if (m_has_credit_to_return)
     {
         m_slot_credits->Release();

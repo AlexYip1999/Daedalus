@@ -27,8 +27,12 @@ void ResetThreadAffinityRefusalCount()
 }
 #endif
 
-bool CheckThreadAffinity(
-    ThreadAffinity affinity, ThreadId owner, const char* what, const char* file, int line)
+bool CheckThreadAffinity(ThreadAffinity affinity,
+                         ThreadId owner,
+                         bool render_stopped,
+                         const char* what,
+                         const char* file,
+                         int line)
 {
     // ── Any：放行，但仍然走到这里 ────────────────────────────────
     //
@@ -38,6 +42,21 @@ bool CheckThreadAffinity(
     // 少一个就是对不上 —— 这正是两个后端 RequireRecording 覆盖度
     // 那条检查用的手法（见 engine/cmake/README.md）。
     if (affinity == ThreadAffinity::Any)
+    {
+        return true;
+    }
+
+    // ── RenderOwnerOrStopped：所有者线程，**或者渲染已经停下之后** ──
+    //
+    // 【为什么这一项不能省成"要么 RenderOwner 要么 Any"】
+    // 见 `thread_affinity.hpp` 里那一项的说明：关停路径上归属线程
+    // **已经退出**，而销毁设备资源必须在它退出之后（否则 Vulkan 侧是 UAF）。
+    // 所以这些入口的正确判据是两选一，而不是"任意线程"。
+    //
+    // 【`render_stopped` 由后端传进来，不在这里查】因为"渲染停了没"
+    // 是设备的状态，而本函数只有 `affinity` 与 `owner` 两个输入。
+    // 让后端多传一个 bool，比在这里猜一个更诚实。
+    if (affinity == ThreadAffinity::RenderOwnerOrStopped && render_stopped)
     {
         return true;
     }

@@ -53,6 +53,14 @@ bool Step(const char* what, bool ok)
 // 与两个后端 `RequireRecording` 的调用点一一对应。少一个就会被数出来。
 constexpr uint32_t kRecordingOpCount = 16;
 
+// 【D09】销毁类入口的条数。它们是 `RenderOwnerOrStopped` 那一档，
+// 与上面 16 个录制操作是**两类不同的判据**，所以分开数。
+//
+// 5 个 = WaitIdle / MapBuffer / UnmapBuffer / Destroy / DestroySwapChain。
+// `Destroy` 有 8 个重载但归属检查在每个重载的第一条语句上，
+// 所以这里挑一个（fence）就代表这一类 —— 数的是**入口种类**，不是重载数。
+constexpr uint32_t kDestroyClassOpCount = 5;
+
 // 从**另一条线程**把 16 个录制操作各发一次。
 //
 // 【为什么参数一律用默认句柄是安全的】
@@ -171,6 +179,107 @@ int RunAffinityProbe(Daedalus::RHI::BackendApi api)
 
     cmd->End();
     device->EndFrame();
+
+    // ── ④ 【D09】销毁类入口：**未停时**必须拒绝 ──────────────────
+    //
+    // 上面 ①–③ 验的是"录制操作"，而 D09 给另一类入口加了守卫：
+    //     Destroy* / DestroySwapChain / MapBuffer / UnmapBuffer / WaitIdle
+    // 它们的判据是 `RenderOwnerOrStopped` —— 两选一。所以要**两侧都踩**：
+    //
+    //   ④ 未停 + 非所有者线程 → 必须拒绝
+    //   ⑤ 已停 + 非所有者线程 → 必须放行
+    //
+    // 【为什么 ⑤ 是关键，而不是"顺带验一下"】少了它，这些守卫完全可能是
+    // **恒拒绝**的（那样 ④ 照样通过，而设备在关停路径上会直接坏掉）。
+    // 一条只验"拒绝"的检查与一条恒真的检查是同一类问题。
+    //
+    // 【为什么这两步只需要 5 次调用】`Destroy` 有 8 个重载，但归属检查
+    // 在**每个重载的第一条语句**上（逐个核对过），所以随便挑一个重载就
+    // 能代表这一类。这里挑 `Destroy(FenceHandle)`：它**没有 GPU 资源**
+    // （用户级 fence 还没实现，见那里的说明），所以在任何线程上调用都
+    // 不会碰到设备内存 —— 于是这两步验的是**守卫本身**，而不是"销毁是否
+    // 安全"。这很重要：否则 ⑤ 就会变成一次真的越界销毁。
+    {
+        Daedalus::ResetThreadAffinityRefusalCount();
+
+        Daedalus::Thread destroy_intruder;
+        const bool d_started = destroy_intruder.Start("affinity-probe-destroy-intruder",
+                                                      [device]
+                                                      {
+                                                          // 5 个入口，各一次。
+                                                          device->WaitIdle();
+                                                          device->MapBuffer(
+                                                              Daedalus::RHI::BufferHandle{});
+                                                          device->UnmapBuffer(
+                                                              Daedalus::RHI::BufferHandle{});
+                                                          device->Destroy(
+                                                              Daedalus::RHI::FenceHandle{});
+                                                          device->DestroySwapChain(
+                                                              Daedalus::RHI::SwapChainHandle{});
+                                                      });
+        if (!d_started)
+        {
+            std::fprintf(stderr,
+                         "[affinity-probe] FAILED: could not start the destroy-intruder thread\n");
+            Daedalus::RHI::Device::Destroy(device);
+            return 1;
+        }
+        destroy_intruder.Join();
+
+        const uint32_t d_refusals = Daedalus::GetThreadAffinityRefusalCount();
+        char d_summary[128] = {};
+        std::snprintf(d_summary,
+                      sizeof(d_summary),
+                      "%u of %u destroy-class op(s) refused while running",
+                      d_refusals,
+                      kDestroyClassOpCount);
+        ok &= Step(d_summary, d_refusals == kDestroyClassOpCount);
+    }
+
+    // ── ⑤ 已停之后，同一批入口必须**放行** ───────────────────────
+    {
+        device->SetRenderStopped(true);
+        Daedalus::ResetThreadAffinityRefusalCount();
+
+        Daedalus::Thread stopped_intruder;
+        const bool s_started = stopped_intruder.Start("affinity-probe-stopped-intruder",
+                                                      [device]
+                                                      {
+                                                          device->WaitIdle();
+                                                          device->MapBuffer(
+                                                              Daedalus::RHI::BufferHandle{});
+                                                          device->UnmapBuffer(
+                                                              Daedalus::RHI::BufferHandle{});
+                                                          device->Destroy(
+                                                              Daedalus::RHI::FenceHandle{});
+                                                          device->DestroySwapChain(
+                                                              Daedalus::RHI::SwapChainHandle{});
+                                                      });
+        if (!s_started)
+        {
+            std::fprintf(stderr,
+                         "[affinity-probe] FAILED: could not start the stopped-intruder thread\n");
+            Daedalus::RHI::Device::Destroy(device);
+            return 1;
+        }
+        stopped_intruder.Join();
+
+        // 【断言"恰好 0"而不是"不崩"】恒拒绝的实现会让 ④ 通过而这里翻红 ——
+        // 这正是"两侧都踩"的意义。
+        const uint32_t s_refusals = Daedalus::GetThreadAffinityRefusalCount();
+        char s_summary[128] = {};
+        std::snprintf(s_summary,
+                      sizeof(s_summary),
+                      "%u of %u destroy-class op(s) refused after SetRenderStopped(true) "
+                      "-- must be 0 (the guard allows a non-owner AFTER the render stops)",
+                      s_refusals,
+                      kDestroyClassOpCount);
+        ok &= Step(s_summary, s_refusals == 0);
+
+        // 收回来，免得影响后面的销毁路径（那条路径也需要"已停"为真，
+        // 但它自己会置位 —— 这里只是不留一个假的中间状态）。
+        device->SetRenderStopped(false);
+    }
 
     Daedalus::RHI::Device::Destroy(device);
 

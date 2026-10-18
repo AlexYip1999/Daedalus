@@ -464,6 +464,18 @@ private:
     // 那正是"检查在，但不会失败"。初始化器让构造函数兜住它。
     ThreadId m_render_owner{ThisThreadId()};
 
+    // ── "渲染已经停下"（D09）── 与 D3D12 侧逐字相同的语义。
+    // 由 SetRenderStopped 置位：关停（线程退出）与暂停（取独占）两种情形。
+    bool m_render_stopped{false};
+
+public:
+    void SetRenderStopped(bool stopped) override
+    {
+        m_render_stopped = stopped;
+    }
+
+private:
+
     uint32_t m_frames_in_flight{2};
     uint32_t m_absolute_frame{0};
 

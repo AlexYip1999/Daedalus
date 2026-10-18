@@ -204,6 +204,26 @@ if (Test-Path $rendererDir) {
     $candidates += Get-ChildItem -Path $rendererDir -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inl'
 }
 
+# scene/ and resource/ belong on this list too.
+#
+# WHY THEY WERE MISSING (and why that mattered):
+# this script is the project's whole defence for "backend types never reach
+# public code", and it was checking 35 files while silently skipping these
+# four. Writing `ID3D12Device*` inside scene_context.cpp would have kept BOTH
+# check targets green -- the abstraction boundary was unguarded, not clean.
+# (2026-10 architecture audit, defect D10.)
+#
+# They should follow the same rule as renderer/: scene/ is one of the layers
+# above rhi, and resource/ is its sibling. Both were verified clean before
+# being added here, so this is coverage, not a behaviour change.
+$extraDirs = @('scene', 'resource')
+foreach ($name in $extraDirs) {
+    $dir = Join-Path $RenderDir $name
+    if (Test-Path $dir) {
+        $candidates += Get-ChildItem -Path $dir -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inl'
+    }
+}
+
 if ($candidates.Count -eq 0) {
     Write-Host "[boundary] no public-layer files to check"
     exit 0

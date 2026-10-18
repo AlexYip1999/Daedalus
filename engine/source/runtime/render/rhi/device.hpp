@@ -59,6 +59,29 @@ public:
     // 指向症状而不是原因。
     virtual ThreadId GetRenderOwner() const = 0;
 
+    // ── 【D09：告诉设备"渲染已经停下来了"】────────────────────────
+    //
+    // 归属检查对**销毁**类入口要补一个例外：关停路径上所有者线程已经退出，
+    // 而那时销毁设备资源是**正确顺序**（线程还活着时销毁，Vulkan 侧没有
+    // 退役队列兜底 —— 那是 UAF）。所以那些入口的判据是
+    // "所有者线程**或**已停"（`ThreadAffinity::RenderOwnerOrStopped`）。
+    //
+    // 【为什么需要这个方法，而不是让后端自己判断】"渲染停了没"这件事
+    // **只有上层知道**：它来自 `EngineRenderContext` 的两种情形 ——
+    //   ① `StopRenderThread()`：线程**退出**了（关停）
+    //   ② `SuspendRenderThread()`：线程**停住**了（回读时取独占）
+    // 后端从内部看不出这两者，而两者都让销毁类入口变得安全。
+    //
+    // 【为什么不复用 `m_initialized` 一类标志】那些是**对象生命周期**，
+    // 而这是**跨线程前置条件**。混在一起会让"设备还在、但渲染停了"
+    // 这个中间状态无法表达 —— 而它正是这些入口需要的那一档。
+    //
+    // 【调用契约】由归属线程在①/②发生时置 true，恢复时置 false。
+    // 它是普通的 bool，不需要同步：写发生在归属线程停止**之前**，
+    // 而后的读要么在那条线程上，要么在线程停住之后（此时写已经
+    // happens-before）。
+    virtual void SetRenderStopped(bool stopped) = 0;
+
     // ── 帧生命周期（顺序固定，不要打乱）──────────────────────────
     //
     //   BeginFrame()  等待当前 frame slot 的上一帧完成 -> 重置该 slot 的
@@ -260,20 +283,37 @@ void InitializeRHI();
 
 namespace Backend
 {
-#if PLATFORM_WINDOWS
+// 【用构建宏，不用平台宏 —— 这是 D11 的另一半】
+//
+// 原来这里是 `#if PLATFORM_WINDOWS`。问题是：**定义侧不受它保护。**
+// `d3d12/*.cpp` 由 `file(GLOB_RECURSE)` 无条件编入，`d3d12_device.cpp`
+// 里 `RegisterD3D12()` 的定义一直都在；只有**声明**被平台宏藏起来了。
+//
+// 于是同一个概念由两个维度分别判定：
+//     声明：PLATFORM_WINDOWS
+//     链接：有没有 d3d12.lib
+//     注册：调用点（`rhi.cpp`）
+// 三者可以互相矛盾，而矛盾的表现是一个指向**公共头**的链接错误。
+//
+// 现在三者读同一个宏（`Daedalus_RHI_HAS_D3D12`，由 CMake
+// `runtime/CMakeLists.txt:69` 定义）。平台那个维度仍然存在，只是
+// **收敛到 CMake 一处**：那里由 `PLATFORM_WINDOWS` 决定宏的取值。
+#if Daedalus_RHI_HAS_D3D12
 void RegisterD3D12();  // d3d12/d3d12_device.cpp
 #endif
-// 【Vulkan 没有摆在 #if PLATFORM_WINDOWS 里面】
-// 它不像 D3D12 那样只在 Windows 上存在 —— Vulkan 是跨平台的，
-// 所以声明无条件存在。真正的"这个后端有没有被编进来"由 CMake 的
-// Daedalus_RHI_HAS_VULKAN 决定，而那是**构建配置**，与平台是两个维度。
-//
-// 把这两个维度混在一起（例如用 #if PLATFORM_WINDOWS 保护 Vulkan）
-// 会在往 Linux 移植时立刻出问题：声明没了，而实现还在。
+// 【Vulkan 的声明为什么无条件存在】
+// 它不像 D3D12 那样只在 Windows 上存在 —— Vulkan 是跨平台的。
+// "这个后端有没有被编进来"由 `Daedalus_RHI_HAS_VULKAN` 决定，而那是
+// **构建配置**，与平台是两个维度。见下面那条说明。
 void RegisterVulkan();  // vulkan/vulkan_device.cpp
 
 // 打印可枚举的适配器。用于 --probe 与排查「选错显卡」。
+// 【它是 D3D12 专属的，所以与 `RegisterD3D12` 同一个守卫】
+// 这条以前是没有守卫的，而它的定义在 `d3d12/` 里 —— 也就是说在
+// `Daedalus_RHI_HAS_D3D12=0` 的构建里，任何调用它的代码都会链接失败。
+#if Daedalus_RHI_HAS_D3D12
 void EnumerateD3D12Adapters();
+#endif
 }
 
 }  // namespace Daedalus::RHI

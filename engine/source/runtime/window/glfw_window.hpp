@@ -41,6 +41,13 @@ public:
 
     virtual void SetTitle(char const* const text) const override;
 
+    // 实时向 GLFW 要当前 framebuffer 尺寸 —— 见基类里的契约说明。
+    // 拖动窗口之后这里立刻反映新尺寸，于是宿主能发现变化。
+    virtual std::array<uint16_t, 2> GetWindowSize() const override;
+
+    // 真的去改窗口尺寸（`glfwSetWindowSize`），并同步记账值。
+    virtual void SetWindowSize(uint16_t width, uint16_t height) override;
+
     // 返回 GLFWwindow*（Linux）或 HWND（Windows）。
     // 为什么 Windows 上要往下取一层 HWND 而不是直接把 GLFWwindow* 交出去：
     // DXGI 的 CreateSwapChainForHwnd 只认 HWND。这个转换放在窗口系统里做，

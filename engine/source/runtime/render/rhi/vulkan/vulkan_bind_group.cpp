@@ -35,6 +35,8 @@
 // 需要每帧更新描述符时再引入 —— 现在引入只会多一层没人用的结构。
 //
 #include "runtime/render/rhi/vulkan/vulkan_device.hpp"
+// 【D09：归属检查需要它】
+#include "runtime/core/thread/thread_affinity.hpp"
 
 #include <cstdio>
 
@@ -381,6 +383,13 @@ VulkanDevice::GetBindGroupEntry(BindGroupHandle handle) const
 
 void VulkanDevice::Destroy(BindGroupHandle handle)
 {
+    if (!DAEDALUS_REQUIRE_THREAD_AFFINITY_OR_STOPPED(ThreadAffinity::RenderOwnerOrStopped,
+                                                     m_render_owner,
+                                                     m_render_stopped,
+                                                     "Destroy(BindGroupHandle)"))
+    {
+        return;
+    }
     VulkanBindGroupEntry released;
     if (!m_bind_groups.Release(handle, released))
     {
