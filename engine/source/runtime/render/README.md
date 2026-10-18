@@ -409,6 +409,35 @@ UE 的渲染框架**问题不在底层（RDG / RHI 都很好），而在 L3 场�
 **它防的是"长出来"**：那个 2,220 行不是有人故意写坏的，是一次加一个 `if`
 长出来的。我们还没有 L3，所以现在是唯一能不重蹈的时机。
 
+> **P2 进展（2026-10-17）**：**M6a 完成** —— `FramePacket::passes[]` 是定长
+> pass 列表（kind / first_object / object_count / load 语义），
+> `EngineRenderContext::RenderOnce` 按数据循环，`Renderer::EndPass` 拥有
+> `EndRenderPass`；depth prepass 作为**第二个 pass** 落地：
+> 场景多一条 depth-only PSO（颜色写掩码 0 + 深度写开），主通道深度改
+> ReadOnly + `DepthRead`。KPI 从 1/16/2/1（passes/draws/distinct/barriers）
+> 变成 **2/32/3/5**，而像素签名不变。
+>
+> **M6a-b 抓到的一个真缺陷（两个后端行为不对称）**：Vulkan 的
+> `SetRenderTargets` 以前有两处写死 —— ① `color_count == 0` 直接拒绝，
+> ② 深度附着的 `imageLayout` 写死 `DEPTH_ATTACHMENT_OPTIMAL`。prepass
+> （无颜色）因此完全不执行，主通道（深度只读）又被按可写附件绑定 →
+> **Vulkan 只剩清屏色（geometry=0），而 D3D12 看起来完全正常**。
+> 修法是：允许 depth-only pass；深度附着布局取自 `ResolveImage` 的
+> **实际追踪 layout**，并对深度转换状态做校验。教训与 RHI 边界那几条同型：
+> 后端里"写死一个状态"在另一个后端上不会暴露，只会在缺校验的那个
+> 后端上表现为静默少画。
+>
+> **P2c / M6b（16 材质实例 / 2–3 PSO）**：场景现在创建 16 个材质实例
+> —— 0–7 走管线 A（set 2 为空），8–15 走管线 B（每实例一份自己的 tint
+> 常量缓冲，亮度系数 0.85–1.20，色相比例不变）。于是：
+> `instances=16 / distinct_pipelines=3（含 prepass）/ pso_created=3 /
+> pso_cache_hits=0 / pso_used_never=0`。
+> 排序判据改成按**管线**序列而不是材质序列 —— 16 个实例共享 2 条管线时，
+> 材质转移 15 次而管线转移只有 1 次；用材质序列会把"实例多"误判成
+> "排序没生效"（这是本次改动抓到的第二个判据形状错误）。
+> 像素基线**有意变更**：geometry 43699→43688（tint 亮度微调），
+> clear/hues/all_zero 不变；`baseline.json` 与 `check_docs_numbers` 已同步。
+
 ### 公共层 `rhi/`
 
 | 文件 | 内容 | 关键设计点 |

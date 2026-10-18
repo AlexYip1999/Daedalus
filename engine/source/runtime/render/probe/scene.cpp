@@ -533,62 +533,123 @@ int RunScene(const char* shader_output_dir,
         const Daedalus::Renderer::Renderer::FrameStats& stats =
             scene.GetRenderer()->GetLastFrameStats();
 
-        const std::vector<Daedalus::Renderer::MaterialHandle>& emitted =
-            scene.GetRenderer()->GetEmittedMaterialOrder();
-        uint32_t emitted_transitions = 0;
-        for (size_t i = 1; i < emitted.size(); ++i)
+        // ── 【P2c / M6b：按**管线**而不是按材质判排序收益】───────────
+        //
+        // 材质实例化之后，"材质句柄序列"不再等于"管线序列"：16 个实例
+        // 共享 2 条管线时，材质转移有 15 次而管线转移只有 1 次。
+        // 排序的收益（切换数下降）只能用管线序列验证 —— 用材质序列会把
+        // "实例多"误判成"排序没生效"。
+        const auto pipeline_of = [&scene](Daedalus::Renderer::MaterialHandle handle)
         {
-            if (emitted[i] != emitted[i - 1])
-            {
-                ++emitted_transitions;
-            }
-        }
+            const Daedalus::Renderer::Material* material =
+                scene.GetRenderer()->GetMaterial(handle);
+            return material != nullptr ? material->pipeline : Daedalus::RHI::PipelineHandle{};
+        };
 
-        // 提交顺序下有多少次转移 —— 用来把"排序的收益"变成一个数字。
         const std::vector<Daedalus::Renderer::MaterialHandle>& submitted =
             scene.GetMaterialSequence();
-        uint32_t submitted_transitions = 0;
-        for (size_t i = 1; i < submitted.size(); ++i)
+        std::vector<Daedalus::RHI::PipelineHandle> submitted_pipelines;
+        submitted_pipelines.reserve(submitted.size());
+        for (const Daedalus::Renderer::MaterialHandle handle : submitted)
         {
-            if (submitted[i] != submitted[i - 1])
+            submitted_pipelines.push_back(pipeline_of(handle));
+        }
+        uint32_t submitted_transitions = 0;
+        for (size_t i = 1; i < submitted_pipelines.size(); ++i)
+        {
+            if (submitted_pipelines[i] != submitted_pipelines[i - 1])
             {
                 ++submitted_transitions;
             }
         }
 
+        const std::vector<Daedalus::RHI::PipelineHandle>& emitted_pipelines =
+            scene.GetRenderer()->GetEmittedPipelineOrder();
+        uint32_t emitted_transitions = 0;
+        for (size_t i = 1; i < emitted_pipelines.size(); ++i)
+        {
+            if (emitted_pipelines[i] != emitted_pipelines[i - 1])
+            {
+                ++emitted_transitions;
+            }
+        }
+
+        // ── PSO KPI 四指标（蓝图 §3 / M6b）───────────────────────
+        const Daedalus::RHI::PipelineStats pipeline_stats = scene.GetPipelineStats();
+        const uint32_t pso_used_never =
+            pipeline_stats.created_count > stats.distinct_pipelines
+                ? pipeline_stats.created_count - stats.distinct_pipelines
+                : 0;
+
         std::fprintf(stderr,
                      "[scene] frame stats: draw_calls=%u pipeline_switches=%u "
-                     "(submit order %u transitions -> emitted order %u)\n",
+                     "passes=%u pass_transitions=%u "
+                     "(submit order %u transitions -> emitted order %u) instances=%u\n",
                      stats.draw_calls,
                      stats.pipeline_switches,
+                     stats.passes,
+                     stats.pass_pipeline_transitions,
                      submitted_transitions,
-                     emitted_transitions);
+                     emitted_transitions,
+                     stats.distinct_materials);
 
-        const bool drew_all = (stats.draw_calls == scene.GetObjectCount());
+        const bool drew_all = (stats.draw_calls == scene.GetObjectCount() * stats.passes);
         const bool has_two_materials = (submitted_transitions > 0);
 
-        // 核心：渲染器数出来的切换次数，必须等于**发出顺序**下算出的次数。
-        const bool switches_match = (stats.pipeline_switches == 1 + emitted_transitions);
+        // ── 【P2 / M6a-b：pass 拓扑 KPI】───────────────────────────
+        //
+        // M6a-b 起一帧两个 pass：depth prepass + main color。
+        // 期望值（蓝图 §6.1 的 M6a 判据）：
+        //   passes=2、draws=32（16 物体 × 2）、distinct=3（3 条 PSO）、
+        //   switches=3（每个 pass 首次绑定 2 次 + 主通道 1 次 A→B 转移）、
+        //   barriers=5（prepass 深度转换 + 主通道深度转换 + Present→RT +
+        //                帧末 RT→CopySrc + CopySrc→Present）。
+        const bool pass_count_ok = Step(
+            "scene", stats.passes == 2, "renderer: pass list produced exactly 2 passes this frame");
+        const bool distinct_ok = Step("scene",
+                                      stats.distinct_pipelines == 3,
+                                      "renderer: exactly 3 distinct PSOs used this frame "
+                                      "(prepass + two materials)");
+        const bool barriers_ok = Step(
+            "scene", stats.barrier_count == 5, "renderer: exactly 5 explicit barriers this frame");
 
-        // 排序确实生效了：发出顺序的转移数必须**少于**提交顺序的转移数。
-        // 这一条和上面那条是独立的 —— 上面验"数得对"，这条验"排过了"。
-        // 两者都必要：一个不排序但数得对的实现能过上面那条。
+        // ── 【P2c / M6b：16 材质实例 / 2–3 PSO / 四指标】────────────
+        //
+        // 判据分三层，缺一层就会出现"改了名字但机制没动"：
+        //   * distinct_materials == 16 —— 实例化真的发生了；
+        //   * distinct_pipelines == 3  —— 实例没有退化成"每实例一条 PSO"；
+        //   * PSO 累计指标有真值（created>=3，used_never==0）。
+        const bool instances_ok = Step("scene",
+                                       stats.distinct_materials == 16,
+                                       "M6b: 16 material instances were bound this frame");
+        const bool pso_kpi_ok = Step(
+            "scene",
+            pipeline_stats.created_count >= 3 && pso_used_never == 0,
+            "M6b: PSO KPI has real values (created >= 3, every created PSO was used)");
+
+        // 核心：渲染器数出来的切换次数，必须等于
+        // **"每个 pass 的首次绑定 + pass 内部的 PSO 转移"**。
+        const bool switches_match =
+            (stats.pipeline_switches == stats.passes + stats.pass_pipeline_transitions);
+
+        // 排序确实生效了：发出顺序的管线转移数必须**少于**提交顺序的。
         const bool sorting_helped = (emitted_transitions < submitted_transitions);
 
-        Step("scene", drew_all, "every object was drawn (draw_calls == object count)");
+        Step("scene", drew_all, "every object was drawn (draw_calls == object count * passes)");
         const bool material_ok =
             Step("scene",
                  has_two_materials && switches_match,
-                 "material switches counted correctly (renderer == 1 + emitted transitions)");
+                 "material switches counted correctly (passes + in-pass transitions)");
 
-        // 【为什么这一条要有】棋盘格提交给出 12 次转移，按材质分组后是 1
+        // 【为什么这一条要有】棋盘格提交给出 15 次管线转移，按管线分组后是 1
         // （8 个 A 然后 8 个 B）。写成"必须 <= 某常数"就会变成一个需要跟着
         // 场景改的数字；写成"必须变少"则只依赖"排序该做的事"。
         const bool sort_ok = Step("scene",
                                   sorting_helped,
-                                  "R2 sorting grouped materials (emitted transitions < submitted)");
+                                  "R2 sorting grouped pipelines (emitted transitions < submitted)");
 
-        scene_ok = scene_ok && material_ok && sort_ok;
+        scene_ok = scene_ok && material_ok && sort_ok && pass_count_ok && distinct_ok &&
+                   barriers_ok && instances_ok && pso_kpi_ok;
 
         // ── 【P0-A5：机器可读结果行 —— 验收的契约】──────────────────
         //
@@ -605,7 +666,9 @@ int RunScene(const char* shader_output_dir,
             scene_ok,
             "mode=%s draws=%u switches=%u geometry=%u clear=%u all_zero=%u hues=%u "
             "max_frames_behind=%u inv_violations=%llu out_of_order=%llu "
-            "frame_violations=%llu fence_timeouts=%llu",
+            "frame_violations=%llu fence_timeouts=%llu passes=%u distinct=%u barriers=%u "
+            "pass_transitions=%u instances=%u pso_created=%u pso_cache_hits=%u "
+            "pso_used_never=%u",
             Daedalus::Renderer::ToString(render_mode),
             stats.draw_calls,
             stats.pipeline_switches,
@@ -617,7 +680,15 @@ int RunScene(const char* shader_output_dir,
             static_cast<unsigned long long>(final_queue.InvariantViolationCount()),
             static_cast<unsigned long long>(final_queue.OutOfOrderCount()),
             static_cast<unsigned long long>(scene.GetFrameIdentityViolations()),
-            static_cast<unsigned long long>(scene.GetFenceTimeouts()));
+            static_cast<unsigned long long>(scene.GetFenceTimeouts()),
+            stats.passes,
+            stats.distinct_pipelines,
+            stats.barrier_count,
+            stats.pass_pipeline_transitions,
+            stats.distinct_materials,
+            pipeline_stats.created_count,
+            pipeline_stats.cache_hit_count,
+            pso_used_never);
     }
 
     if (scene_ok)

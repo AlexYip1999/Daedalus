@@ -346,7 +346,7 @@ struct D3D12PipelineEntry
     ComPtr<ID3D12PipelineState> pipeline_state;
     PipelineLayoutHandle layout{};
     std::string name;
-    // 供 --dump-psos 使用
+    // 供 the PSO KPI result line 使用
     uint64_t content_hash{0};
     uint32_t first_used_frame{0};
 };

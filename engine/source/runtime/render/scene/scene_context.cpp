@@ -18,6 +18,12 @@ namespace Daedalus::Render
 namespace
 {
 
+// ── 【P2c / M6b 的可证伪注入】────────────────────────────────────
+// 默认 false。改成 true 重编后，所有物体都引用材质实例 0 ——
+// `distinct_materials` 从 16 掉到 1，场景的实例化 KPI 断言必须失败
+// （像素同时会变，但失败**只可能**来自实例化判据）。恢复后必须全绿。
+constexpr bool kInjectMaterialInstanceCollapse = false;
+
 // 单位立方体的 24 个顶点 / 36 个索引。
 //
 // 【为什么 24 个而不是 8 个】立方体 8 个角，但每个角属于 3 个面，
@@ -50,15 +56,9 @@ const uint32_t kCubeIndices[36] = {
 
 constexpr uint32_t kCubeIndexCount = 36;
 
-// 材质槽的数量：`m_material_constant_buffers` / `m_material_bind_groups`
-// 是**定长数组**，而它们的长度必须与"有几个材质"一致。
-//
-// 【为什么它值得一个名字】这两个数组的长度原来是裸写的 `2`，散在
-// 头文件的声明与创建侧的循环里。`R4c` 的棋盘格用两种材质，所以 2 是
-// 对的 —— 但"2 从哪来"没有表达出来。多一种材质时，漏改一处的症状是
-// 越界写（Debug 下 `_ITERATOR_DEBUG_LEVEL` 抓不到 C 数组）。
-// 这个常量把它变成一个必须一起改的地方，而 teardown 与 create 都读它。
-constexpr uint32_t kMaterialCount = 2;
+// 材质实例的数量由 `SceneContext::kMaterialInstanceCount` 提供
+// （P2c / M6b：16 实例 / 2 PSO / 8-8 分组）。这里不再保留第二个数字 ——
+// 数组长度与创建/销毁循环必须读同一个来源。
 
 // 生成"基础色被整体染色"的立方体顶点。
 //
@@ -533,13 +533,14 @@ void SceneContext::OnTeardownContentImpl(
     }
 
     // ③ 每材质常量缓冲与它的 BindGroup
-    for (uint32_t i = 0; i < kMaterialCount; ++i)
+    for (uint32_t i = 0; i < kMaterialInstanceCount; ++i)
     {
         setup.device->Destroy(m_material_bind_groups[i]);
         setup.device->Destroy(m_material_constant_buffers[i]);
     }
 
     // ④ 管线与布局（PSO 引用布局，所以 PSO 先）
+    setup.device->Destroy(m_pipeline_depth);
     setup.device->Destroy(m_pipeline_tinted);
     setup.device->Destroy(m_pipeline);
     setup.device->Destroy(m_layout);
@@ -561,11 +562,13 @@ void SceneContext::OnTeardownContentImpl(
         m_frame_bind_groups[slot] = {};
         m_frame_constant_buffers[slot] = {};
     }
-    for (uint32_t i = 0; i < kMaterialCount; ++i)
+    for (uint32_t i = 0; i < kMaterialInstanceCount; ++i)
     {
         m_material_bind_groups[i] = {};
         m_material_constant_buffers[i] = {};
+        m_material_instances[i] = {};
     }
+    m_pipeline_depth = {};
     m_pipeline_tinted = {};
     m_pipeline = {};
     m_layout = {};
@@ -702,7 +705,11 @@ bool SceneContext::CreatePipeline(RHI::Device& device_ref)
     // 那曾经是两个探针里各一份的手写副本，而缺陷 15 就出在两份副本不一致上。
     pso_desc.vertex_layout = Daedalus::Renderer::MakeStandardVertexLayout();
     pso_desc.raster = Daedalus::RHI::RasterStateDefault();
-    pso_desc.depth_stencil = Daedalus::RHI::DepthStencilState::Default();
+    // 【M6a-b：主通道深度只读】prepass 已经写好深度，主通道只测试不写；
+    // Vulkan 的深度附件在 READ_ONLY layout 下**不能**同时声明可写 ——
+    // 不改成 ReadOnly 时会渲染出全清屏色（实测）。对比度：prepass PSO
+    // 保持 `DepthStencilState::Default()`（测试开 + 写开）。
+    pso_desc.depth_stencil = Daedalus::RHI::DepthStencilState::ReadOnly();
     pso_desc.blend[0] = Daedalus::RHI::BlendState::Opaque();
     pso_desc.debug_name = "ScenePSO";
     m_pipeline = device->CreateRenderPipeline(pso_desc);
@@ -744,6 +751,46 @@ bool SceneContext::CreatePipeline(RHI::Device& device_ref)
         return false;
     }
 
+    // ── 第三条 PSO（P2 / M6a-b）：depth prepass ────────────────────
+    //
+    // 【它证明的是"固定功能状态属于 PSO，而不是属于 draw 调用"】
+    // 与主 PSO 相比只有两处不同：
+    //   * `blend[0].write_mask = 0x0` —— 不写颜色（prepass 只写深度）；
+    //   * 深度状态保持 Default（测试开 + 写开），而主通道要改成只读。
+    // 着色器与布局**完全相同**，所以它不是"另一套材质"，而是同一条
+    // 内容管线在另一个 pass 里的固定功能形态。
+    //
+    // 【为什么必须是一条独立的 PSO】用主 PSO 假装 prepass 的话，
+    // 颜色写并不会关掉 —— "prepass 省掉 color write"这个收益为 0，
+    // 而那正是加 prepass 的全部理由。
+    Daedalus::RHI::RenderPipelineDesc pso_desc_depth = pso_desc;
+    pso_desc_depth.blend[0].write_mask = 0x0;
+    pso_desc_depth.depth_stencil = Daedalus::RHI::DepthStencilState::Default();
+    pso_desc_depth.debug_name = "ScenePSODepthPrepass";
+    m_pipeline_depth = device->CreateRenderPipeline(pso_desc_depth);
+    if (!m_pipeline_depth.IsValid())
+    {
+        m_last_error = "CreateRenderPipeline (depth prepass) failed";
+        return false;
+    }
+    // PSO 缓存键必须区分"写掩码/深度状态"—— 否则第三条会命中第一条，
+    // 而那时 prepass 实际上还在写颜色（画面看不出来，KPI 才对得上假值）。
+    if (m_pipeline_depth == m_pipeline || m_pipeline_depth == m_pipeline_tinted)
+    {
+        std::fprintf(stderr,
+                     "[scene] FAILED: the depth-prepass PSO reused a material pipeline handle -- "
+                     "the PSO cache key ignores blend/depth state.\n");
+        m_last_error = "depth prepass PSO shares a material pipeline";
+        return false;
+    }
+    // 注册到 renderer：depth_only pass 会用它，而不是材质自己的 PSO。
+    // 这里用 `m_render.GetRenderer()` 而不是构造函数参数 —— `CreatePipeline`
+    // 的入参只有 Device，而 Renderer 是本场景持有的渲染上下文的一部分。
+    if (Daedalus::Renderer::Renderer* renderer = m_render.GetRenderer())
+    {
+        renderer->SetDepthPrepassPipeline(m_pipeline_depth);
+    }
+
     // ── 材质：两个（R4c）─────────────────────────────────────────
     //
     // 【这里的形状就是材质系统的定义】一次绘制引用的是"哪个材质"，
@@ -757,89 +804,105 @@ bool SceneContext::CreatePipeline(RHI::Device& device_ref)
     // 于是 R4c 顺带覆盖了 `BindMaterial` 里那句 `IsValid()` 判断的**两个分支**。
     Daedalus::Renderer::Renderer* renderer = m_render.GetRenderer();
 
-    // ── 每材质常量（set 2）───────────────────────────────────────
+    // ── 【P2c / M6b：16 个材质实例 / 2 条 PSO / 8-8 分组】───────────
+    //
+    // 实例 0–7：管线 A（un-tinted PS，不声明 space2 → set 2 为空）。
+    // 实例 8–15：管线 B（tinted PS），每个实例一份**自己的** set2 常量
+    //            缓冲，tint 乘一个 0.85–1.20 的亮度系数（j = 0..7）。
+    //            亮度系数改变像素值（于是"实例参数真的被绑上去"可观测），
+    //            但各通道比例不变 → 色相桶不变。
     //
     // 【这一段必须排在材质创建之前】`MaterialDesc` 里放的是**已经建好的**
-    // 句柄（见 material.hpp 那条所有权规则），所以顺序反了的话，
-    // 第二个材质登记的就是一个还没建出来的空句柄 —— 而症状是
-    // "整个场景什么都不画"（PSO 声明了 space2、命令列表上却没有任何绑定），
-    // 不是一条指向顺序的报错。这个顺序错了 20 分钟，值得写下来。
+    // 句柄（见 material.hpp 那条所有权规则），顺序反了会登记空句柄 ——
+    // 症状是"整个场景什么都不画"，而不是一条指向顺序的报错（R4c 的教训）。
     //
-    // 【为什么只有 `[1]` 有内容，`[0]` 一直是空句柄】
-    // 材质 0 的像素着色器不声明 space2，所以那里没有东西可绑。
-    // `m_material_bind_groups[0]` 保持无效，`MaterialDesc` 也就留空 ——
-    // 这条路径是被有意保留下来的（见下面材质 0 的说明）。
-    //
-    // 【tint 是 (0.55, 0.78, 1.35)】一个偏冷的提亮：它同时改**亮度**与
-    // **色相**，所以"set 2 到底有没有生效"在像素统计的多个量上都看得出来。
-    // 值不是调出来的 —— 判据是"接入前后必须不同"，而任何非 (1,1,1)
-    // 的值都满足它；选一个不会把任何通道乘到溢出的值即可
-    // （最大顶点色分量是 1.0，乘 1.35 后仍在 [0,2) 内，由 8 位目标截断）。
+    // 【为什么 set2 每实例一份 CB，而不是共用一个**更新**的 CB】
+    // 共用需要每帧写，而写要等"上一帧 GPU 用完"（N-buffering 问题）。
+    // 16 份静态 CB 的内存量可忽略，却把"实例参数"变成真正的只读数据 ——
+    // 这正是 MaterialInstance 的定义。
+    for (uint32_t i = 0; i < kMaterialInstanceCount; ++i)
     {
-        Daedalus::Renderer::MaterialConstants constants{};
-        constants.tint[0] = 0.55f;
-        constants.tint[1] = 0.78f;
-        constants.tint[2] = 1.35f;
-        constants.tint[3] = 1.0f;
+        const bool tinted = i >= kTintedInstanceFirst;
 
-        Daedalus::RHI::BufferDesc cb;
-        // 256 与 `FrameCB` 同尺寸：常量缓冲的对齐要求由后端处理，
-        // 而一个 32 字节的结构放进 256 字节的缓冲是安全的。
-        cb.size = 256;
-        cb.usage = Daedalus::RHI::BufferUsage::Constant | Daedalus::RHI::BufferUsage::CpuWritable;
-        cb.initial_data = &constants;
-        cb.debug_name = "MaterialCB";
-        m_material_constant_buffers[1] = device->CreateBuffer(cb);
-        if (!m_material_constant_buffers[1].IsValid())
+        Daedalus::Renderer::MaterialDesc material_desc;
+        material_desc.layout = m_layout;
+        material_desc.pipeline = tinted ? m_pipeline_tinted : m_pipeline;
+
+        if (tinted)
         {
-            m_last_error = "material constant buffer creation failed";
-            return false;
+            const uint32_t instance_index = i - kTintedInstanceFirst;
+            const float scale = 0.85f + 0.05f * static_cast<float>(instance_index);
+
+            Daedalus::Renderer::MaterialConstants constants{};
+            constants.tint[0] = 0.55f * scale;
+            constants.tint[1] = 0.78f * scale;
+            constants.tint[2] = 1.35f * scale;
+            constants.tint[3] = 1.0f;
+
+            Daedalus::RHI::BufferDesc cb;
+            cb.size = 256;
+            cb.usage =
+                Daedalus::RHI::BufferUsage::Constant | Daedalus::RHI::BufferUsage::CpuWritable;
+            cb.initial_data = &constants;
+            cb.debug_name = "MaterialCBInstance";
+            m_material_constant_buffers[i] = device->CreateBuffer(cb);
+            if (!m_material_constant_buffers[i].IsValid())
+            {
+                m_last_error = "material instance constant buffer creation failed";
+                return false;
+            }
+
+            Daedalus::RHI::BindGroupDesc bg;
+            bg.layout = m_layout;
+            bg.set = Daedalus::RHI::BindingSetSlot::kMaterial;
+            bg.debug_name = "MaterialInstanceBindGroup";
+            Daedalus::RHI::BindGroupItem item;
+            item.binding = 0;  // 与 layout 的 binding 一致（b0, space2）
+            item.type = Daedalus::RHI::BindingType::UniformBuffer;
+            item.buffer = m_material_constant_buffers[i];
+            item.size = 0;
+            bg.items.push_back(item);
+            m_material_bind_groups[i] = device->CreateBindGroup(bg);
+            if (!m_material_bind_groups[i].IsValid())
+            {
+                m_last_error = "material instance bind group creation failed";
+                return false;
+            }
+
+            material_desc.material_bind_group = m_material_bind_groups[i];
         }
 
-        Daedalus::RHI::BindGroupDesc bg;
-        bg.layout = m_layout;
-        bg.set = Daedalus::RHI::BindingSetSlot::kMaterial;
-        bg.debug_name = "MaterialBindGroup";
-        Daedalus::RHI::BindGroupItem item;
-        item.binding = 0;  // 与 layout 的 binding 一致（b0, space2）
-        item.type = Daedalus::RHI::BindingType::UniformBuffer;
-        item.buffer = m_material_constant_buffers[1];
-        item.size = 0;
-        bg.items.push_back(item);
-        m_material_bind_groups[1] = device->CreateBindGroup(bg);
-        if (!m_material_bind_groups[1].IsValid())
+        // 【名字必须在这里拷贝进池】`MaterialPool::Create` 会构造
+        // `std::string name(desc.debug_name)`，所以栈上的名字是安全的；
+        // 但设备侧的 `debug_name` 不要用同样的局部数组（不同后端对
+        // desc.debug_name 的生命周期要求不同）。
+        char material_name[32] = {};
+        std::snprintf(material_name, sizeof(material_name), "SceneMaterial%u", i);
+        material_desc.debug_name = material_name;
+
+        m_material_instances[i] = renderer->CreateMaterial(material_desc);
+        if (!m_material_instances[i].IsValid())
         {
-            m_last_error = "material bind group creation failed";
+            std::fprintf(stderr, "[scene] FAILED: CreateMaterial(%u) failed\n", i);
+            m_last_error = "CreateMaterial (instance) failed";
             return false;
         }
     }
 
-    Daedalus::Renderer::MaterialDesc material_desc;
-    material_desc.pipeline = m_pipeline;
-    material_desc.layout = m_layout;
-    material_desc.debug_name = "SceneMaterial";
-    m_material = renderer->CreateMaterial(material_desc);
-    if (!m_material.IsValid())
+    // 【判据：16 个实例必须是 16 个不同的句柄，但只对应 2+1 条 PSO】
+    // 句柄相同说明材质池去重了（不应发生）；管线数多于 2 说明实例化
+    // 退化成了"每实例一条 PSO" —— 那正是 M6b 要避免的形状。
+    for (uint32_t i = 1; i < kMaterialInstanceCount; ++i)
     {
-        m_last_error = "CreateMaterial failed";
-        return false;
-    }
-
-    material_desc.pipeline = m_pipeline_tinted;
-    material_desc.material_bind_group = m_material_bind_groups[1];
-    material_desc.debug_name = "SceneMaterialTinted";
-    m_material_tinted = renderer->CreateMaterial(material_desc);
-    if (!m_material_tinted.IsValid())
-    {
-        m_last_error = "CreateMaterial (tinted) failed";
-        return false;
-    }
-    if (m_material == m_material_tinted)
-    {
-        std::fprintf(stderr,
-                     "[scene] FAILED: both CreateMaterial calls returned the same handle.\n");
-        m_last_error = "two materials share one handle";
-        return false;
+        if (m_material_instances[i] == m_material_instances[0])
+        {
+            std::fprintf(stderr,
+                         "[scene] FAILED: material instance %u reused handle 0 -- instances are not "
+                         "distinct.\n",
+                         i);
+            m_last_error = "material instances share a handle";
+            return false;
+        }
     }
 
     return true;
@@ -881,6 +944,11 @@ bool SceneContext::CreateObjects(RHI::Device& device_ref)
 
     m_objects.reserve(object_count);
     m_material_sequence.reserve(object_count);
+    // 16 个材质实例按"8 个 un-tinted + 8 个 tinted"分组分配，每个物体
+    // 拿到**不同**实例；棋盘格保持相邻提交交替管线（判据需要 15 次
+    // 提交顺序转移，排序才有的可压）。
+    uint32_t next_untinted_instance = 0;
+    uint32_t next_tinted_instance = kTintedInstanceFirst;
     for (uint32_t i = 0; i < object_count; ++i)
     {
         const float u = float(i % grid_size) / float(grid_size == 1 ? 1 : grid_size - 1) - 0.5f;
@@ -899,21 +967,26 @@ bool SceneContext::CreateObjects(RHI::Device& device_ref)
         object.layout_u = u;
         object.layout_v = v;
 
-        // ── 材质按棋盘格分配（R4c）───────────────────────────────
+        // ── 材质实例按棋盘格分配（P2c / M6b）─────────────────────
         //
-        // 【为什么是棋盘格，而不是"前一半用一种、后一半用另一种"】
-        // 因为棋盘格让**相邻提交**交替使用两种材质，于是
-        // `pipeline_switches` 等于"材质变化次数"（16 个物体 → 15 次）。
-        // 分块分配会让它变成 1 —— 而 1 与"排序已经做好了"的 1
-        // 无法区分，于是这条统计就失去了鉴别力。
-        //
-        // 换句话说：**这个排布是判据的一部分，不是美观选择。**
-        // `R2` 的排序要证明的正是"把这个 15 压下去"，起点必须是 15。
+        // 【为什么仍是棋盘格】它让相邻提交交替使用两条管线，于是
+        // "提交顺序的管线转移"= 15 —— 排序要证明的正是把它压到 1。
+        // 每个物体拿到的是**不同的材质实例**（16 个），而管线只有 2 条：
+        // 这正是 M6b 的 16 instances / 2 PSO / 8-8 分组的形状。
         const uint32_t row = i / grid_size;
         const uint32_t col = i % grid_size;
-        object.material = ((row + col) & 1u) ? m_material_tinted : m_material;
-        (void)row;
-        (void)col;
+        const bool tinted = ((row + col) & 1u) != 0;
+        uint32_t instance_index = 0;
+        if constexpr (kInjectMaterialInstanceCollapse)
+        {
+            instance_index = 0;  // 注入：所有物体共用实例 0
+        }
+        else
+        {
+            instance_index =
+                tinted ? next_tinted_instance++ : next_untinted_instance++;
+        }
+        object.material = m_material_instances[instance_index];
 
         Daedalus::Renderer::MeshDesc mesh_desc;
         mesh_desc.vertices = vertices.data();
@@ -1375,9 +1448,15 @@ void SceneContext::OnBuildPacketImpl(Daedalus::Renderer::FramePacket& packet)
         // 可观测后果是：R4c 的 `pipeline_switches` 是 15 而不是 0，
         // 也就是排序有实实在在的收益空间。
         //
-        // 两种材质 → 两个键。用材质句柄的下标而不是"哪个句柄"，
-        // 因为排序要的是**可比较的顺序**，而句柄没有序。
-        slot->sort_key = (object.material == m_material_tinted) ? 1u : 0u;
+        // 两种**管线** → 两个键。16 个材质实例共享 2 条管线，
+        // 所以 sort_key 必须按管线而不是按实例算 —— 否则排序会把
+        // 同管线的实例也拆开，"切换数下降"就失去了意义。
+        {
+            const Daedalus::Renderer::Material* material =
+                m_render.GetRenderer()->GetMaterial(object.material);
+            slot->sort_key =
+                (material != nullptr && material->pipeline == m_pipeline_tinted) ? 1u : 0u;
+        }
         slot->debug_name = "SceneCube";
     }
 }

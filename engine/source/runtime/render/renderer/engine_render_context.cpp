@@ -23,6 +23,15 @@ constexpr bool kInjectFrameIdentityViolation = false;
 // 【P1d / B5 的可证伪注入】把每一条状态转移都判为非法，用来验证
 // "非法转移会计数并让 Initialize 失败"这条判据真的会失败。
 constexpr bool kInjectContextStateViolation = false;
+// 【P2 / M6a 的可证伪注入】在 pass 列表里多塞一个空 pass。
+// 画面不变（不写颜色、不清屏），但 renderer 的 passes 计数会变成 2 ——
+// 场景探针断言 passes == 1，因此必须失败。用来验证"pass 数来自数据"
+// 这件事真的被检查，而不是只在正常路径上看起来对。
+constexpr bool kInjectExtraPass = false;
+// 【P2 / M6a-b 的可证伪注入】跳过 depth prepass，只发主通道。
+// 画面**仍然相同**（主通道自己清深度），但 passes/distinct/barriers/draws
+// 全都会变成单 pass 的值 —— 场景的 M6a KPI 断言必须失败。
+constexpr bool kInjectSkipDepthPrepass = false;
 }  // namespace
 
 const char* ToString(ContextState state)
@@ -1436,14 +1445,8 @@ void EngineRenderContext::BuildPacket(FramePacket& packet)
     // 消费方只看 `object_count` 之内的项。
     packet.object_count = 0;
     packet.overflow_count = 0;
-
-    // pass 描述在包里，因为"这一帧怎么画"也是帧内容的一部分。
-    for (uint32_t c = 0; c < 4; ++c)
-    {
-        packet.clear_color[c] = m_pass.clear_color[c];
-    }
-    packet.clear_depth = m_pass.clear_depth;
-    packet.use_depth = m_pass.use_depth;
+    packet.pass_count = 0;
+    packet.pass_overflow_count = 0;
 
     // 【帧号由生产方推进，不从设备取】
     // `m_device->GetFrameIndex()` 是 frame slot（0..N-1 轮转），
@@ -1455,6 +1458,80 @@ void EngineRenderContext::BuildPacket(FramePacket& packet)
     if (m_callbacks.build_packet != nullptr)
     {
         m_callbacks.build_packet(packet, m_callbacks.user);
+    }
+
+    // ── 【P2 / M6a-b：pass 拓扑 = depth prepass + main color】─────────
+    //
+    // 【为什么是这两个 pass，而不是一个 in-pass 的"先写深度再画颜色"】
+    // prepass 的意义是"主通道的每个像素只着色一次、深度只测试不写"。
+    // 这要求两个 pass 的**固定功能状态不同**（颜色写关 vs 开、
+    // 深度写开 vs 只读），而固定功能状态属于 PSO —— 一个 pass 里只有
+    // 一条 PSO，所以它必须是两个 pass。这正是 M6a 用数据结构表达拓扑
+    // 的第一个真用例：拓扑变了，但消费侧一行没改。
+    //
+    // 【load 语义】主通道 **Load** 深度（prepass 刚写好），prepass **Clear**
+    // 深度；颜色只在主通道 Clear。这是多 pass 共享附件的两个必写字段。
+    {
+        bool depth_prepass_added = false;
+        if (m_pass.use_depth && !kInjectSkipDepthPrepass)
+        {
+            FramePass* prepass = packet.AddPass();
+            if (prepass != nullptr)
+            {
+                prepass->kind = FramePassKind::DepthPrepass;
+                prepass->first_object = 0;
+                prepass->object_count = packet.object_count;
+                prepass->use_depth = true;
+                prepass->write_color = false;
+                prepass->clear_color = false;
+                prepass->clear_depth = true;
+                prepass->depth_clear = m_pass.clear_depth;
+                std::snprintf(prepass->debug_name, sizeof(prepass->debug_name), "DepthPrepass");
+                depth_prepass_added = true;
+            }
+        }
+
+        FramePass* main_pass = packet.AddPass();
+        if (main_pass == nullptr)
+        {
+            std::fprintf(stderr,
+                         "[render] FATAL: FramePacket::kMaxFramePasses (%u) exceeded -- a pass "
+                         "would be silently dropped. Raise the cap in renderer/frame_packet.hpp.\n",
+                         kMaxFramePasses);
+        }
+        else
+        {
+            main_pass->kind = FramePassKind::MainColor;
+            main_pass->first_object = 0;
+            main_pass->object_count = packet.object_count;
+            main_pass->use_depth = m_pass.use_depth;
+            main_pass->write_color = true;
+            main_pass->clear_color = true;
+            main_pass->clear_depth = !depth_prepass_added;
+            for (uint32_t c = 0; c < 4; ++c)
+            {
+                main_pass->color[c] = m_pass.clear_color[c];
+            }
+            main_pass->depth_clear = m_pass.clear_depth;
+            std::snprintf(main_pass->debug_name, sizeof(main_pass->debug_name), "MainColor");
+        }
+
+        if constexpr (kInjectExtraPass)
+        {
+            // 注入：一个不写颜色、什么都不清的额外 pass。消费侧的循环会
+            // 如实把它当成额外 pass 跑（BeginPass/EndPass 配对），于是
+            // `passes` 比期望多 1。**画面不变**，失败只可能来自计数判据。
+            FramePass* extra = packet.AddPass();
+            if (extra != nullptr)
+            {
+                *extra = packet.passes[packet.pass_count - 1];
+                extra->object_count = 0;
+                extra->write_color = false;
+                extra->clear_color = false;
+                extra->clear_depth = false;
+                std::snprintf(extra->debug_name, sizeof(extra->debug_name), "InjectedEmpty");
+            }
+        }
     }
 
     // 【越界必须响亮】固定容量换来的正是"能报出来"这件事 ——
@@ -1471,6 +1548,15 @@ void EngineRenderContext::BuildPacket(FramePacket& packet)
                      packet.overflow_count,
                      FramePacket::kMaxObjects,
                      packet.object_count);
+    }
+    if (packet.pass_overflow_count != 0)
+    {
+        std::fprintf(stderr,
+                     "[render] FATAL: %u pass(es) did not fit in the frame packet "
+                     "(FramePacket::kMaxFramePasses = %u, %u kept).\n",
+                     packet.pass_overflow_count,
+                     kMaxFramePasses,
+                     packet.pass_count);
     }
 }
 
@@ -1667,31 +1753,25 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
     m_frame.requested_width = packet.requested_width;
     m_frame.requested_height = packet.requested_height;
 
-    // ── ② pass：**完全由 packet 驱动** ───────────────────────────
+    // ── ② passes：**完全由 packet 驱动** ───────────────────────────
     //
     // 【从这里往下不再看任何场景状态】
     // 这是"包是完整的帧描述"这句话的可检验形式：把这一段单独拿出来看，
     // 它的输入只有 packet 与设备。任何"还要回看 scene 的某个成员"的需求
     // 都会让两种模式再次分叉 —— 因为那种状态在多线程模式下属于另一条线程。
-    Renderer::PassDesc pass;
-    pass.color[0] = back_buffer;
-    pass.color_count = 1;
-    for (uint32_t c = 0; c < 4; ++c)
+    //
+    // 【M6a：循环体对每个 pass 做同样的事】**这一层不再知道"这一帧应该
+    // 有几个 pass"** —— 那是 packet 里的数据。当前 `--scene` 填 1 个
+    // 主通道，所以像素与签名不变；下一个增量只改生产侧（多填一个
+    // depth prepass），消费侧这段一个字都不用改。
+    if (packet.pass_count == 0)
     {
-        pass.clear_color[0][c] = packet.clear_color[c];
+        std::fprintf(stderr,
+                     "[render] FATAL: FramePacket::pass_count == 0 -- a frame with no passes "
+                     "cannot be rendered (producer bug).\n");
     }
-    pass.depth = m_depth_buffer;
-    pass.has_depth = packet.use_depth;
-    pass.clear_depth = packet.clear_depth;
-    // set 0（每帧全局）的绑定 —— 现在按 slot 取，整个 pass 共用一份。
-    pass.frame_bind_group = packet.frame_bind_groups[frame_slot];
-    pass.debug_name = "EnginePass";
 
-    // Present -> RenderTarget 的转换由 Renderer::BeginPass 发出，
-    // 这里不再重复 —— 重复会让 Vulkan 拿到两条针对同一张图的屏障。
-    m_renderer.BeginPass(pass);
-
-    // ── ② 每帧数据：**整个 pass 只写一次** ───────────────────────
+    // 每帧数据整个 pass 组只写一次：所有 pass 共用 set 0 的内容。
     //
     // 【为什么这一步必须在这里、而不能在生产方】
     // 因为 frame slot 只有这一刻才知道。生产方要是在生产时就需要它，
@@ -1710,19 +1790,60 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
         }
     }
 
-    for (uint32_t i = 0; i < packet.object_count; ++i)
+    for (uint32_t pass_index = 0; pass_index < packet.pass_count; ++pass_index)
     {
-        // 每个物体现在是**自描述**的：世界矩阵在它自己身上（走 push
-        // constant），句柄都与 slot 无关。所以这里什么都不用解析。
-        m_renderer.Submit(packet.objects[i]);
+        const FramePass& frame_pass = packet.passes[pass_index];
+
+        Renderer::PassDesc pass;
+        pass.depth_only = (frame_pass.kind == FramePassKind::DepthPrepass);
+        if (frame_pass.write_color)
+        {
+            pass.color[0] = back_buffer;
+            pass.color_count = 1;
+            pass.load_color[0] = frame_pass.clear_color ? RHI::LoadOp::Clear : RHI::LoadOp::Load;
+            for (uint32_t c = 0; c < 4; ++c)
+            {
+                pass.clear_color[0][c] = frame_pass.color[c];
+            }
+        }
+        pass.depth = m_depth_buffer;
+        pass.has_depth = frame_pass.use_depth;
+        pass.load_depth = frame_pass.clear_depth ? RHI::LoadOp::Clear : RHI::LoadOp::Load;
+        pass.clear_depth = frame_pass.depth_clear;
+        // set 0（每帧全局）的绑定 —— 按 slot 取，整个 pass 共用一份。
+        pass.frame_bind_group = packet.frame_bind_groups[frame_slot];
+        pass.debug_name =
+            frame_pass.debug_name[0] != '\0' ? frame_pass.debug_name : "FramePass";
+
+        // Present -> RenderTarget 的转换由 Renderer::BeginPass 发出，
+        // 这里不再重复 —— 重复会让 Vulkan 拿到两条针对同一张图的屏障。
+        m_renderer.BeginPass(pass);
+
+        const uint32_t first = frame_pass.first_object;
+        const uint32_t end = first + frame_pass.object_count;
+        if (end > packet.object_count)
+        {
+            std::fprintf(stderr,
+                         "[render] FATAL: pass '%s' object range [%u,%u) exceeds the packet's %u "
+                         "object(s). The pass is clamped to avoid an out-of-bounds read.\n",
+                         pass.debug_name,
+                         first,
+                         end,
+                         packet.object_count);
+        }
+        const uint32_t clamped_end = end > packet.object_count ? packet.object_count : end;
+        for (uint32_t i = first; i < clamped_end; ++i)
+        {
+            // 每个物体现在是**自描述**的：世界矩阵在它自己身上（走 push
+            // constant），句柄都与 slot 无关。所以这里什么都不用解析。
+            m_renderer.Submit(packet.objects[i]);
+        }
+
+        // 【M6a：EndPass 现在拥有 EndRenderPass】每开一个 pass 必须配对
+        // 关闭；让调用方记得调是漏写一次的静默错误来源。回读拷贝在所有
+        // pass 结束后才发（pass 内不允许拷贝，Vulkan 硬边界）。
+        m_renderer.EndPass();
     }
-
-    m_renderer.EndPass();
-
-    // 【pass 的结束必须显式发，而且必须在这里】
-    // 因为下面的 after_pass 回调要发回读拷贝，而拷贝命令
-    // **不能出现在 pass 内** —— 这是 Vulkan 的硬边界。
-    cmd->EndRenderPass();
 
     if (m_callbacks.after_pass != nullptr)
     {
@@ -1732,6 +1853,9 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
     // ── ③ 回到 Present ──────────────────────────────────────────
     cmd->Transition(back_buffer, RHI::ResourceState::RenderTarget, RHI::ResourceState::CopySrc);
     cmd->Transition(back_buffer, RHI::ResourceState::CopySrc, RHI::ResourceState::Present);
+    // 【M6a KPI：这两条也是屏障】它们发生在本层之外，但"这一帧发了多少
+    // 屏障"是帧的属性 —— 不记进来的话 barrier_count 只覆盖一半。
+    m_renderer.CountExternalBarriers(2);
 
     cmd->End();
 

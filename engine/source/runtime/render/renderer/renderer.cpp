@@ -154,6 +154,13 @@ void Renderer::BeginFrame()
     {
         const std::lock_guard<std::mutex> lock(m_stats_mutex);
         m_stats = FrameStats{};
+        m_frame_pipelines.clear();
+        // 【M6a-b：材质序列改为每帧清一次】（以前每个 EndPass 清）。
+        // 多 pass 之后只有写颜色的 pass 往里追加，否则 depth prepass 的
+        // 16 条会污染"发出顺序"的判据。清在帧开始，读在帧结束后。
+        m_emitted_materials.clear();
+        m_emitted_pipelines.clear();
+        m_frame_materials.clear();
     }
 }
 
@@ -167,6 +174,65 @@ void Renderer::CountPipelineSwitch()
 {
     const std::lock_guard<std::mutex> lock(m_stats_mutex);
     ++m_stats.pipeline_switches;
+}
+
+void Renderer::CountPass()
+{
+    const std::lock_guard<std::mutex> lock(m_stats_mutex);
+    ++m_stats.passes;
+}
+
+void Renderer::CountPassPipelineTransition()
+{
+    const std::lock_guard<std::mutex> lock(m_stats_mutex);
+    ++m_stats.pass_pipeline_transitions;
+}
+
+void Renderer::CountBarrier(uint32_t count)
+{
+    const std::lock_guard<std::mutex> lock(m_stats_mutex);
+    m_stats.barrier_count += count;
+}
+
+void Renderer::CountDistinctPipeline(RHI::PipelineHandle pipeline)
+{
+    // 【P2c / M6b 的可证伪注入】只记录前两条不同 PSO，第三条被吞掉。
+    // 画面不变（PSO 照常绑定/绘制），但 `distinct_pipelines` 变成 2 ——
+    // 场景的 M6b KPI 断言必须失败。用来验证"实例数 ≠ 管线数"这条判据
+    // 真的在数，而不只是看起来对。
+    constexpr bool kInjectPsoDistinctUnderreport = false;
+
+    const std::lock_guard<std::mutex> lock(m_stats_mutex);
+    for (const RHI::PipelineHandle seen : m_frame_pipelines)
+    {
+        if (seen == pipeline)
+        {
+            return;
+        }
+    }
+    if constexpr (kInjectPsoDistinctUnderreport)
+    {
+        if (m_frame_pipelines.size() >= 2)
+        {
+            return;
+        }
+    }
+    m_frame_pipelines.push_back(pipeline);
+    m_stats.distinct_pipelines = static_cast<uint32_t>(m_frame_pipelines.size());
+}
+
+void Renderer::CountDistinctMaterial(MaterialHandle material)
+{
+    const std::lock_guard<std::mutex> lock(m_stats_mutex);
+    for (const MaterialHandle seen : m_frame_materials)
+    {
+        if (seen == material)
+        {
+            return;
+        }
+    }
+    m_frame_materials.push_back(material);
+    m_stats.distinct_materials = static_cast<uint32_t>(m_frame_materials.size());
 }
 
 RHI::FrameResult Renderer::EndFrame()
@@ -232,6 +298,29 @@ void Renderer::BeginPass(const PassDesc& pass)
 
     m_pending.clear();
     m_in_pass = true;
+    m_pass_write_color = pass.color_count > 0;
+    // 【M6a-b：depth-only pass 用场景注册的 prepass PSO】
+    // 没有注册就走材质 PSO 并报出来 —— 静默回退会让"prepass 真的用了
+    // 另一条 PSO"这件事消失，而那是本设计的全部收益。
+    m_pipeline_override = {};
+    if (pass.depth_only)
+    {
+        if (m_depth_prepass_pipeline.IsValid())
+        {
+            m_pipeline_override = m_depth_prepass_pipeline;
+        }
+        else
+        {
+            std::fprintf(stderr,
+                         "[renderer] BeginPass('%s'): depth_only pass but no depth-prepass PSO was "
+                         "registered (SetDepthPrepassPipeline). Falling back to the material "
+                         "pipeline -- the prepass will NOT save color writes.\n",
+                         pass.debug_name ? pass.debug_name : "<unnamed>");
+        }
+    }
+    // 【M6a：pass 数是数据驱动的】每开一个 pass 就 +1；场景探针用它与
+    // `FramePacket::pass_count` 对账 —— 两者不等说明消费侧漏掉/多开了 pass。
+    CountPass();
 
     // 【为什么要清空"当前材质"】每个 pass 都是一段新的命令列表状态：
     // `RHI::CommandList` 在开始录制时会清掉自己缓存的布局与 PSO，
@@ -264,11 +353,33 @@ void Renderer::BeginPass(const PassDesc& pass)
     // 把它收在这里，场景就不必再写一遍。
     //
     // Present -> RenderTarget：上一帧把它留在了 Present。
+    uint32_t barriers = 0;
     for (uint32_t i = 0; i < pass.color_count && i < 8; ++i)
     {
         m_command_list->Transition(
             pass.color[i], RHI::ResourceState::Present, RHI::ResourceState::RenderTarget);
+        ++barriers;
     }
+
+    // ── 【M6a-b：深度的状态也是显式转换】─────────────────────────
+    //
+    // 深度缓冲跨 pass 复用：prepass 写深度（DepthWrite），主通道只测试
+    // （DepthRead）。RHI 不做隐式转换，所以这里必须显式发屏障 ——
+    // 而且 before 状态不能靠猜，要读 `GetTextureInfo(depth).current_state`
+    // （那是后端的权威记账）。这一条同时让"跨帧复用"也正确：
+    // 上一帧最后停在 DepthRead，下一帧 prepass 的第一件事是转回 DepthWrite。
+    if (pass.has_depth && pass.depth.IsValid())
+    {
+        const RHI::Device::TextureInfo depth_info = m_device->GetTextureInfo(pass.depth);
+        const RHI::ResourceState desired =
+            pass.depth_only ? RHI::ResourceState::DepthWrite : RHI::ResourceState::DepthRead;
+        if (depth_info.is_valid && depth_info.current_state != desired)
+        {
+            m_command_list->Transition(pass.depth, depth_info.current_state, desired);
+            ++barriers;
+        }
+    }
+    CountBarrier(barriers);
 
     // ── ② 附着点描述 ─────────────────────────────────────────────
     RHI::CommandList::RenderTargets targets;
@@ -376,7 +487,14 @@ const Material* Renderer::BindMaterial(MaterialHandle handle)
     // 而槽位会被回收复用：材质 A 销毁后新材质 B 极可能落在同一个地址上，
     // 于是"指针不同"漏报一次切换、"指针相同"误报成不用切。
     // `Handle` 的相等含 generation，正是为这种情况设计的。
-    if (handle == m_active_material)
+    //
+    // 【M6a-b：生效管线可能是 pass 覆盖】depth prepass 里所有物体都用
+    // 同一条 depth-only PSO，即使材质交替也不需要 SetPipeline —— 但
+    // set 2（材质参数）仍要按材质换。所以提前返回的条件是
+    // "材质相同 **且** 生效管线相同"。
+    const RHI::PipelineHandle effective_pipeline =
+        m_pipeline_override.IsValid() ? m_pipeline_override : material->pipeline;
+    if (handle == m_active_material && effective_pipeline == m_last_bound_pipeline)
     {
         return material;
     }
@@ -391,13 +509,26 @@ const Material* Renderer::BindMaterial(MaterialHandle handle)
 
     // 只有 PSO **真的换了**才计一次切换：两个材质可以共用同一条 PSO
     // （只有 set 2 的参数不同），那时没有 PSO 切换成本。
-    // 只有 PSO **真的换了**才计一次切换：两个材质可以共用同一条 PSO
-    // （只有 set 2 的参数不同），那时没有 PSO 切换成本。
-    if (material->pipeline != m_last_bound_pipeline)
+    //
+    // M6a-b：每个 pass 的**第一次**绑定也算一次切换（命令列表的 PSO
+    // 状态在 pass 开头被清空），但它不属于"pass 内部的转移" ——
+    // 后者由 `pass_pipeline_transitions` 单独计数，判据关系式是
+    // `switches == passes + pass_pipeline_transitions`。
+    if (effective_pipeline != m_last_bound_pipeline)
     {
         CountPipelineSwitch();
+        if (m_last_bound_pipeline.IsValid())
+        {
+            CountPassPipelineTransition();
+        }
     }
-    m_command_list->SetPipeline(material->pipeline);
+    m_command_list->SetPipeline(effective_pipeline);
+    // M6a：本帧去重后的 PSO 集合（第一次见到的才 +1）。它与
+    // `pipeline_switches` 是两个不同的量：一个是"用了多少种"，一个是"换了几次"。
+    CountDistinctPipeline(effective_pipeline);
+    // M6b：材质实例去重计数。它与 distinct_pipelines 一起证明
+    // "16 个实例共享 2 条管线"这个形状 —— 实例切换不产生管线切换。
+    CountDistinctMaterial(handle);
 
     // ── set 2：每材质的参数 ──────────────────────────────────────
     //
@@ -441,7 +572,7 @@ const Material* Renderer::BindMaterial(MaterialHandle handle)
     }
 
     m_active_material = handle;
-    m_last_bound_pipeline = material->pipeline;
+    m_last_bound_pipeline = effective_pipeline;
     return material;
 }
 
@@ -534,25 +665,35 @@ void Renderer::EndPass()
     // 【为什么在这里收集"发出顺序"而不是让调用方自己推】
     // 排序之后提交顺序 != 发出顺序，而 `pipeline_switches` 由后者决定。
     // 见 `GetEmittedMaterialOrder` 的说明。
-    m_emitted_materials.clear();
+    // 【M6a-b：只有写颜色的 pass 才记录"发出顺序"】
+    // depth prepass 也发绘制，但它与材质排序的收益无关（所有物体用同一条
+    // depth-only PSO），把它记进来会让"emitted transitions < submitted"
+    // 这条排序判据被 prepass 的 16 条污染。记录范围与判据关心的范围一致。
     for (const RenderObject& object : m_pending)
     {
-        if (EmitDraw(object))
+        if (EmitDraw(object) && m_pass_write_color)
         {
             m_emitted_materials.push_back(object.material);
+            // EmitDraw 之后命令列表上生效的就是刚绑的那条管线
+            // （depth prepass 是 override，主通道是材质管线）。
+            m_emitted_pipelines.push_back(m_last_bound_pipeline);
         }
     }
 
     m_pending.clear();
 
-    // 【这里没有 EndRenderPass】
+    // ── 【P2 / M6a：EndPass 拥有 EndRenderPass】────────────────────
     //
-    // 因为 pass 的结束不属于"提交绘制"，而属于帧/回读的组织方式：
-    // `--scene` 在 EndPass 之后还要发回读拷贝，而拷贝**不能出现在 pass 内**。
-    // 让 Renderer 自动结束 pass 会把"什么时候可以拷贝"这个信息藏起来。
+    // 【为什么这不再是调用方的事】M6a 之前一帧只有一个 pass，而回读
+    // 拷贝必须发生在 pass 外 —— 于是"什么时候 EndRenderPass"被留给了
+    // 场景代码（`RenderOnce`）。多 pass 之后这个组织方式不成立：
+    // 每开一个 pass 就必须配一个 EndRenderPass，而 `BeginPass` 的
+    // 对称点**只能是 `EndPass`**。让调用方记得调它，就是让"漏掉一次"
+    // 变成静默错误（Vulkan 校验层会报，D3D12 可能不报）。
     //
-    // 所以调用方在需要时显式调 `cmd->EndRenderPass()` —— 而那一步
-    // 属于"帧的收尾"，是第 1 步刻意留在场景里的部分。
+    // 回读路径没有变：`RenderOnce` 在**所有** pass 结束之后才发拷贝，
+    // 而那时最后一个 EndPass 已经关掉了 pass。
+    m_command_list->EndRenderPass();
 }
 
 // ─────────────────────────────────────────────────────────────────────

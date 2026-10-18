@@ -1640,7 +1640,7 @@ Device::MemoryStats D3D12Device::GetMemoryStats() const
 
 PipelineStats D3D12Device::GetPipelineStats() const
 {
-    // 这些数字是 --dump-psos 的全部意义所在：
+    // 这些数字是 the PSO KPI result line 的全部意义所在：
     //   created_count    真正编译了几个 PSO（每个可能有 100ms 级开销）
     //   cache_hit_count  省下了几次编译
     //   total_create_ms  总耗时

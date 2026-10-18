@@ -440,7 +440,7 @@ void D3D12CommandList::SetPipeline(PipelineHandle pipeline)
         return;
     }
 
-    // 记下首次使用帧，供 --dump-psos 判断"哪些 PSO 建了却没用过"
+    // 记下首次使用帧，供 the PSO KPI result line 判断"哪些 PSO 建了却没用过"
     if (entry->first_used_frame == 0)
     {
         entry->first_used_frame = m_device->GetAbsoluteFrame();

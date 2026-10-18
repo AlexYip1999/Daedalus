@@ -495,9 +495,10 @@ void VulkanCommandList::SetRenderTargets(const RenderTargets& targets)
     {
         return;
     }
-    if (targets.color_count == 0)
+    if (targets.color_count == 0 && !targets.has_depth)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] SetRenderTargets: no color targets\n");
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] SetRenderTargets: no color targets and no depth attachment\n");
         return;
     }
 
@@ -513,6 +514,47 @@ void VulkanCommandList::SetRenderTargets(const RenderTargets& targets)
     m_has_depth = false;
 
     VkExtent2D extent{0, 0};
+
+    // ── 【P2 / M6a-b：深度附着的解析提前到 color 循环之前】──────────
+    //
+    // 两个理由：
+    //   1. depth-only pass（color_count == 0）没有 color 来提供 extent，
+    //      而 viewport/scissor 与 VkRenderingInfo 都需要它；
+    //   2. 深度附着的 **imageLayout 必须来自实际追踪状态** ——
+    //      prepass 写深度时是 DEPTH_ATTACHMENT_OPTIMAL，主通道只读深度时
+    //      是 DEPTH_STENCIL_READ_ONLY_OPTIMAL。以前这里写死前者，于是
+    //      "深度只读"的主通道在 Vulkan 上会把深度当作可写附件使用 ——
+    //      实测画面只剩下清屏色（geometry=0），而 D3D12 看不出来。
+    VulkanDevice::ResolvedImage resolved_depth{};
+    bool has_resolved_depth = false;
+    if (targets.has_depth)
+    {
+        if (m_device->ResolveImage(targets.depth, resolved_depth))
+        {
+            const bool layout_ok =
+                resolved_depth.layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL ||
+                resolved_depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
+                resolved_depth.layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL ||
+                resolved_depth.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+            if (!layout_ok)
+            {
+                std::fprintf(stderr,
+                             "[RHI][Vulkan] depth target is in layout %d, not a depth attachment "
+                             "layout. Did you forget Transition(..., DepthWrite/DepthRead) before "
+                             "SetRenderTargets?\n",
+                             static_cast<int>(resolved_depth.layout));
+                return;
+            }
+            has_resolved_depth = true;
+            extent = {resolved_depth.width, resolved_depth.height};
+        }
+        else
+        {
+            std::fprintf(stderr,
+                         "[RHI][Vulkan] SetRenderTargets: has_depth is set but the depth handle "
+                         "does not resolve to an image; the pass will run WITHOUT depth testing.\n");
+        }
+    }
 
     for (uint32_t i = 0; i < targets.color_count && i < 8; ++i)
     {
@@ -616,33 +658,23 @@ void VulkanCommandList::SetRenderTargets(const RenderTargets& targets)
     // 【VkRenderingInfo 的深度附着点与颜色附着点形状不同】
     // 颜色的是数组（支持多目标），深度的是单个指针 —— 这与
     // D3D12 的 OMSetRenderTargets 一致（RTV 数组 + 单个 DSV）。
-    if (targets.has_depth)
+    if (has_resolved_depth)
     {
-        VulkanDevice::ResolvedImage depth{};
-        if (m_device->ResolveImage(targets.depth, depth))
-        {
-            m_depth_attachment = VkRenderingAttachmentInfo{};
-            m_depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-            m_depth_attachment.imageView = depth.view;
-            m_depth_attachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-            m_depth_attachment.loadOp = (targets.depth_load == LoadOp::Clear)
-                                          ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                                          : VK_ATTACHMENT_LOAD_OP_LOAD;
-            m_depth_attachment.storeOp = (targets.depth_store == StoreOp::DontCare)
-                                           ? VK_ATTACHMENT_STORE_OP_DONT_CARE
-                                           : VK_ATTACHMENT_STORE_OP_STORE;
-            m_depth_attachment.clearValue.depthStencil.depth = targets.depth_clear_value;
-            m_depth_attachment.clearValue.depthStencil.stencil = targets.stencil_clear_value;
+        m_depth_attachment = VkRenderingAttachmentInfo{};
+        m_depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        m_depth_attachment.imageView = resolved_depth.view;
+        // 【布局来自实际状态，不是写死的】见上面提前解析处的说明。
+        m_depth_attachment.imageLayout = resolved_depth.layout;
+        m_depth_attachment.loadOp = (targets.depth_load == LoadOp::Clear)
+                                        ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                        : VK_ATTACHMENT_LOAD_OP_LOAD;
+        m_depth_attachment.storeOp = (targets.depth_store == StoreOp::DontCare)
+                                         ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                                         : VK_ATTACHMENT_STORE_OP_STORE;
+        m_depth_attachment.clearValue.depthStencil.depth = targets.depth_clear_value;
+        m_depth_attachment.clearValue.depthStencil.stencil = targets.stencil_clear_value;
 
-            render_info.pDepthAttachment = &m_depth_attachment;
-        }
-        else
-        {
-            std::fprintf(
-                stderr,
-                "[RHI][Vulkan] SetRenderTargets: has_depth is set but the depth handle "
-                "does not resolve to an image; the pass will run WITHOUT depth testing.\n");
-        }
+        render_info.pDepthAttachment = &m_depth_attachment;
     }
 
     vkCmdBeginRendering(m_buffer, &render_info);

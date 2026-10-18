@@ -979,7 +979,7 @@ D3D12PipelineEntry* D3D12Device::GetPipelineEntry(PipelineHandle handle)
 // （r.PSO.RuntimeCreationHitchThreshold）。
 //
 // 所以这里的结构是：先用 RenderPipelineDesc 的全部字段算一个 hash，
-// 命中就返回已有句柄；未命中才真建，并累计耗时供 --dump-psos 输出。
+// 命中就返回已有句柄；未命中才真建，并累计耗时供 the PSO KPI result line 输出。
 // 目标是把整帧 PSO 数量控制在两位数。
 // ─────────────────────────────────────────────────────────────────────
 namespace

@@ -111,6 +111,9 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 | **P1a-队列拆分** | `frame/frame_queue.hpp`：`FrameQueue<Payload, MaxReady>` 模板（槽位=MaxReady+2，当前 3）；载荷 `FramePacket` 移到 `render/renderer/frame_packet.hpp` + 一行别名；帧序判据改由队列维护发布序号 | 包大小 **106688 B ×4 = 426752**、槽位 3、四组合签名逐字节不变；`--scene --render-mode threaded` 注入不变式开关 → exit 1 + `SLOT INVARIANT VIOLATED`，恢复全绿；layering 待迁移边 2→1（`frame->renderer` 消失，脚本当场要求删除） | 未提交（2026-10-17） |
 | **P1d-1** | `frame/render_fence.hpp`：`FrameProgress` / `WaitStatus` / `WaitResult` / `RenderFence`；`EngineRenderContext` 提供 `BeginFence / IsFenceComplete / WaitForFence / FramesBehind / MaxFramesBehind`，`WaitForRenderedFrames` 改为返回 `WaitResult`，`Suspend/Resume` 返回 bool；回读路径超时/未取得独占 → 放弃回读（`valid=false`） | 四组合签名不变；回读路径改用 fence（threaded 正常）；`fence_timeouts=0` 进入结果行；`--suspend-shutdown-probe` 3/3 | 未提交（2026-10-17） |
 | **P1d-2** | `FrameContext` 帧身份单一真源：新增 `frame_number`/`frames_in_flight`；尺寸改用交换链**实际值**；G2 断言 `slot == frame_number % fif`；`ContextState` 单状态机（6 态）+ 非法转移计数；两处 `kInject*` 注入（帧身份 / 状态机） | 正常路径 `frame_violations=0 context_violations=0`、结果行新增字段；注入帧身份 → `--scene` exit=1 + `FRAME IDENTITY VIOLATED`；注入状态机 → exit=1 + `CONTEXT STATE VIOLATION`；恢复全绿 | 未提交（2026-10-17） |
+| **P2-M6a-a** | `FramePacket::passes[]` 定长 pass 列表（kind / first_object / object_count / load 语义 / AddPass 溢出计数）；`RenderOnce` 按 packet 循环 pass；`Renderer::EndPass` 拥有 `EndRenderPass`；`FrameStats` 增 `passes / distinct_pipelines / barrier_count`；场景 KPI 断言 passes/distinct/barriers | 四组合签名不变；结果行新增 `passes=1 distinct=2 barriers=1`；注入"多一个空 pass" → `--scene` exit=1；全部探针/test-all 绿 | 未提交（2026-10-17） |
+| **P2-M6a-b** | depth prepass 第二 pass：场景新增 depth-only PSO（写掩码 0 + 深度写开），主通道 PSO 深度 ReadOnly；`Renderer::PassDesc.depth_only` + pass 级 PSO override + 深度状态显式转换（DepthWrite/DepthRead）；Vulkan 后端修两处写死（depth-only pass 被拒、深度附着 imageLayout 不看实际状态） | 像素签名不变 `43699/877901`；KPI **passes=2 draws=32 distinct=3 switches=3 barriers=5**（有意基线变化，baseline/docs-numbers 同步）；注入跳过 prepass → `--scene` exit=1 且三条 KPI 断言全红、像素不变；两后端四组合绿 | 未提交（2026-10-17） |
+| **P2c-M6b** | 16 材质实例 / 2 条材质 PSO（+depth prepass = 3 distinc）/ 8-8 分组：场景改为 16 个 `CreateMaterial`（0–7 管线 A 无 set2，8–15 管线 B 每实例独立 tint 常量）；`FrameStats.distinct_materials` + `GetEmittedPipelineOrder`；排序判据改按**管线**转移；PSO KPI 四指标进结果行（`pso_created/pso_cache_hits/pso_used_never/distinct`）；删掉源码里 4 处 `--dump-psos` 悬空注释 | 两后端结果行一致：`instances=16 pso_created=3 pso_cache_hits=0 pso_used_never=0 distinct=3`；像素**有意变更**（geometry 43699→43688，clear/hues 不变）并同步 baseline；注入"实例塌缩"→实例断言 exit=1；注入"PSO 去重少报一条"→distinct 断言 exit=1；恢复全绿 | 未提交（2026-10-17） |
 
 > **T3 落地时发现两条设计文档没预料到的事**（都写进 `render-thread-design.md` §5.0f）：
 >
@@ -205,7 +208,10 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 > **边界 v2**（test 层 + 计数基线 + 层方向检查）✅；
 > **P1a-队列拆分**（模板 `FrameQueue<Payload,MaxReady>` + 载荷移回 renderer）✅；
 > **P1d**（`RenderFence`/`WaitResult`、FrameContext 帧身份单一真源、`ContextState`
-> 单状态机、等待/暂停失败传播）✅。**P1 完成**。下一步 P2（M6a 多 pass）。
+> 单状态机、等待/暂停失败传播）✅。**P1 完成**。
+> **P2**：M6a（pass 列表 + depth prepass，KPI 2/32/3/3/5）✅；
+> **M6b**（16 材质实例 / 3 distinct PSO / PSO KPI 四指标进结果行，
+> 像素有意变更并同步基线）✅。**P2 完成**。下一步 P3（RDG-lite）。
 
 1. **P1a Frame 层拆分**（`runtime/frame/` 与 `renderer/` 解耦）：
    `FrameQueue<Payload, MaxReady>` 模板 + 载荷移到 `renderer/frame_packet.hpp`；

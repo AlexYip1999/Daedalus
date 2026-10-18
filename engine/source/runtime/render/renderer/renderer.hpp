@@ -88,9 +88,13 @@ public:
     //   * EndFrame：断言本帧没有未结束的 pass
     //
     // 第二条是把"忘记 EndPass"从"下一帧行为诡异"变成"当帧立刻报错"。
-    // 现在漏掉 `cmd->EndRenderPass()` 的后果是拷贝命令在 pass 内发出，
-    // 而报错来自后端 —— 报错与根因方向相反。
-    // （该断言是第 3 步的内容，现在 EndFrame 只做平衡检查。）
+    //
+    // 【P2 / M6a：EndRenderPass 现在由 `Renderer::EndPass` 拥有】每开一个
+    // pass 必须配对关闭；把这一步留给调用方等于让"漏写一次"变成
+    // Vulkan 校验层才看得见的错误（D3D12 可能完全静默）。回读拷贝
+    // 仍然在所有 pass 结束之后才发 —— `RenderOnce` 的 after_pass 回调
+    // 自然落在最后一个 EndPass 之后。
+    // （`EndFrame` 的"未结束 pass"平衡检查仍在。）
     //
     // ─────────────────────────────────────────────────────────────────
     // 【硬性顺序：帧级资源必须在 BeginFrame 之后获取】
@@ -184,6 +188,17 @@ public:
         // 绑会撞上"还没有布局"。
         RHI::BindGroupHandle frame_bind_group{};
 
+        // ── 【P2 / M6a-b：深度预通道】───────────────────────────────
+        //
+        // true = 本 pass 只写深度、不写颜色（depth prepass）。此时：
+        //   * `color_count` 应为 0；
+        //   * PSO 用 `SetDepthPrepassPipeline()` 注册的那条（而不是材质自己的）；
+        //   * 深度缓冲转换到 DepthWrite。
+        // false = 普通颜色 pass：深度转换到 DepthRead（预通道已经写好深度，
+        // 主通道只测不写 —— 这是 depth prepass 的全部意义：主通道的
+        // 深度测试不再产生写带宽，且 overdraw 的像素着色被省掉）。
+        bool depth_only{false};
+
         const char* debug_name{nullptr};
     };
 
@@ -196,8 +211,8 @@ public:
     //   2. 它是**唯一能被并行的阶段**，因为它不碰设备（见文件顶部的说明）
     void Submit(const RenderObject& object);
 
-    // 结束 pass：第 1 步在这里按提交顺序发命令。
-    // 第 2 步会在这里加排序，届时调用方不需要改。
+    // 结束 pass：按提交顺序（排序后）发出命令，并**关闭本 pass**
+    // （`EndRenderPass` 在 M6a 起由这里负责，见 `BeginPass` 的对称性）。
     void EndPass();
 
     // ── 资源创建（转发给 MeshPool）──────────────────────────────
@@ -243,6 +258,28 @@ public:
     // 那些不是本层建的（见 material.hpp）。
     void DestroyMaterial(MaterialHandle handle);
 
+    // ── 【P2 / M6a-b：depth prepass 的 PSO】───────────────────────
+    //
+    // 【为什么由场景注册、而不是 Renderer 自己建】PSO 需要着色器与布局，
+    // 那属于内容侧（scene 里有两套材质着色器）。Renderer 只负责"在
+    // depth_only pass 里用它"—— 它不拥有、也不销毁这条 PSO。
+    //
+    // 【为什么必须是独立 PSO】depth prepass 与主通道的固定功能状态不同
+    // （颜色写掩码全关 + 深度写开 vs 颜色写开 + 深度只读）。用同一条
+    // PSO 假装做 prepass 的话，"省掉颜色写"这个收益根本不存在。
+    void SetDepthPrepassPipeline(RHI::PipelineHandle pipeline)
+    {
+        m_depth_prepass_pipeline = pipeline;
+    }
+
+    // 把本层之外发生的屏障计入本帧 KPI（例如 `RenderOnce` 末尾的
+    // RenderTarget→CopySrc→Present）。不计入的话 `barrier_count` 只是
+    // "本层发的屏障"，与"这一帧总共发了多少"差两条，判据会写错。
+    void CountExternalBarriers(uint32_t count)
+    {
+        CountBarrier(count);
+    }
+
     // ── 统计 ─────────────────────────────────────────────────────
     //
     // 【为什么 `pipeline_switches` 到现在才出现（R4c）】
@@ -262,6 +299,29 @@ public:
         // 与提交顺序有关而与绘制数无关 —— 所以它是 `R2` 排序
         // 唯一的观测手段：排序的意义就是把同一个数压下去。
         uint32_t pipeline_switches{0};
+
+        // ── 【P2 / M6a：pass 拓扑 KPI】──────────────────────────────
+        //
+        // `passes`：本帧真正开了几个 pass（数据来自 FramePacket，不是代码顺序）；
+        // `distinct_pipelines`：本帧用到的**不同** PSO 数（不是切换次数）；
+        // `barrier_count`：本层显式发出的资源屏障数（不含 RHI 内部动作）。
+        // 这三个数与 `draw_calls/pipeline_switches` 一起构成 M6a 的判据，
+        // 见蓝图 §6.1 的 metrics。
+        uint32_t passes{0};
+        uint32_t distinct_pipelines{0};
+        uint32_t barrier_count{0};
+
+        // 本帧各 pass **内部**的 PSO 转移数（不含每个 pass 的首次绑定）。
+        // 【为什么需要它】多 pass 之后 `pipeline_switches` 的期望值不能再
+        // 写成 `1 + 材质转移数`：每个 pass 的第一次绑定都算一次切换。
+        // 正确的关系式是 `switches == passes + pass_pipeline_transitions`，
+        // 而右边两个量都由渲染器自己数 —— 判据与实现只有一处来源。
+        uint32_t pass_pipeline_transitions{0};
+
+        // 本帧用到的**不同材质实例**数。它把"材质实例"与"PSO"分开：
+        // M6b 的目标形状是 16 个实例 / 2–3 条 PSO —— 实例之间只换 set 2，
+        // 不换管线。`distinct_pipelines` 与它是两个不同层次的量。
+        uint32_t distinct_materials{0};
     };
     // ── 统计（T5 之后**跨线程**，所以有锁）────────────────────────
     //
@@ -308,6 +368,17 @@ public:
         return m_emitted_materials;
     }
 
+    // 上一帧**发出顺序**下的 PSO 序列（M6b）。
+    //
+    // 【为什么需要它】材质实例化之后，"材质句柄序列"不再等于"管线序列"：
+    // 16 个实例共享 2 条管线时，材质转移有 15 次而管线转移只有 1 次。
+    // 排序的收益（切换数下降）只能用**管线**序列来验证；用材质序列会
+    // 把"实例多"误判成"排序没生效"。
+    const std::vector<RHI::PipelineHandle>& GetEmittedPipelineOrder() const
+    {
+        return m_emitted_pipelines;
+    }
+
 private:
     // 把一条已提交的记录真正发成命令。返回它**是否真的发出去了**
     // （网格或材质句柄失效时会被跳过并打印原因）。
@@ -336,6 +407,15 @@ private:
     // 这条路只有一种写法（见 `GetLastFrameStats` 的说明）。
     void CountDraw();
     void CountPipelineSwitch();
+    // pass 拓扑计数（M6a）。写侧必须走这些函数 —— 理由同上。
+    void CountPass();
+    void CountBarrier(uint32_t count);
+    // 本帧各 pass 内部的 PSO 转移（不含 pass 首次绑定）—— 见 FrameStats。
+    void CountPassPipelineTransition();
+    // 记录本帧第一次见到的 PSO；同一个 PSO 重复出现不重复计数。
+    void CountDistinctPipeline(RHI::PipelineHandle pipeline);
+    // 记录本帧第一次见到的材质实例（M6b）。同一材质重复绘制不重复计数。
+    void CountDistinctMaterial(MaterialHandle material);
 
     RHI::Device* m_device{nullptr};
     RHI::CommandList* m_command_list{nullptr};
@@ -357,8 +437,29 @@ private:
     bool m_initialized{false};
     const char* m_debug_name{nullptr};
 
+    // 本帧出现过的 PSO（去重）。`distinct_pipelines` 由它的长度得出 ——
+    // 不用单独的计数器，因为"去重"这件事只有一处实现才不会分叉。
+    // 规模上限是 PSO 数量（当前 3 条），线性查找足够。
+    std::vector<RHI::PipelineHandle> m_frame_pipelines;
+    // 本帧出现过的材质实例（去重）。`distinct_materials` 由它的长度得出。
+    std::vector<MaterialHandle> m_frame_materials;
+    // 上一帧发出顺序下的 PSO 序列（M6b，见 `GetEmittedPipelineOrder`）。
+    std::vector<RHI::PipelineHandle> m_emitted_pipelines;
+
     // 本 pass 的 set 0 绑定（每帧全局）。来自 `PassDesc` —— 见那里的说明。
     RHI::BindGroupHandle m_pass_frame_bind_group{};
+
+    // ── 【P2 / M6a-b】depth prepass 状态 ──────────────────────────
+    //
+    // 场景注册的 depth-only PSO（本层不拥有、不销毁）。
+    RHI::PipelineHandle m_depth_prepass_pipeline{};
+    // 本 pass 生效的 PSO 覆盖（depth_only pass 用 prepass PSO）。
+    // `BindMaterial` 用 `m_pipeline_override.IsValid() ? ... : material->pipeline`
+    // 选出**唯一**的有效管线 —— 覆盖与材质管线不会出现"两个来源"。
+    RHI::PipelineHandle m_pipeline_override{};
+    // 本 pass 是否写颜色。只有写颜色的 pass 才把材质序列记进
+    // `m_emitted_materials`（排序与切换判据只关心这些 pass）。
+    bool m_pass_write_color{true};
 
     // ── 本 pass 当前生效的材质（R4c）──────────────────────────────
     //

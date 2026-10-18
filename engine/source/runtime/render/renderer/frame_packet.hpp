@@ -54,6 +54,48 @@
 namespace Daedalus::Renderer
 {
 
+// ── 【P2 / M6a：pass 列表是帧数据的一部分】────────────────────────────
+//
+// 【为什么 pass 必须进 FramePacket】蓝图 §2.1 P6："这一帧有哪些 pass
+// 能从数据结构静态枚举"；B6："pass 拓扑由数据决定，可静态枚举、可计数"。
+// M6a 之前一帧只有 1 个硬编码 pass，pass 的边界由 `RenderOnce` 的代码
+// 顺序决定 —— 于是"这一帧有几个 pass"这个问题在数据结构上无答案，
+// 也无法在探针里断言 passes 的数量。
+//
+// 【为什么要 first_object/object_count 而不是每个 pass 自带物体数组】
+// 深度预通道与主通道画的是**同一批物体**（16 个）。把物体数组复制两份
+// 会让包大小翻倍；用"切片"表达则 pass 只描述"画这一段的哪些物体"。
+// 这是"数据驱动拓扑"的最小可用形状；将来的 RDG-lite 也是同一个方向。
+//
+// 【为什么是定长数组】生产方不得分配（跨线程安全的 POD 帧包）。
+// `kMaxPasses = 4` 是**有意的上限**：超出时 `AddPass()` 记 overflow，
+// 消费方据此报错，而不是静默丢 pass。
+enum class FramePassKind : uint8_t
+{
+    DepthPrepass = 0,  // 只写深度、不写颜色
+    MainColor,         // 写颜色（+ 深度测试）
+};
+
+struct FramePass
+{
+    FramePassKind kind{FramePassKind::MainColor};
+    uint32_t first_object{0};
+    uint32_t object_count{0};
+
+    bool use_depth{true};
+    bool write_color{true};
+    // 【load 语义】true = 清，false = 保留上一 pass 的结果。
+    // 多 pass 渲染到同一附件时，第二个及以后的 pass 必须为 false ——
+    // 否则前一个 pass 的结果会被清掉，而且**不会报错**。
+    bool clear_color{true};
+    bool clear_depth{true};
+    float color[4]{0.04f, 0.05f, 0.07f, 1.0f};
+    float depth_clear{1.0f};
+    char debug_name[24]{};
+};
+
+constexpr uint32_t kMaxFramePasses = 4;
+
 struct FramePacket
 {
     static constexpr uint32_t kMaxObjects = 1024;
@@ -128,10 +170,24 @@ struct FramePacket
         return &objects[object_count++];
     }
 
-    // pass 的描述。放进包里是因为它也是"这一帧怎么画"的一部分。
-    float clear_color[4]{0.04f, 0.05f, 0.07f, 1.0f};
-    float clear_depth{1.0f};
-    bool use_depth{true};
+    // ── pass 拓扑（M6a）───────────────────────────────────────────
+    //
+    // 生产方填 pass 列表；消费方按序遍历、按 `first_object/object_count`
+    // 提交该 pass 的物体。`pass_overflow_count` 与 `overflow_count` 同理：
+    // 越界必须被记录，否则"少画了一个 pass"看起来像画面 bug。
+    FramePass passes[kMaxFramePasses];
+    uint32_t pass_count{0};
+    uint32_t pass_overflow_count{0};
+
+    FramePass* AddPass()
+    {
+        if (pass_count >= kMaxFramePasses)
+        {
+            ++pass_overflow_count;
+            return nullptr;
+        }
+        return &passes[pass_count++];
+    }
 
     // 生产方看到的帧号（单调递增）。消费方用它做诊断，也用它检测
     // "消费到了一份旧的包"。

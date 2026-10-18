@@ -205,6 +205,15 @@ if ($CheckScene -and (Test-Path -LiteralPath $Probe))
             # machine-readable form of "the sync invariants held this run".
             frame_violations = [int]$baseline.scene.default.frame_violations
             fence_timeouts = [int]$baseline.scene.default.fence_timeouts
+            # M6a: pass topology KPI (passes / distinct PSOs / explicit barriers).
+            passes = [int]$baseline.scene.default.passes
+            distinct = [int]$baseline.scene.default.distinct
+            barriers = [int]$baseline.scene.default.barriers
+            # P2c / M6b: material instances + PSO KPI.
+            instances = [int]$baseline.scene.default.instances
+            pso_created = [int]$baseline.scene.default.pso_created
+            pso_cache_hits = [int]$baseline.scene.default.pso_cache_hits
+            pso_used_never = [int]$baseline.scene.default.pso_used_never
         }
         foreach ($key in $expected.Keys)
         {

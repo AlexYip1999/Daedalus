@@ -175,6 +175,15 @@ public:
         return m_render.MaxFramesBehind();
     }
 
+    // PSO 的累计统计（P2c / M6b 的四指标）：
+    // created_total / cache_hits 来自设备；distinct_in_frame 来自渲染器
+    // 的 FrameStats；used_never 由两者相减得出（本帧没被用到的 PSO 数）。
+    Daedalus::RHI::PipelineStats GetPipelineStats() const
+    {
+        Daedalus::RHI::Device* device = m_render.GetDevice();
+        return device != nullptr ? device->GetPipelineStats() : Daedalus::RHI::PipelineStats{};
+    }
+
     // 渲染器本身（验收用）。**只读** —— 返回 const 指针，
     // 因为探针要读的是 `FrameStats`，而不是去驱动渲染。
     //
@@ -301,12 +310,25 @@ private:
     RHI::PipelineLayoutHandle m_layout{};
     RHI::PipelineHandle m_pipeline{};
     RHI::PipelineHandle m_pipeline_tinted{};
+    // depth prepass 用的 PSO（P2 / M6a-b）：颜色写掩码全关、深度写开。
+    // 与上面两条共用布局与着色器，只有固定功能状态不同 —— 这正是
+    // "PSO 是固定功能状态的身份"的最小证明。
+    RHI::PipelineHandle m_pipeline_depth{};
+
+    // ── 【P2c / M6b：材质实例（16 instances / 2 PSO / 8-8 分组）】──
+    //
+    // 材质实例 = 一条 PSO + 布局 + **自己这一份** set 2 参数。
+    // 16 个实例分成两组：0–7 用管线 A（set 2 为空），8–15 用管线 B
+    // （set 2 是一份独立的常量缓冲，tint 按实例微调）。
+    // 这就是"每物体一份材质参数，但只产生 2 条 PSO"的形状 ——
+    // PSO KPI 的 `distinct_materials=16` 与 `distinct_pipelines=3`
+    // （含 depth prepass）必须同时成立，否则"实例化"只是换了个名字。
+    static constexpr uint32_t kMaterialInstanceCount = 16;
+    static constexpr uint32_t kTintedInstanceFirst = 8;
 
     // 材质：把 PSO + 布局 + set 2 的参数绑成一个身份。
     // 一次绘制引用的是它，而不是分别引用管线与布局。见 material.hpp。
-    Daedalus::Renderer::MaterialHandle m_material{};
-    Daedalus::Renderer::MaterialHandle m_material_tinted{};
-
+    Daedalus::Renderer::MaterialHandle m_material_instances[kMaterialInstanceCount]{};
     // 【共享的索引缓冲与它的口子都已删除（R4b）】
     // 原来这里有一份额外的 IB 配 `RenderObject::index_buffer_override`。
     // 实测发现每个 mesh 本来就自带 IB，所以那份是**第 17 份** ——
@@ -336,8 +358,8 @@ private:
     // 分槽的问题就回来了 —— 而正确的解法是**每帧每 slot 一份环形缓冲**，
     // 不是在这里给材质常量分槽（`RHI::SamplerDesc` 那一带的
     // "每帧常量环形缓冲"条目记着这件事）。
-    RHI::BufferHandle m_material_constant_buffers[2]{};
-    RHI::BindGroupHandle m_material_bind_groups[2]{};
+    RHI::BufferHandle m_material_constant_buffers[kMaterialInstanceCount]{};
+    RHI::BindGroupHandle m_material_bind_groups[kMaterialInstanceCount]{};
 
     // ── 每物体常量更新的状态 ─────────────────────────────────────
     //
