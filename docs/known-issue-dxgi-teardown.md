@@ -110,7 +110,7 @@ WaitForSingleObjectEx(m_fence_event, INFINITE, FALSE);
 | 方向 | 怎么排除的 |
 |---|---|
 | **"后备缓冲被别人多握着"** | 引用计数实测 = 2（干净）。所以下面那九个"次序"方向的假设，以及任何"某个对象忘了解引用"的假设，都不是本次的原因 |
-| **"销毁时还有 Present 在飞"**（本文档下面"建议的下一步"第 4 条） | 试过加 `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` + `SetMaximumFrameLatency(1)` + 销毁前 `WaitForSingleObject`。**等待成功返回**（没有超时），崩溃点不变。而且它还**弄坏了 resize 路径**，已完整撤回 |
+| **"销毁时还有 Present 在飞"**（本文档下面「当年的『下一步』清单」第 4 条） | 试过加 `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` + `SetMaximumFrameLatency(1)` + 销毁前 `WaitForSingleObject`。**等待成功返回**（没有超时），崩溃点不变。而且它还**弄坏了 resize 路径**，已完整撤回 |
 
 ### 顺带修好的一个真缺陷（它不是本次崩溃的原因）
 
@@ -319,7 +319,18 @@ DXGI 收到非法句柄后返回 **`E_ACCESSDENIED (0x80070005)`** ——
    干净的（`refcount=2`），"持有者"根本不存在。
 3. **怀疑谁持有了后备缓冲。** 同上，未采用。
 
-## 当前可用的能力
+## 当前状态（2026-10-17）
+
+> **下面两节是「历史（2026-09 修复前）」的记录，保留用于复盘。当前状态以本节为准：**
+>
+> * resize **默认就走**（`--swapchain-probe` 不再躲在开关后面）；要关掉它用 `Daedalus_NO_RESIZE=1`。
+>   `Daedalus_RESIZE=1` 现在只被读取后丢弃（保留名字是为历史记录）。
+> * `run_m2_acceptance.ps1` 已**删除 2173 容差**：命中即 `[FAIL]`（报告 "the DXGI teardown crash is BACK"），
+>   不再按 `[KNOWN]` 放行。
+> * `--swapchain-probe` 两后端各 **6 条断言**通过（2026-10-17 基线实测）。
+> * 2173 拆除崩溃的根因与修法见本文开头；修法是 `D3D12Device::DrainQueue()`。
+
+## 历史（2026-09 修复前）：当时可用的能力
 
 | 能力 | 状态 |
 |---|---|
@@ -335,7 +346,7 @@ DXGI 收到非法句柄后返回 **`E_ACCESSDENIED (0x80070005)`** ——
 **渲染能力是完整的。** 崩溃只发生在拆除路径上 ——
 对"能不能画出东西"没有影响，但对"能不能可靠退出/拖窗口"有影响。
 
-## 当前的处理方式
+## 历史（2026-09 修复前）：当时的处理方式
 
 * `rhi_probe --swapchain-probe` 默认**跳过** resize（用 `Daedalus_RESIZE=1` 才跑）。
   理由：让一个已知会崩的步骤挡住整个探针，会让"其它部分是否正常工作"

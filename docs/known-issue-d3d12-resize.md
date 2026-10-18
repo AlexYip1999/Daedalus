@@ -1,9 +1,10 @@
 # 已知问题：D3D12 在渲染之后 resize 交换链会崩溃
 
-**状态**：未解决。三条假设已被实验证伪，问题缩小到"渲染之后"这一半。
+**状态**：✅ **已解决（D15，2026-10-07）**。本文保留排查过程；三条假设已被实验证伪，问题曾缩小到"渲染之后"这一半。
 **影响面**：默认路径**不受影响**（渲染之前的 resize 两个后端都正常，
-而且已经纳入默认测试）。本问题只在 `Daedalus_RESIZE=1` 时触发。
-**最后更新**：第十六批审计之后。
+而且已经纳入默认测试）。本问题只在"渲染之后 resize"时触发；现在 resize **默认就跑**
+（`Daedalus_NO_RESIZE=1` 才关）。
+**最后更新**：2026-10-17（状态收口；排查过程保持原文）。
 
 ---
 
@@ -66,8 +67,9 @@ rhi_probe!Daedalus::RHI::D3D12Device::ResizeSwapChain
 | 缺 `WaitIdle` | 已调用 | **证伪**：仍然崩 |
 | **Present 还没完成（时序问题）** | 在 resize 前 sleep **1000 ms** | **证伪**：仍然崩。1 秒远超一两个垂直同步周期，"再等一会儿"不成立 |
 
-那个 sleep 开关（`Daedalus_RESIZE_SLEEP=1`）**保留着**，
+那个 sleep 开关（`Daedalus_RESIZE_SLEEP=1`）当时**保留着**，
 旁边写明结论是否定的 —— 目的是让下一个人不必重做这个实验。
+（**该开关已在第 22 轮随调试遗留一起删除**；这里保留结论即可，不必再找它。）
 
 ## 还没试过的方向
 
@@ -92,12 +94,16 @@ rhi_probe!Daedalus::RHI::D3D12Device::ResizeSwapChain
 
 ## 怎么复现
 
+> ⚠️ **历史复现命令（已失效，仅留记录）**：`Daedalus_RESIZE=1` 现在被读取后立即丢弃
+> （不再决定任何分支），resize **默认就跑**；要关闭 resize 请用 `Daedalus_NO_RESIZE=1`。
+> 下面命令保留为历史记录。
+
 ```powershell
 $env:Daedalus_RESIZE="1"
 build\bin\rhi_probe.exe --swapchain-probe
 ```
 
-加 `$env:Daedalus_RESIZE_SLEEP="1"` 复现那个已被证伪的时序实验。
+（`Daedalus_RESIZE_SLEEP` 复现命令对应的睡眠已在第 22 轮删除。）
 
 ## 与其他已知问题的关系
 
@@ -110,4 +116,12 @@ FAILED）退出码同样是 2173 —— 因为进程死在拆卸阶段，根本�
 
 > **所以退出码在 D3D12 上不能用来判成败。**
 > 验收脚本因此查的是日志里的 `FAILED` 行，而不是退出码；
-> 2173 也只在"该发生的断言都已经通过"之后才被放行。
+> 2173 的容差已在 2026-09 删除 —— 现在命中一律 `[FAIL]`。
+
+## 当前验收方式（2026-10-17）
+
+* `--swapchain-probe`（两后端、默认路径）覆盖 resize：探针里 6 条断言包含
+  "resize 后仍可用"与"旧后备缓冲不泄漏"。
+* `run_m2_acceptance.ps1` 的 `0c3` 段（D15）在四组合（两后端 × immediate/threaded）上断言：
+  resize 被**发现**、交换链报告**新尺寸**、回读在新尺寸且非空、退出码 0。
+* 崩溃（含 2173）不再是 `[KNOWN]`：验收脚本命中即 FAIL，并专门报告 "the DXGI teardown crash is BACK"。

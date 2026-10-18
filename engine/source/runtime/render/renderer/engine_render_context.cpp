@@ -6,6 +6,8 @@
 #include <cstring>
 // 【D09：暂停握手里用 `wait_for` 的超时，需要 <chrono>】
 #include <chrono>
+// 【P0-A4：`new (std::nothrow)` 需要它（让帧包分配失败的错误路径可达）】
+#include <new>
 
 namespace Daedalus::Renderer
 {
@@ -183,19 +185,31 @@ bool EngineRenderContext::Initialize(const Desc& desc)
 
     // ── 帧数据的存放（T3）────────────────────────────────────────
     //
-    // 两块包缓冲，**在堆上**。见 frame_packet.hpp 的文件头：
-    // 一个包约 336 KB，而 `EngineRenderContext` 会被放在栈上
-    // （`SceneContext` 就是栈上的局部变量）—— 内联进去会把栈打爆，
-    // 而且是在运行期、在别人的机器上。
+    // kSlotCount 块包缓冲（队列）+ 1 块 immediate 包，**在堆上**。
+    // 见 frame_packet.hpp 的文件头：一个包约 100 KB，而
+    // `EngineRenderContext` 会被放在栈上（`SceneContext` 就是栈上的
+    // 局部变量）—— 内联进去会把栈打爆，而且是在运行期、在别人的机器上。
     //
     // 【把大小打印出来】它是一份文档会引用的数字，也是"容量是不是
     // 悄悄变大了"的第一手证据。这类数字不打印出来，就只能靠人去算。
+    //
+    // 【P0-A4：这里的 "x3" 是过期数字】队列已从 2 块改成 3 块
+    // （kSlotCount=3，第 14 轮），加上 immediate 那份一共 4 块。
+    // 数字改成从常量算：**能自动生成的就别手写**。
+    const size_t packet_bytes = FramePacketQueue::PacketBytes();
+    const size_t total_packets = 1 + kSlotCount;
     std::fprintf(stderr,
-                 "[render] frame packet: %zu bytes each, x3 (immediate + queue x2) = %zu bytes\n",
-                 FramePacketQueue::PacketBytes(),
-                 FramePacketQueue::PacketBytes() * 3);
+                 "[render] frame packet: %zu bytes each, x%zu (immediate x1 + queue x%u) = %zu bytes\n",
+                 packet_bytes,
+                 total_packets,
+                 kSlotCount,
+                 packet_bytes * total_packets);
 
-    m_immediate_packet = std::make_unique<FramePacket>();
+    // 【P0-A4：`make_unique` 抛异常，不会返回 nullptr】原来的
+    // `if (m_immediate_packet == nullptr)` 是**死分支**：内存不足时
+    // 抛出 `bad_alloc` 直接穿出 Initialize，而不是走那条"报错返回 false"。
+    // 用 nothrow 让错误路径可达（两条分配都改掉）。
+    m_immediate_packet.reset(new (std::nothrow) FramePacket());
     if (m_immediate_packet == nullptr || !m_queue.Initialize())
     {
         std::fprintf(stderr, "[render-context] Initialize: frame packet allocation failed\n");
@@ -529,6 +543,18 @@ void EngineRenderContext::RenderThreadLoop()
         const FramePacket* packet = m_queue.WaitForPacketOrStop();
         if (packet == nullptr)
         {
+            // 【P0-A1：fatal 必须变成"线程停下来"，而不是继续空转】
+            // 不变式违约说明队列记账已不可信；继续跑只会把错误拖远，
+            // 而探针/验收靠的是"失败可见"，不是"失败后还能画几帧"。
+            if (m_queue.HasFatalError())
+            {
+                std::fprintf(stderr,
+                             "[render-thread] FATAL: frame queue invariant violated "
+                             "(%llu violation(s)) -- stopping the render thread now.\n",
+                             static_cast<unsigned long long>(
+                                 m_queue.InvariantViolationCount()));
+                break;
+            }
             continue;
         }
         RenderOnce(*packet);
@@ -543,8 +569,21 @@ void EngineRenderContext::RenderThreadLoop()
     //
     // 【为什么不能直接退】否则最后一帧会被丢掉，而回读在主线程 ——
     // 它会读到一张**没画完的图**。那看起来像渲染 bug，不像关停 bug。
-    while (const FramePacket* packet = m_queue.TryConsume())
+    //
+    // 【P0-A1】fatal 时不排空：队列已经不可信，`TryConsume()` 会立即
+    // 返回 nullptr，这里显式写出来是为了让"为什么没排空"有可读原因。
+    if (m_queue.HasFatalError())
     {
+        std::fprintf(stderr,
+                     "[render-thread] skipping drain: frame queue is in a fatal state.\n");
+    }
+    while (!m_queue.HasFatalError())
+    {
+        const FramePacket* packet = m_queue.TryConsume();
+        if (packet == nullptr)
+        {
+            break;
+        }
         RenderOnce(*packet);
         m_queue.ReleaseSlot();
         note_rendered();

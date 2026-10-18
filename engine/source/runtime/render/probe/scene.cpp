@@ -19,8 +19,10 @@
 // 长得不像一个真实场景。这一条在搬迁前就写对了，搬迁时保留。
 //
 #include "runtime/engine.hpp"
+#include "runtime/render/probe/result_line.hpp"
 #include "runtime/render/scene/scene_context.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 
@@ -108,7 +110,6 @@ int RunScene(const char* shader_output_dir,
     }
 
     bool ok = Step("scene", scene.GetObjectCount() > 0, "scene created its objects");
-    ok = Step("scene", ok, "created all objects (VB + CB + BindGroup each)");
 
     std::printf("[scene] objects=%u, constant buffers are per-frame-slot\n",
                 scene.GetObjectCount());
@@ -142,7 +143,12 @@ int RunScene(const char* shader_output_dir,
         // 拖动窗口没法自动化，所以 `--scene-resize-*` 让探针自己改一次。
         // 它走的是同一个 `SetWindowSize`，于是**检测路径与真实拖动完全一致** ——
         // 变的只是"谁触发了尺寸变化"。
-        if (resize_at_frame != 0 && frame == resize_at_frame)
+        // 【P0-A3/A4：0x0 不是 resize 请求，默认值必须"现在就该通过"】
+        // 原来默认 `--scene-resize-at 300` 配 0x0 尺寸，于是每次 `--scene`
+        // 都会打印"requesting window resize to 0x0"并走一次无效路径。
+        // 只有两个尺寸都非零时才真的请求；自动化的 resize 用例显式传参。
+        if (resize_at_frame != 0 && frame == resize_at_frame && resize_to_width != 0 &&
+            resize_to_height != 0)
         {
             std::printf("[scene] frame %u: requesting window resize to %ux%u\n",
                         frame,
@@ -187,32 +193,21 @@ int RunScene(const char* shader_output_dir,
     //   b) 有一块几何          -> 只画出了部分物体
     //   c) 大面积几何 + 多色   -> 多个物体都在
     //
-    // ── 【诊断：回读之前把队列地址打出来】（D24 ② 第 3 轮）──────────
-    //
-    // 【为什么必须在**这一行之前**】`ReadBackLastFrame()` 会等
-    // `WaitForRenderedFrames`，而**缺陷就发生在那个等待里**（实测：
-    // 渲染线程停在 `WaitForPacketOrStop`，而主线程在等第 600 帧）。
-    // 地址若在挂起之后才打，就没有可用它去读挂住时的内部状态了。
-    //
-    // 【它为什么值得永久留着】队列的内部状态（`m_has_ready` 是 private bool）
-    // 只在**挂住的那一刻**有诊断价值。有了地址就能用 cdb 直接读 ——
-    // **读不改时序**，而那正是前几轮"加判据再跑一遍"的做法一直失败的根因。
-    {
-        const Daedalus::Renderer::FramePacketQueue& q = scene.GetPacketQueue();
-        std::fprintf(stderr,
-                     "[scene] DIAG before readback: queue=%p published=%llu consumed=%llu "
-                     "(m_published +0x110, m_consumed +0x118, m_has_ready +0x10)\n",
-                     static_cast<const void*>(&q),
-                     static_cast<unsigned long long>(q.GetPublishedCount()),
-                     static_cast<unsigned long long>(q.GetConsumedCount()));
-        std::fflush(stderr);
-    }
+    // ── 【P0-A4：删除回读前的 DIAG 打印】────────────────────────────
+    // 它原来把队列地址与字段偏移打给 cdb 用。D24 ② 修好之后，这些
+    // 偏移早已随结构变化而失效，留着只会误导；而且它属于"调试遗留"
+    // （第 22 轮的清理目标之一）。
     const SceneContext::ReadbackResult readback = scene.ReadBackLastFrame();
 
     std::printf("\n[scene] %u frames, %u objects\n", frame, scene.GetObjectCount());
 
     if (!readback.valid)
     {
+        // 【P0-A5：失败也要有结果行】否则验收只能靠"没看到 ok 行"来
+        // 推断失败 —— 而"没看到"与"脚本没跑到"是两件事。
+        Daedalus::Render::Probe::EmitResultLine(
+            "scene", false, "reason=readback_unavailable mode=%s",
+            Daedalus::Renderer::ToString(render_mode));
         std::fprintf(stderr, "[scene] FAILED: readback was not available\n");
         engine.Shutdown();
         return 1;
@@ -226,6 +221,29 @@ int RunScene(const char* shader_output_dir,
                  readback.distinct_hues,
                  readback.width,
                  readback.height);
+
+    // ── 【P0-A3：resize 之后投影的 aspect 必须等于实际尺寸之比】──────
+    //
+    // 【为什么需要这条断言】修复前 `SetAspect` 只在启动时调一次，
+    // 于是窗口改成 4:3 之后投影仍是 16:9 —— 画面被拉伸，而**静止画面
+    // 上看不出来**。指纹：800x450（16:9）与 800x600（4:3）的 geometry
+    // 覆盖率都是 4.74%（比例不变 ⇒ 投影没变）。
+    //
+    // 【判据用的是"实际回读尺寸"】不是请求尺寸 —— Vulkan 的交换链尺寸
+    // 归 surface 所有，请求值可能不生效，用请求值会得到一个假判据。
+    const float expected_aspect =
+        readback.height != 0
+            ? static_cast<float>(readback.width) / static_cast<float>(readback.height)
+            : 0.0f;
+    const float actual_aspect = scene.GetCameraAspect();
+    std::fprintf(stderr,
+                 "[scene] camera aspect: actual=%.4f expected(readback w/h)=%.4f\n",
+                 static_cast<double>(actual_aspect),
+                 static_cast<double>(expected_aspect));
+    const bool aspect_ok = Step("scene",
+                                expected_aspect > 0.0f &&
+                                    std::fabs(actual_aspect - expected_aspect) < 0.001f,
+                                "camera aspect matches the actual readback aspect");
 
     // 【四个数字现在是确定的，而且是有鉴别力的】
     //
@@ -311,7 +329,7 @@ int RunScene(const char* shader_output_dir,
     Step("scene", not_blank, "readback is not blank");
     Step("scene", has_geometry, "scene geometry covers pixels (>= 1% of the frame)");
     Step("scene", many_colors, "multiple differently-coloured objects visible");
-    bool scene_ok = not_blank && has_geometry && many_colors;
+    bool scene_ok = not_blank && has_geometry && many_colors && aspect_ok;
 
     // ── 帧队列：**像素验不出来的那一条** ─────────────────────────
     //
@@ -330,11 +348,17 @@ int RunScene(const char* shader_output_dir,
 
         std::fprintf(stderr,
                      "[scene] frame queue: published=%llu consumed=%llu alternations=%llu "
-                     "last_slot=%u\n",
+                     "last_slot=%u max_frames_behind=%u inv_violations=%llu out_of_order=%llu "
+                     "wait_timeouts=%llu fatal=%d\n",
                      static_cast<unsigned long long>(queue.GetPublishedCount()),
                      static_cast<unsigned long long>(consumed),
                      static_cast<unsigned long long>(alternations),
-                     queue.GetLastConsumedSlot());
+                     queue.GetLastConsumedSlot(),
+                     queue.MaxFramesBehind(),
+                     static_cast<unsigned long long>(queue.InvariantViolationCount()),
+                     static_cast<unsigned long long>(queue.OutOfOrderCount()),
+                     static_cast<unsigned long long>(queue.WaitTimeoutCount()),
+                     queue.HasFatalError() ? 1 : 0);
 
         // ── 【第 18 轮：报出背压的可观测值 —— 对标 UE 的 FRenderCommandFence】──
         //
@@ -433,7 +457,28 @@ int RunScene(const char* shader_output_dir,
                                       ? "threaded went through the queue every frame"
                                       : "immediate never touched the queue");
 
-        scene_ok = scene_ok && queue_ok && mode_ok;
+        // 【P0-A1：三条累计式判据 —— 让"帧同步性质"进入回归】
+        //
+        // 它们都是累计量：正常路径必须为 0 / 有界；注入打开时必须变红。
+        // 这三条替代了"靠人看 DIAG 输出" —— 也就是 S03 指出的
+        // "可证伪断言只对人眼有效"。
+        const bool invariant_clean =
+            Step("scene",
+                 queue.InvariantViolationCount() == 0 && !queue.HasFatalError(),
+                 "frame queue: slot invariants hold (0 violations, not fatal)");
+        const bool ordered = Step("scene",
+                                  queue.OutOfOrderCount() == 0,
+                                  "frame queue: consumed frame numbers are strictly contiguous");
+        const bool lead_bounded =
+            Step("scene",
+                 (render_mode == Daedalus::Renderer::RenderMode::Threaded)
+                     ? (queue.MaxFramesBehind() <= 1)
+                     : (queue.MaxFramesBehind() == 0),
+                 (render_mode == Daedalus::Renderer::RenderMode::Threaded)
+                     ? "frame queue: producer lead stayed within 1 frame (MaxFramesBehind <= 1)"
+                     : "frame queue: immediate mode never advanced the lead counter");
+
+        scene_ok = scene_ok && queue_ok && mode_ok && invariant_clean && ordered && lead_bounded;
     }
 
     // ── 材质切换 + 排序（R4c / R2）───────────────────────────────
@@ -515,6 +560,32 @@ int RunScene(const char* shader_output_dir,
                                   "R2 sorting grouped materials (emitted transitions < submitted)");
 
         scene_ok = scene_ok && material_ok && sort_ok;
+
+        // ── 【P0-A5：机器可读结果行 —— 验收的契约】──────────────────
+        //
+        // 位置在**所有判据之后**：这一行里的 ok 是整段检查的合取。
+        // 验收脚本从此只解析它，不解析上面那些人类可读文本
+        // （文本一改格式就静默失配，而失配与通过长得一模一样）。
+        //
+        // 【数字必须是"被断言的那些"】所以这里把判据用到的每个量都
+        // 放进来；新增判据时若没用上这里的字段，说明它还没有进入
+        // 自动化回归 —— 这是 A5 定下的规则。
+        const Daedalus::Renderer::FramePacketQueue& final_queue = scene.GetPacketQueue();
+        Daedalus::Render::Probe::EmitResultLine(
+            "scene",
+            scene_ok,
+            "mode=%s draws=%u switches=%u geometry=%u clear=%u all_zero=%u hues=%u "
+            "max_frames_behind=%u inv_violations=%llu out_of_order=%llu",
+            Daedalus::Renderer::ToString(render_mode),
+            stats.draw_calls,
+            stats.pipeline_switches,
+            readback.geometry_pixels,
+            readback.clear_pixels,
+            readback.all_zero_pixels,
+            readback.distinct_hues,
+            final_queue.MaxFramesBehind(),
+            static_cast<unsigned long long>(final_queue.InvariantViolationCount()),
+            static_cast<unsigned long long>(final_queue.OutOfOrderCount()));
     }
 
     if (scene_ok)

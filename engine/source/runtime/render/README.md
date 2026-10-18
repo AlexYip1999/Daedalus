@@ -7,6 +7,7 @@
 ```
 engine/source/runtime/
 ├── core/            基础设施：log · thread · timer
+├── frame/           帧包与帧同步队列（第 21 轮从 render/renderer/ 提成独立层；不碰 RHI）
 ├── render/          ← 本指南讲的就是它
 │   ├── rhi/             RHI 抽象层（公共头 + d3d12/ + vulkan/）
 │   ├── renderer/        帧结构、pass 组织、材质
@@ -17,6 +18,10 @@ engine/source/runtime/
 ├── context/         引擎上下文
 └── input/           空壳
 ```
+
+> **`frame/` 不在 `render/` 下**（它比 `renderer/` 低一层，目标只依赖 `core/`），
+> 所以从本目录引用是 `../frame/`。它的职责、依赖与阅读顺序见
+> `engine/source/runtime/frame/README.md`。
 
 **原来这些都在 `runtime/function/` 下。** 那个中间层被去掉了，理由写在
 `engine/cmake/README.md` 顶部的表里 —— 简言之：`function` 不表意，
@@ -243,13 +248,13 @@ OFF 会让它原有的配置失效，点运行时报 `No suitable project found 
 
 ### 渲染器层 `renderer/`
 
-**R1 与 R3 已完成，R4（材质）是下一个。** 骨架、网格、宿主、帧结构都已就位；
-**材质还没有**（`R4`）。**相机已经有了**（2026-09）——`renderer/camera.hpp`，
-look-at + 透视参数。两个探针仍在自己手搓矩阵，见下。
+**R1–R4 已全部完成。** 骨架、网格、宿主、帧结构、材质与排序都已就位；
+**相机**在 2026-09 完成（`renderer/camera.hpp`，look-at + 透视参数）。
+两个探针仍在自己手搓矩阵，见下。
 
 > 这里此前写着「M6 的产物，正在逐步填」。两个问题：一是**编号** ——
-> 本层的落地顺序是 `R1`–`R4`，与里程碑 `M0`–`M7` 是两条线（`M6` 与 `R4`
-> 是同一件事，但 `R2`/`R3` 在 M 编号里没有对应物）；二是**"逐步填"掩盖了
+> 本层的落地顺序是 `R1`–`R4`，与里程碑 `M0`–`M7` 是两条线（`M6` 的材质部分
+> 就是 `R4`，但 `R2`/`R3` 在 M 编号里没有对应物）；二是**"逐步填"掩盖了
 > 已验证的部分** —— `R1` 有跨后端像素一致的证据，`R3` 有注入验证。
 > 全局排期见 `docs/roadmap.md`。
 
@@ -263,8 +268,11 @@ look-at + 透视参数。两个探针仍在自己手搓矩阵，见下。
 | `camera.hpp` | `Camera`：look-at + 透视参数 | **位置是真源**，矩阵按需算（缓存会有"忘了重算"的窗口）。方向约定是从现有投影矩阵**反推**的，写在文件头 |
 | `math.hpp` | `Mat4` + 6 个 Make* 函数 | 渲染层**唯一**的一份矩阵数学。约定：行主序、行向量、左手系、z∈[0,1]。见下面那条"三份合并成一份" |
 | `scene_frame.hpp` | `FrameConstants`(80B) + `DrawConstants`(80B) + `MaterialConstants`(32B) + 三个 static_assert | **C++ 与 HLSL 的结构体契约**。set 0 每帧 + push constant 每 draw + set 2 每材质 |
-| `frame_packet.hpp/.cpp` | `FramePacket`（纯 POD）+ `FramePacketQueue`（双缓冲 + **背压**） | 一帧的**全部内容**。slot 相关句柄是**每 slot 一份的数组**。`m_slot_credits` 保证生产者不会覆盖消费者正在读的那一块 —— 一有线程这条就必需 |
 | `engine_render_context.hpp/.cpp` | **渲染宿主**：Device / SwapChain / Renderer / 深度缓冲 / resize / **渲染线程** | 帧与尺寸相关资源的**唯一**归属。`RenderFrame()` 只是**分派器**；`BuildPacket` 生产、`RenderOnce(packet)` 消费。`SetupCallbacks`（T4）与 `WaitForRenderedFrames`（T5）也在这里 |
+
+> **`frame_packet.hpp/.cpp` 已不在本层**：第 21 轮把它从 `render/renderer/`
+> 提成 `engine/source/runtime/frame/`（帧包 + 队列原语，不碰 RHI）。
+> 见 `../frame/README.md`。
 
 ### 场景层 `scene/`
 
@@ -358,22 +366,21 @@ look-at + 透视参数。两个探针仍在自己手搓矩阵，见下。
 
 ### 计划中的部分
 
-材质系统（`Material` 的**实例**/参数集、材质排序）、多 pass、视锥剔除。
+材质**实例/参数集**（R4 已给出 `Material` 身份与逐绘制切换；实例化参数集仍未做）、多 pass、视锥剔除。
 ~~相机~~ ✅ **2026-09 完成**：`renderer/camera.hpp`。
 ~~材质（`Material` 身份 + 两种材质 + 逐绘制切换）~~ ✅ **2026-09 完成**：`R4a`–`R4c`。
 
 **落地顺序见 `docs/roadmap.md`，不在本文件里重复** —— 这里曾经写着
 "接口草案在 `docs/renderer-layer-proposal.md`，等 review 之后再写代码"，
-而 review 早就过了：`R1`（`Renderer` 骨架）与 `R3`（未结束 pass 的报告）
-都已实现并有验证记录。那一行是**本仓库最误导人的一句话**，因为它会让人
-以为这一层还是纸面设计。
+而 review 早就过了：`R1`–`R4` 都已实现并有验证记录。那一行是
+**本仓库最误导人的一句话**，因为它会让人以为这一层还是纸面设计。
 
 各条的依赖关系：
 
 | 待做 | 被谁挡着 |
 |---|---|
 | ~~相机~~ | ✅ **已完成**。判据：接入前后 `--scene` 回读逐字节相同 |
-| 材质（R4） | 没有前置，但它挡着 `R2` 排序、`T4` 搬迁、以及 glTF 的形状 |
+| ~~材质（R4）~~ | ✅ **已完成**（R4a–R4c；`R2` 排序与 `T4` 搬迁已解锁）。它原先挡着 glTF 的形状 |
 | 多 pass | 建议与材质一起 —— `PassDesc` 的 `load_color` 默认值在多 pass 下会变成陷阱 |
 | 视锥剔除 | ~~相机~~ → **相机已经有了**，剔除本身仍未做 |
 
@@ -443,7 +450,7 @@ UE 的渲染框架**问题不在底层（RDG / RHI 都很好），而在 L3 场�
 
 | 部分 | 状态 |
 |---|---|
-| `rhi/` 公共层 | ✅ 完整（边界检查 16 个文件，后端类型零泄漏） |
+| `rhi/` 公共层 | ✅ 完整（边界检查 **27 个公共层文件 + 14 个探针文件**，后端类型零泄漏；含 `frame/`、`scene/`、`resource/`） |
 | `rhi/d3d12/` | ✅ 完整（14 个文件） |
 | `rhi/vulkan/` | ✅ 完整 —— **整套抽象设计的证伪点** |
 | `renderer/` 骨架 | ✅ `R1`：`Renderer` / `RenderObject` / `MeshPool` / `EngineRenderContext` |
@@ -456,8 +463,8 @@ UE 的渲染框架**问题不在底层（RDG / RHI 都很好），而在 L3 场�
 | **相机** | ✅ `renderer/camera.hpp`：look-at + 透视参数，**位置是真源**、三个矩阵按需算。场景已接入 |
 | 多 pass | ❌ 当前形状假设"一帧一个 pass" |
 | `scene/` | ✅ `SceneContext` 能跑 16 物体、每物体独立 VB/CB/BindGroup |
-| `probe/` | ✅ 11 个探针 + 1 个公共头 |
-| **计算管线** | ❌ `CommandList` 的 21 个虚函数里**没有 `Dispatch`** —— 词汇（`ShaderStage::Compute`、`StorageBuffer`）有，命令没有 |
+| `probe/` | ✅ **12 个探针 + 1 个公共头**（含 D24 的 `suspend_shutdown_probe.cpp`） |
+| **计算管线** | ❌ `CommandList` 的 **22 个虚函数（含析构）**里**没有 `Dispatch`** —— 词汇（`ShaderStage::Compute`、`StorageBuffer`）有，命令没有 |
 
 > **这张表此前是一张按里程碑列的进度表，用的是 `M4.5` 之前的老编号** ——
 > 于是 M5/M6 与设计文档指的不是同一件事，而且"渲染器成型"在这里叫 M7、
@@ -539,7 +546,7 @@ build\bin\rhi_probe.exe --scene 8        :: 改成 8x8 = 64 物体
 `--help-probe` 会自检那张表与解析器一致）。这里是常用的几条：
 
 ```bat
-build\bin\rhi_probe.exe --help                 :: 全部开关（15 个）
+build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 22 个长选项 / 23 拼写，以 --help-probe 为准）
 build\bin\rhi_probe.exe --contract             :: 抽象契约，不需要 GPU
 build\bin\rhi_probe.exe --thread-probe         :: core/thread，不需要 GPU
 build\bin\rhi_probe.exe --help-probe           :: 开关表自检，不需要 GPU
@@ -567,9 +574,8 @@ powershell -File engine\test\run_m2_acceptance.ps1 ^
 |---|---|
 | `Daedalus_VISIBLE=1` | 让探针窗口显示出来（默认隐藏，便于自动化） |
 | `Daedalus_NO_VALIDATION=1` | 关掉调试层 / 校验层 |
-| `Daedalus_NO_RESIZE=1` | **关掉** resize 那一段（它**默认是开的**） |
+| `Daedalus_NO_RESIZE=1` | **关掉** `--swapchain-probe` 的 resize 那一段（它**默认是开的**；只作用于该探针） |
 | `Daedalus_RESIZE=1` | **已失效**。名字保留为"文档化的历史名"，代码里显式读一次并丢弃 —— 见 `swapchain_probe.cpp` |
-| `Daedalus_RESIZE_SLEEP=1` | resize 前睡 1 秒。这是一个**已被证伪的实验**（等待时间从来不是变量），保留它是为了让"别再试这个"有地方可写 |
 
 > 这一节此前写着「`set Daedalus_RESIZE=1` 开启**已知会崩的**交换链重建路径」——
 > 两处都过期了：崩溃已修，而 resize **现在默认就跑**，不再是开关后面的东西。

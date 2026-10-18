@@ -294,6 +294,39 @@ public:
     // 生产者等待次数的计数（每次真正睡下算一次）。
     uint64_t WaitCount() const;
 
+    // ── 【P0-A1：累计式观测 —— 对标 UE fence 的"可查"性质】──────────
+    //
+    // 【为什么需要"高水位"而不是瞬时的 FramesBehind()】
+    // 瞬时值取决于采样时机：消费者刚取走时它可能是 0，于是"生产者到底
+    // 有没有领先过 2 帧"这个问题，用单次采样**答不出来**（第 19/20 轮
+    // 就是在这里反复误判的）。高水位是累计量 —— 任何一次运行结束后
+    // 都能**事后**回答，而且不会因采样点不同而误报。
+    //
+    // 【它是 FIFO 环的验收判据，代替 wait_count】有界队列下生产者稳态
+    // 每帧必然等一次（实测 D3D12 598-599 次、avg≈8.2ms），所以
+    // `wait_count` **不会**因为环而下降（见 review S01 / 蓝图 §6.1）。
+    // 环真正改变的量是"最大领先帧数"，也就是这个高水位。
+    uint32_t MaxFramesBehind() const;
+
+    // ── 【P0-A1：不变式的失败必须可数、且改变进程结果】（S03）────────
+    //
+    // `CheckSlotInvariant()` 原来只打印并返回 bool，而四个调用点全部
+    // 忽略返回值 —— 于是"可证伪断言"只对人眼有效：注入打开后画面之外
+    // 没有任何东西变红，退出码仍是 0。
+    //
+    // 现在每次违约都 +1 并置 fatal；上层（探针/验收）必须读它并让进程
+    // 失败。正常运行时恒 0 且零输出。
+    uint64_t InvariantViolationCount() const;
+    bool HasFatalError() const;
+
+    // 消费侧看到的帧号不连续次数（FIFO 顺序的语义判据）。
+    // 正常路径恒 0；它比 "alternations" 更接近"是不是真的按序消费"。
+    uint64_t OutOfOrderCount() const;
+
+    // 有界等待超时的次数。**不等于故障**（100ms 轮询在低负载下可能
+    // 自然超时），但它必须可数 —— 否则"卡住"与"还没到"无法区分。
+    uint64_t WaitTimeoutCount() const;
+
     // 写完调用：把当前这一份标成"可消费"，并把下一份切成可写的。
     void Publish();
 
@@ -523,6 +556,22 @@ private:
     // 【它们不是控制流依据】纯诊断，读它们不影响任何决策。
     uint64_t m_wait_micros{0};
     uint64_t m_wait_count{0};
+
+    // ── 【P0-A1：累计观测与 fatal 状态】──────────────────────────────
+    //
+    // 【为什么用原子而不是普通成员】这些量会被**非生产线程**读
+    // （探针在渲染结束后读、验收脚本读），而原诊断计数
+    // （WaitMicros/WaitCount）是普通成员，跨线程读是数据竞争（S19）。
+    // 新增量一律原子；旧量在 P1 收拾。
+    std::atomic<uint32_t> m_max_frames_behind{0};
+    std::atomic<uint64_t> m_invariant_violations{0};
+    std::atomic<bool> m_fatal_error{false};
+    std::atomic<uint64_t> m_out_of_order{0};
+    std::atomic<uint64_t> m_wait_timeouts{0};
+
+    // 消费侧的帧号连续性记账（只在 m_mutex 内读写）。
+    uint64_t m_last_consumed_frame_index{0};
+    bool m_has_last_consumed_frame{false};
 
     // ── 【第 16 轮：`m_slot_reading[]` 已由 `m_slot_state` 取代】──────
     //

@@ -19,12 +19,20 @@
 
 ### 规则
 
-`render/rhi/` 下的公共文件（**不含** `d3d12/` 与 `vulkan/` 子目录）
-以及 `render/renderer/` 下的任何文件，必须满足：
+`render/rhi/` 下的公共文件（**不含** `d3d12/` 与 `vulkan/` 子目录）、
+`render/renderer/`、`render/scene/`、`render/resource/` 下的任何文件，
+以及 `runtime/frame/`（第 21 轮从 `render/renderer/` 提层，脚本已纳入），必须满足：
 
 * 不出现 `ID3D12*` / `D3D12_*` / `IDXGI*` / `DXGI_*`
 * 不出现 `Vk*` / `VK_*`
 * 不 include `d3d12.h` / `dxgi.h` / `vulkan.h` / `d3d12sdklayers.h`
+
+**目录缺失必须报错，不能静默跳过。** 脚本在 `-RenderDir` 不存在时
+`FAILED` 并退出 1；`frame/` 缺失时会打印
+`WARNING: frame/ not found ... its files are NOT checked`。
+理由：一次"扫了 0 个文件却报 OK"等于没有检查 —— 第 21 轮把 `frame_packet.*`
+搬家时就撞到过这个形状（公共层受检数 27→25；"因为搬家掉出检查范围"
+与"从未被检查过"后果完全相同）。
 
 违规 → 构建失败。挂在 `DaedalusRHIBoundaryCheck` 目标上（`ALL` 目标，且是
 `DaedalusRuntime` 的依赖）。
@@ -111,8 +119,8 @@ swapchain_probe.cpp(101) [raw call on 'raw' (backend handle declared at line 100
 
 | 检查 | 正常状态 | 注入违规后 |
 |---|---|---|
-| 公共层 | `[boundary] OK: N public-layer file(s) checked`，退出码 0（**N 是当时的快照**：写这行时 7，现在 23） | 在 `rhi/rhi.cpp` 插入 `static ID3D12Device* g_x` → `FAILED` + 行号，退出码 1，构建中断 |
-| 探针层 | `[boundary] OK (probe layer): N file(s) checked`，退出码 0（同上：写这行时 7，现在 11） | 在 `probe/swapchain_probe.cpp` 插入 `ID3D12Device* raw; raw->CreateCommittedResource(...)` → `FAILED` + 指出变量声明行，退出码 1，构建中断 |
+| 公共层 | `[boundary] OK: N public-layer file(s) checked`，退出码 0（**N 是当时的快照**：写这行时 7；2026-10-17 实测 **27**） | 在 `rhi/rhi.cpp` 插入 `static ID3D12Device* g_x` → `FAILED` + 行号，退出码 1，构建中断 |
+| 探针层 | `[boundary] OK (probe layer): N file(s) checked`，退出码 0（同上：写这行时 7；2026-10-17 实测 **14**，因为新增了 `probe/result_line.hpp`） | 在 `probe/swapchain_probe.cpp` 插入 `ID3D12Device* raw; raw->CreateCommittedResource(...)` → `FAILED` + 指出变量声明行，退出码 1，构建中断 |
 | load/store 语义 | `readback 9/9 samples match`，退出码 0 | 注释掉 `SetRenderTargets` 里的 `ClearRenderTargetView` → `readback 0/9 samples match` + 读到全零，退出码 1；**同时 triangle 与 cube 探针也一起失败** |
 | pass 约束 | 3 条拒绝信息（清屏 / 清深度 / 拷贝） | 去掉任一守卫 → 该条拒绝信息消失，验收脚本计数检查失败 |
 | `before` 状态校验 | `transition REJECTED ... caller says before=CopyDst` | 改回「警告后照样发屏障」→ 探针后续的 `current_state` 断言失败（状态被错误地改成了 `ShaderResource`） |

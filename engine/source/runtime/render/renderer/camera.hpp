@@ -133,6 +133,12 @@ public:
         m_aspect = aspect;
     }
 
+    // 当前宽高比（P0-A3：resize 之后"投影有没有跟着变"的可观测判据）。
+    float GetAspect() const
+    {
+        return m_aspect;
+    }
+
     // 世界空间里的位置。**这是真源**，矩阵由它推出来。
     const float* GetPosition() const
     {

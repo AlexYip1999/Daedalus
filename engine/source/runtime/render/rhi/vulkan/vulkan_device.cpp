@@ -1207,9 +1207,19 @@ void VulkanDevice::NotCreatedYet(const char* what) const
 
 uint32_t VulkanDevice::GetFrameIndex() const
 {
-    // 帧索引本身是个纯记账值，给它一个真值没有坏处，
-    // 而返回一个"看起来对"的值不会掩盖任何问题。
-    return 0;
+    // 【为什么这里是 m_frame_index 而不是常量 0】
+    // 公共契约（device.hpp）写的是 `[0, frames_in_flight)` 的轮转值，
+    // 而上层 `EngineRenderContext::RenderOnce` 正拿它索引 per-slot 数组
+    // （每帧常量缓冲 / BindGroup / 帧包槽）。返回 0 会让 Vulkan 上所有帧
+    // 都命中 0 号槽 —— 它**看起来**能跑（槽 0 的数据每帧被重写，
+    // 单线程/低负载下像素仍然正确），但"帧槽轮转"这个契约是假的，
+    // 而契约是"两个后端逐字节相同"这条验收链的一环。
+    //
+    // 【为什么以前会写成 0】当时的理由是"纯记账值，给个真值没有坏处"，
+    // 但真正发生的是：**一个后端违反了公共契约，而没有任何检查会失败**。
+    // 这正是 D24 那一类"检查在骗人"的形态 —— 不返回真值不是简化，
+    // 是让上层按 slot 索引的代码在 Vulkan 上静默退化。
+    return m_frame_index;
 }
 
 // 【帧生命周期与交换链已移到 vulkan_swapchain.cpp】

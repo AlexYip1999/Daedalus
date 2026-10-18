@@ -1,6 +1,7 @@
 #include "runtime/frame/frame_packet.hpp"
 
 #include <cstdio>
+#include <new>
 
 namespace Daedalus::Renderer
 {
@@ -20,6 +21,18 @@ size_t FramePacketQueue::PacketBytes()
 // 要验证不变式真的会失败：改成 true、重编、跑一次 `--scene` ——
 // 必须看到 `SLOT INVARIANT VIOLATED`。见 `CheckSlotInvariant()` 里的说明。
 constexpr bool kInjectSlotInvariantViolation = false;
+
+// ── 【P0-A4：`Daedalus_TRACE_TAKE` 从热路径改为编译期常量】──────────
+//
+// 【为什么改】它原来每帧做两次 `std::getenv` —— 而 getenv 会碰环境块
+// （有锁），**门控本身会扰动一个时序敏感的缺陷**（D24 的实测教训：
+// 同一份二进制开追踪后从 0/4 挂变成 4/4 通过）。第 22 轮把
+// HOLD_FOR_DEBUGGER / RESIZE_SLEEP 清掉了，但漏了这一处。
+//
+// 【为什么还留着代码】TAKE/TAKE-OUT 那两行是 D24 ② 取证时唯一
+// "时机正确"的观测点，未来仍可能用来复核。保留但默认编译期关闭：
+// 正常构建零开销、零 getenv、零时序扰动。
+constexpr bool kTraceTake = false;
 const char* SlotStateName(SlotState state)
 {
     switch (state)
@@ -131,14 +144,38 @@ bool FramePacketQueue::CheckSlotInvariant(const char* where)
         ready = 2;   // 人为把它推到违反
     }
 
-    if (ready > 1 || reading > 1 || producing > 1 || index_conflict)
+    // ── 【P0-A1：交叉判据 —— "Ready 的数量"必须等于"已发布未消费"】────
+    //
+    // 【为什么这条是 P0-b 的答案，而不是又一个阈值】P0-b 曾证明"算术界"
+    // 抓不住漂移：死锁那一刻 published=2 consumed=0 has_ready=0，
+    // 左边算出来正好等于上界。真正的性质是**语义**的：
+    // "该有的包一定在某一块 Ready 的状态里"。
+    //
+    // 现在状态是显式的（`m_slot_state`），于是这条性质可以直接断言：
+    //     published - consumed == ReadyCount()
+    // 它在五次状态转移里都成立（全部持 m_mutex）。任何"包丢了但计数
+    // 对得上"的漂移都会让它第一次触发。
+    //
+    // 【为什么现在才加】第 16 轮只落了状态机；这条交叉式一直是
+    // "下一步"，而它正是 S03 指出的"可证伪断言只对人眼有效"的另一半。
+    const uint64_t published_now = m_published.load(std::memory_order_relaxed);
+    const uint64_t consumed_now = m_consumed.load(std::memory_order_relaxed);
+    const uint64_t expected_ready =
+        published_now >= consumed_now ? published_now - consumed_now : 0;
+    const bool cross_count_mismatch = (ready != expected_ready);
+
+    if (ready > 1 || reading > 1 || producing > 1 || index_conflict || cross_count_mismatch)
     {
+        // 【P0-A1：违约必须可数、且改变进程结果】见头文件说明。
+        m_invariant_violations.fetch_add(1, std::memory_order_relaxed);
+        m_fatal_error.store(true, std::memory_order_release);
         std::fprintf(stderr,
-                     "[frame-queue] SLOT INVARIANT VIOLATED (%s): ready=%u reading=%u producing=%u "
-                     "states=[%s,%s,%s] ready_idx=%u reading_idx=%u produce_idx=%u "
-                     "published=%llu consumed=%llu\n",
+                     "[frame-queue] SLOT INVARIANT VIOLATED (%s): ready=%u expected_ready=%llu "
+                     "reading=%u producing=%u states=[%s,%s,%s] ready_idx=%u reading_idx=%u "
+                     "produce_idx=%u published=%llu consumed=%llu violations=%llu\n",
                      where != nullptr ? where : "?",
                      ready,
+                     static_cast<unsigned long long>(expected_ready),
                      reading,
                      producing,
                      SlotStateName(m_slot_state[0]),
@@ -147,12 +184,39 @@ bool FramePacketQueue::CheckSlotInvariant(const char* where)
                      m_ready_index,
                      m_reading_index,
                      m_produce_index,
-                     static_cast<unsigned long long>(m_published.load()),
-                     static_cast<unsigned long long>(m_consumed.load()));
+                     static_cast<unsigned long long>(published_now),
+                     static_cast<unsigned long long>(consumed_now),
+                     static_cast<unsigned long long>(m_invariant_violations.load()));
         std::fflush(stderr);
         return false;
     }
     return true;
+}
+
+// ── 【P0-A1：累计观测的读取端】──────────────────────────────────────
+uint32_t FramePacketQueue::MaxFramesBehind() const
+{
+    return m_max_frames_behind.load(std::memory_order_acquire);
+}
+
+uint64_t FramePacketQueue::InvariantViolationCount() const
+{
+    return m_invariant_violations.load(std::memory_order_acquire);
+}
+
+bool FramePacketQueue::HasFatalError() const
+{
+    return m_fatal_error.load(std::memory_order_acquire);
+}
+
+uint64_t FramePacketQueue::OutOfOrderCount() const
+{
+    return m_out_of_order.load(std::memory_order_acquire);
+}
+
+uint64_t FramePacketQueue::WaitTimeoutCount() const
+{
+    return m_wait_timeouts.load(std::memory_order_acquire);
 }
 
 uint32_t FramePacketQueue::FramesBehind() const
@@ -186,12 +250,16 @@ bool FramePacketQueue::Initialize()
     // 这不是"每帧分配"：整个进程生命周期里只在这里分配一次。
     // 设计要避免的是**跨线程的每帧分配**，那会让"谁拥有这块内存"
     // 变成一个每帧都要回答的问题。
-    m_packets = std::make_unique<FramePacket[]>(kSlotCount);
+    m_packets = std::unique_ptr<FramePacket[]>(new (std::nothrow) FramePacket[kSlotCount]);
     if (m_packets == nullptr)
     {
+        // 【P0-A4：错误路径必须可达】`std::make_unique` 抛 `bad_alloc`
+        // 而不是返回 nullptr，所以原来这个 `if` 是死分支 —— 内存不足时
+        // 异常穿出 Initialize，而不是走这里报错返回 false。
         std::fprintf(stderr,
-                     "[frame-queue] Initialize: allocation failed (%zu bytes x2)\n",
-                     sizeof(FramePacket));
+                     "[frame-queue] Initialize: allocation failed (%zu bytes x%u)\n",
+                     sizeof(FramePacket),
+                     kSlotCount);
         return false;
     }
 
@@ -201,6 +269,16 @@ bool FramePacketQueue::Initialize()
     m_has_ready = false;
     m_last_consumed_slot = 0;
     m_slot_alternations = 0;
+
+    // 【P0-A1：累计观测清零】重新 Initialize 必须回到干净状态，
+    // 否则"第二次初始化后 INV 仍 >0"会被误读成真缺陷。
+    m_max_frames_behind.store(0, std::memory_order_relaxed);
+    m_invariant_violations.store(0, std::memory_order_relaxed);
+    m_fatal_error.store(false, std::memory_order_relaxed);
+    m_out_of_order.store(0, std::memory_order_relaxed);
+    m_wait_timeouts.store(0, std::memory_order_relaxed);
+    m_last_consumed_frame_index = 0;
+    m_has_last_consumed_frame = false;
 
     // 【第 16 轮：三块都从 Free 开始】
     // 开局没有任何一方持有任何一块 —— 这是 `SlotState` 的初始真值。
@@ -258,11 +336,20 @@ FramePacket& FramePacketQueue::BeginProduce()
     // 没初始化就返回一个空的静态包 —— 不返回引用会逼所有调用方写空检查，
     // 而那会让"忘了 Initialize"从一个启动期错误变成一个运行期分支。
     // 这里宁可让消费方看到 object_count == 0（画面空），也不要 UB。
+    //
+    // 【P0-A1：fatal 之后同样返回"空包"】不变式违约意味着队列的记账已经
+    // 不可信；继续产出只会把错误拖到更难定位的地方。上层读到
+    // `HasFatalError()` 后必须停止并让进程失败。
+    static FramePacket s_unavailable;
     if (m_packets == nullptr)
     {
-        static FramePacket s_empty;
-        s_empty.object_count = 0;
-        return s_empty;
+        s_unavailable.object_count = 0;
+        return s_unavailable;
+    }
+    if (m_fatal_error.load(std::memory_order_acquire))
+    {
+        s_unavailable.object_count = 0;
+        return s_unavailable;
     }
 
     // ── 【诊断：只在"信用即将耗尽"时打印】（D24 ② 第 6 轮）──────────
@@ -361,13 +448,23 @@ FramePacket& FramePacketQueue::BeginProduce()
                              // 仍不是 Free），于是生产者得等它**渲染完**才能写
                              // 下一帧 → 单缓冲乒乓 → 吞吐掉一半。
                              // `!m_has_ready` 在消费者一取走就为真。
+                             //
+                             // 【P0-A1：谓词必须包含 fatal】否则违约之后生产者
+                             // 会继续睡在条件变量上，而关停路径只能靠超时兜底。
                              return (slot_free && !m_has_ready) ||
-                                    m_stop_requested.load(std::memory_order_acquire);
+                                    m_stop_requested.load(std::memory_order_acquire) ||
+                                    m_fatal_error.load(std::memory_order_acquire);
                          });
             const auto t1 = std::chrono::steady_clock::now();
             m_wait_micros += static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
             ++m_wait_count;
+        }
+        // 【P0-A1：fatal 时不推进状态机】
+        if (m_fatal_error.load(std::memory_order_acquire))
+        {
+            s_unavailable.object_count = 0;
+            return s_unavailable;  // unique_lock 析构时释放锁
         }
         // 【关停时不卡住】谓词把"被要求停"也算成立，所以这里可能返回时
         // 条件仍不满足。那种情况下**照样返回** —— 调用方在关停路径上
@@ -378,12 +475,17 @@ FramePacket& FramePacketQueue::BeginProduce()
         }
         CheckSlotInvariant("BeginProduce");
     }
+    if (m_fatal_error.load(std::memory_order_acquire))
+    {
+        s_unavailable.object_count = 0;
+        return s_unavailable;
+    }
     return m_packets[m_produce_index];
 }
 
 void FramePacketQueue::Publish()
 {
-    if (m_packets == nullptr)
+    if (m_packets == nullptr || m_fatal_error.load(std::memory_order_acquire))
     {
         return;
     }
@@ -391,6 +493,33 @@ void FramePacketQueue::Publish()
     {
         // 锁只加在"换索引"这一瞬 —— 见头文件的说明。
         const std::lock_guard<std::mutex> lock(m_mutex);
+
+        // ── 【P0-A1：Publish 的前置条件必须被检查】（S06 的一半）──────
+        //
+        // 【为什么这行必须有】原来的 `Publish()` **无条件**把
+        // `m_produce_index` 指向的槽置成 Ready —— 如果调用方在
+        // `BeginProduce()` 之后、`Publish()` 之前已经因为 fatal/关停
+        // 跳过了状态转移，这行会把一块 Ready/Reading 的槽强行再标成
+        // Ready，状态与计数当场污染（S06 的潜伏形状）。
+        //
+        // 现在：不是 Producing 就拒绝发布 + 计违约 + fatal。它与
+        // "BeginProduce 返回的包必须被 Publish"这条契约一起，让错误
+        // **在发生的那一次**暴露，而不是拖到后面变成"包丢了"。
+        if (m_slot_state[m_produce_index] != SlotState::Producing)
+        {
+            m_invariant_violations.fetch_add(1, std::memory_order_relaxed);
+            m_fatal_error.store(true, std::memory_order_release);
+            std::fprintf(stderr,
+                         "[frame-queue] PUBLISH WITHOUT PRODUCING: slot=%u state=%s "
+                         "published=%llu consumed=%llu violations=%llu\n",
+                         m_produce_index,
+                         SlotStateName(m_slot_state[m_produce_index]),
+                         static_cast<unsigned long long>(m_published.load()),
+                         static_cast<unsigned long long>(m_consumed.load()),
+                         static_cast<unsigned long long>(m_invariant_violations.load()));
+            std::fflush(stderr);
+            return;
+        }
 
         // ── 【这里曾经有一个不变式检查，我撤掉了 —— 因为它建立在错误的假设上】──
         //
@@ -512,6 +641,25 @@ void FramePacketQueue::Publish()
         // 【为什么在生产方也 ++】"生产了几份"与"发布了几份"在这里是同一步
         // （没有"写了一半"的中间态可言——Publish 是唯一的分界）。
         m_published.fetch_add(1, std::memory_order_relaxed);
+
+        // ── 【P0-A1：更新"最大领先"高水位】──────────────────────────
+        //
+        // 【为什么高水位在 Publish 里更新】领先量的峰值只可能出现在
+        // "生产者刚发布"这一刻；其他时刻它不增反减。放在这里就把
+        // "最大领先 2 帧"变成一个**累计、可事后查询**的事实，而不是
+        // 依赖某个采样点恰好撞上峰值（第 19/20 轮的误判正出在这里）。
+        {
+            const uint64_t published_after = m_published.load(std::memory_order_relaxed);
+            const uint64_t consumed_after = m_consumed.load(std::memory_order_relaxed);
+            const uint32_t behind = published_after > consumed_after
+                                        ? static_cast<uint32_t>(published_after - consumed_after)
+                                        : 0;
+            if (behind > m_max_frames_behind.load(std::memory_order_relaxed))
+            {
+                m_max_frames_behind.store(behind, std::memory_order_relaxed);
+            }
+        }
+
         CheckSlotInvariant("Publish");
     }
     // 【通知所有等待者，不是 notify_one】生产者的条件（槽位变 Free、待取被取走）
@@ -539,7 +687,7 @@ void FramePacketQueue::Publish()
 const FramePacket* FramePacketQueue::TryConsume()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
-    if (!m_has_ready)
+    if (m_fatal_error.load(std::memory_order_acquire) || !m_has_ready)
     {
         return nullptr;
     }
@@ -549,6 +697,13 @@ const FramePacket* FramePacketQueue::TryConsume()
 const FramePacket* FramePacketQueue::WaitForPacketOrStop(uint32_t timeout_ms)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
+
+    // 【P0-A1：fatal 之后不再假装"等得到货"】让调用方立即走退出路径，
+    // 而不是睡到超时再被误判成"卡住"。
+    if (m_fatal_error.load(std::memory_order_acquire))
+    {
+        return nullptr;
+    }
 
     // ── 【修法：消费者"即将开始等待"时，把攥着的信用还回去】（D24 ② 第 9 轮）──
     //
@@ -582,12 +737,26 @@ const FramePacket* FramePacketQueue::WaitForPacketOrStop(uint32_t timeout_ms)
         m_has_credit_to_return = false;
     }
 
-    m_ready.wait_for(lock,
-                     std::chrono::milliseconds(timeout_ms),
-                     [this]
-                     {
-                         return m_has_ready || m_stop_requested.load(std::memory_order_acquire);
-                     });
+    const bool signalled = m_ready.wait_for(lock,
+                                            std::chrono::milliseconds(timeout_ms),
+                                            [this]
+                                            {
+                                                return m_has_ready ||
+                                                       m_stop_requested.load(
+                                                           std::memory_order_acquire) ||
+                                                       m_fatal_error.load(
+                                                           std::memory_order_acquire);
+                                            });
+    // 【P0-A1：超时次数可数】"卡住"与"只是这次轮询没货"必须能区分：
+    // 前者会让它持续增长，后者在低负载下也会偶发增长 —— 数字本身是判据。
+    if (!signalled)
+    {
+        m_wait_timeouts.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (m_fatal_error.load(std::memory_order_acquire))
+    {
+        return nullptr;
+    }
     if (!m_has_ready)
     {
         // ── 【这里不能这样判定 —— 我把判据写反了，记下来免得重犯】（第 7 轮）──
@@ -728,17 +897,21 @@ bool FramePacketQueue::WaitForAllConsumed(uint32_t timeout_ms)
     const auto drained = [this]
     {
         return m_published.load(std::memory_order_acquire) <=
-               m_consumed.load(std::memory_order_acquire);
+                   m_consumed.load(std::memory_order_acquire) ||
+               m_fatal_error.load(std::memory_order_acquire);
     };
 
     // 【先查一次再等】否则"已经排空"时会白等到超时 —— 那正是这个修复
     // 要消除的症状（第 2 轮实测：`timed out at 599 rendered`）。
     if (drained())
     {
-        return true;
+        // 【P0-A1：fatal 不等于"排空"】返回 false 让调用方放弃回读，
+        // 而不是把"队列已死"当成"队列空了"。
+        return !m_fatal_error.load(std::memory_order_acquire);
     }
 
-    return m_drained.wait_for(lock, std::chrono::milliseconds(timeout_ms), drained);
+    const bool drained_ok = m_drained.wait_for(lock, std::chrono::milliseconds(timeout_ms), drained);
+    return drained_ok && !m_fatal_error.load(std::memory_order_acquire);
 }
 
 // 调用方**必须持有 `m_mutex`**。
@@ -766,11 +939,11 @@ const FramePacket& FramePacketQueue::TakeReadyLocked()
     //     （那是另一类缺陷）
     //
     // **正常运行时每次取包打一行**（600 帧就是 600 行）—— 这是本会话里
-    // 少见的"无条件打印"，所以**默认关闭**，靠环境变量开。
-    // 【为什么这次可以用环境变量】因为它只在**确定性复现的挂起**上使用：
-    // 那次运行本来就挂着，多 600 行输出不会改变结论。而前几轮失败的
-    // 环境变量门控是在**正常路径**上用的，那里时序敏感。
-    if (std::getenv("Daedalus_TRACE_TAKE") != nullptr)
+    // 少见的"无条件打印"，所以**默认关闭**。
+    // 【P0-A4：开关已从环境变量改成编译期常量 kTraceTake】理由见文件头：
+    // 它原来在每帧热路径上 `getenv`，而 getenv 碰环境块（有锁），
+    // 会扰动时序敏感的缺陷。默认 false 时整段被优化掉。
+    if constexpr (kTraceTake)
     {
         std::fprintf(stderr,
                      "[frame-queue] TAKE: queue=%p has_ready=%d published=%llu consumed=%llu "
@@ -795,6 +968,30 @@ const FramePacket& FramePacketQueue::TakeReadyLocked()
     m_has_ready = false;
     m_last_consumed_slot = taken;
     m_consumed.fetch_add(1, std::memory_order_relaxed);
+
+    // ── 【P0-A1：FIFO 顺序的语义判据 —— 帧号必须严格 +1】────────────
+    //
+    // 【为什么它比 alternations 更接近"双缓冲没坏"】
+    // `alternations` 只证明"相邻两次拿到的槽不同"，而一个"槽轮转但包
+    // 内容顺序错"的实现照样能通过它。帧号连续则直接对应"先进先出"：
+    // 生产者按 frame_number 递增发布，消费者看到的必须逐个 +1。
+    // 这是蓝图 §6.1 给 FIFO 环定的验收判据之一（out_of_order=0）。
+    {
+        const uint64_t taken_frame = m_packets[taken].frame_index;
+        if (m_has_last_consumed_frame && taken_frame != m_last_consumed_frame_index + 1)
+        {
+            m_out_of_order.fetch_add(1, std::memory_order_relaxed);
+            std::fprintf(stderr,
+                         "[frame-queue] OUT OF ORDER: consumed frame %llu after %llu "
+                         "(expected %llu)\n",
+                         static_cast<unsigned long long>(taken_frame),
+                         static_cast<unsigned long long>(m_last_consumed_frame_index),
+                         static_cast<unsigned long long>(m_last_consumed_frame_index + 1));
+            std::fflush(stderr);
+        }
+        m_last_consumed_frame_index = taken_frame;
+        m_has_last_consumed_frame = true;
+    }
 
     // 【P1：标记"消费方正在读这一块"】（第 10 轮）
     //
@@ -853,7 +1050,7 @@ const FramePacket& FramePacketQueue::TakeReadyLocked()
     //   * 若 TAKE-IN 出现而 TAKE-OUT **从不**出现 → 递增那一行之间就异常了
     //   * 若 TAKE-OUT 出现而 `consumed` 不涨 → `m_consumed` 本身有问题
     //   * 若 TAKE-OUT 只出现一次 → 消费者真的只取了一次（那就是"没货可取了"）
-    if (std::getenv("Daedalus_TRACE_TAKE") != nullptr)
+    if constexpr (kTraceTake)
     {
         std::fprintf(stderr,
                      "[frame-queue] TAKE-OUT: queue=%p credits=%u released=%d published=%llu "

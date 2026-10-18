@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "recorded_at": "2026-10-17",
+  "head": "f71ac29",
+  "note": "Single baseline source. Acceptance scripts, doc-number checks and the human-readable --scene signature all read from here. An intentional change must update this file in the same commit and record why.",
+  "probe": {
+    "option_lines": 22,
+    "flag_spellings": 23,
+    "contract_checks": 64,
+    "thread_probe_checks": 4,
+    "backend_probe_steps": 34,
+    "selftest_assertions": 16,
+    "selftest_script_assertions": 16,
+    "suspend_shutdown_runs": 5
+  },
+  "boundary": {
+    "public_files": 27,
+    "probe_files": 14
+  },
+  "test_all": {
+    "d3d12_runs": 14,
+    "vulkan_runs": 22
+  },
+  "frame": {
+    "slot_count": 3,
+    "packet_bytes": 106688,
+    "packets_total": 4,
+    "max_frames_behind_immediate": 0,
+    "max_frames_behind_threaded": 1,
+    "invariant_violations": 0,
+    "out_of_order": 0
+  },
+  "scene": {
+    "default": {
+      "mode": "immediate",
+      "width": 1280,
+      "height": 720,
+      "geometry": 43699,
+      "clear": 877901,
+      "all_zero": 0,
+      "hues": 6,
+      "draws": 16,
+      "switches": 2
+    },
+    "resize_800x450": {
+      "width": 800,
+      "height": 450,
+      "geometry": 17070,
+      "clear": 342930,
+      "all_zero": 0,
+      "hues": 6,
+      "aspect": 1.7777778
+    },
+    "resize_800x600": {
+      "width": 800,
+      "height": 600,
+      "geometry": 30347,
+      "clear": 449653,
+      "all_zero": 0,
+      "hues": 6,
+      "aspect": 1.3333333
+    }
+  },
+  "triangle_probe": {
+    "clear": 173952,
+    "triangle": 52004
+  },
+  "cube_probe": {
+    "clear": 173756,
+    "geometry": 56644
+  }
+}

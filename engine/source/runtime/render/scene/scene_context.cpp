@@ -218,6 +218,16 @@ void SceneContext::StartSystems()
     // 不是改进，只是让症状更响。
     window_system->Initialize(window_info);
 
+    // 【P0-A3：生产方自己维护"上次看到的窗口尺寸"】
+    // 原来 `HandleWindowResize` 拿它和 `m_desc.width/height` 比 —— 而
+    // `m_desc` 由消费方在 `ApplyResize` 里写，Threaded 下是一次
+    // 未同步的跨线程读（N2）。现在这两个值只由生产方读写。
+    {
+        const std::array<uint16_t, 2> initial_window = window_system->GetWindowSize();
+        m_window_width = initial_window[0] != 0 ? initial_window[0] : m_desc.width;
+        m_window_height = initial_window[1] != 0 ? initial_window[1] : m_desc.height;
+    }
+
     Daedalus::Renderer::EngineRenderContext::Desc render_desc;
     render_desc.native_window = window_system->GetNativeWindowHandle();
     render_desc.width = m_desc.width;
@@ -1004,8 +1014,18 @@ bool SceneContext::HandleWindowResize()
     const uint32_t width = window_size[0];
     const uint32_t height = window_size[1];
 
+    // 【P0-A3：0x0 不是"一个 resize 请求"】最小化时 framebuffer 就是 0x0，
+    // `Resize` 也会拒绝它；把它当成"变了"只会产生一条无意义的意图。
+    if (width == 0 || height == 0)
+    {
+        return false;
+    }
+
     // 尺寸没变 —— 这是**绝大多数帧**的情形，所以它必须便宜。
-    if (width == m_desc.width && height == m_desc.height)
+    //
+    // 【P0-A3：与生产方自己的记账比，不读 m_desc】`m_desc` 属于消费方
+    // 的实际尺寸记账；生产方读它 = 跨线程竞争（N2）。
+    if (width == m_window_width && height == m_window_height)
     {
         return false;
     }
@@ -1035,6 +1055,8 @@ bool SceneContext::HandleWindowResize()
     {
         m_pending_width = width;
         m_pending_height = height;
+        m_window_width = width;
+        m_window_height = height;
         return true;  // 意图已记录 —— 是否生效由消费侧的日志说了算
     }
 
@@ -1043,9 +1065,15 @@ bool SceneContext::HandleWindowResize()
     // 【为什么把"渲染上下文拒绝重建"当成"没变"】
     // `Resize` 在三种情况下返回 false：未初始化、宽或高为 0、尺寸相同。
     // 前两种都意味着**现在不该重建**（最小化时 framebuffer 就是 0x0），
-    // 而第三种到不了这里。所以直接返回 —— 不更新 `m_desc`，
+    // 而第三种到不了这里。所以直接返回 —— 不更新记账，
     // 于是下一帧会再问一次，窗口恢复大小时自然接上。
-    return ApplyResize(width, height);
+    const bool resized = ApplyResize(width, height);
+    if (resized)
+    {
+        m_window_width = width;
+        m_window_height = height;
+    }
+    return resized;
 }
 
 bool SceneContext::ApplyResize(uint32_t width, uint32_t height)
@@ -1075,8 +1103,26 @@ bool SceneContext::ApplyResize(uint32_t width, uint32_t height)
     const uint32_t old_width = m_desc.width;
     const uint32_t old_height = m_desc.height;
 
-    m_desc.width = width;
-    m_desc.height = height;
+    // ── 【P0-A3：实际尺寸以交换链为准，不以请求为准】────────────────
+    //
+    // D3D12 听请求、Vulkan 听 surface（`ue-and-modern-api-correspondence.md`
+    // §八 第 2 条）。原实现把请求值直接写进 `m_desc` —— 在 Vulkan 上
+    // 这会让"实际尺寸"成为一个假事实，而 `FrameContext` 与投影都信它。
+    const uint32_t actual_width = m_render.GetWidth();
+    const uint32_t actual_height = m_render.GetHeight();
+    m_desc.width = actual_width != 0 ? actual_width : width;
+    m_desc.height = actual_height != 0 ? actual_height : height;
+
+    // ── 【P0-A3：resize 之后必须更新投影的 aspect（N1）】────────────
+    //
+    // 原来 `SetAspect` 只在 `StartSystems` 里调一次，`ApplyResize` 只改
+    // `m_desc`。指纹：800x450 与 800x600 的几何覆盖率**都是 4.74%** ——
+    // 比例没变，说明投影仍在用 16:9。拉伸在静止画面上不容易被看出来，
+    // 所以必须有断言（探针里读 `GetCameraAspect()` 与回读尺寸比）。
+    if (m_desc.height != 0)
+    {
+        m_camera.SetAspect(static_cast<float>(m_desc.width) / static_cast<float>(m_desc.height));
+    }
 
     if (m_render.GetDevice() != nullptr)
     {
@@ -1106,14 +1152,15 @@ bool SceneContext::ApplyResize(uint32_t width, uint32_t height)
     // 打出来 —— 于是"尺寸变化真的在归属线程上执行了"这件事在日志里
     // 可见，而不需要读代码。
     std::fprintf(stderr,
-                 "[scene] resized: %ux%u -> %ux%u (swap chain reports %ux%u; readback recreated; "
-                 "applied on thread %u)\n",
+                 "[scene] resized: %ux%u -> %ux%u (swap chain reports %ux%u; aspect=%.4f; "
+                 "readback recreated; applied on thread %u)\n",
                  old_width,
                  old_height,
                  width,
                  height,
-                 m_render.GetWidth(),
-                 m_render.GetHeight(),
+                 actual_width,
+                 actual_height,
+                 static_cast<double>(m_camera.GetAspect()),
                  Daedalus::ThisThreadId());
     return true;
 }
@@ -1145,39 +1192,16 @@ void SceneContext::OnRequestedResizeImpl(uint32_t width, uint32_t height)
 
     // 意图已经被执行，清掉它 —— 否则下一帧会重复重建（而 `Resize`
     // 对"尺寸相同"会返回 false，所以不会死循环，但那是一次无谓的尝试）。
-    m_pending_width = 0;
-    m_pending_height = 0;
-
+    //
+    // 【P0-A3：这里已经不再清 `m_pending_*`】本函数跑在消费侧（渲染线程），
+    // 而 `m_pending_*` 现在**只由生产方读写**（见 scene_context.hpp 的
+    // 所有权说明）。清理由生产方在把意图拷进帧包之后完成。
+    //
     // 【失败不重试，下一帧重新发现】
     // `Resize` 返回 false 的两种情形（未初始化、零尺寸）都意味着
     // "现在不该重建"，而下一帧 `HandleWindowResize` 会重新发现尺寸
     // 仍然不同并再次记下意图 —— 所以这里丢掉是安全的。
     ApplyResize(width, height);
-}
-
-bool SceneContext::ApplyPendingResize()
-{
-    // 【保留它，但不再是主要路径】
-    // `OnRequestedResizeImpl`（经回调）是 Threaded 下的实际路径 ——
-    // 它由 `RenderOnce` 在正确时机触发。这个函数留给"有人想手动
-    // 把待生效的尺寸应用掉"的场景，语义与回调版一致。
-    if (m_pending_width == 0 || m_pending_height == 0)
-    {
-        return false;
-    }
-
-    const uint32_t width = m_pending_width;
-    const uint32_t height = m_pending_height;
-    m_pending_width = 0;
-    m_pending_height = 0;
-
-    if (!ApplyResize(width, height))
-    {
-        // 【重建失败时把请求丢掉，而不是无限重试】
-        // 理由同上：下一帧会重新发现。
-        return false;
-    }
-    return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1274,6 +1298,11 @@ void SceneContext::OnBuildPacketImpl(Daedalus::Renderer::FramePacket& packet)
     // 而不是"画什么" —— 与后面那些 per-object 的数据不同层。
     packet.requested_width = m_pending_width;
     packet.requested_height = m_pending_height;
+
+    // 【P0-A3：生产方自己清意图】它是唯一读写 `m_pending_*` 的线程。
+    // 若留给消费方清，Threaded 下就是跨线程写（N2 的原始形态）。
+    m_pending_width = 0;
+    m_pending_height = 0;
 
     // ── 每帧全局（set 0）─────────────────────────────────────────
     //

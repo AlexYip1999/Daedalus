@@ -95,7 +95,7 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 
 | 程序 | 用途 |
 |---|---|
-| `rhi_probe.exe` | **验收总入口**。15 个开关（`--help` 看全部）：抽象契约、线程原语、11 个渲染探针、误用自检。前三个不需要 GPU |
+| `rhi_probe.exe` | **验收总入口**。开关见 `--help`（2026-10-17 快照：**22 个长选项 / 23 个拼写**，以 `--help-probe` 输出为准）：抽象契约、线程原语、渲染探针、误用自检。前三个不需要 GPU |
 | `rhi_clear.exe` | **M2 的交付物**：真实交换链上跑 1000 帧、清屏色随时间变化、干净退出 |
 | `glfwTest.exe` | 窗口系统 + 引擎主循环 |
 | `hwnd_probe.exe` | 窗口句柄验证（交换链接不上时第一个该排除的事） |
@@ -112,11 +112,15 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 | [`docs/roadmap.md`](docs/roadmap.md) | ⭐ **排期与依赖的单一真源**。四条工作线的前缀约定、当前位置、依赖图、唯一的"下一步" |
 | [`docs/rendering-pipeline-design.md`](docs/rendering-pipeline-design.md) | **渲染管线架构设计与里程碑定义**。8 条关键设计决策、帧生命周期原则、接口草图、`M0–M7` 验收标准 |
 | [`docs/render-thread-design.md`](docs/render-thread-design.md) | **渲染线程设计**：UE 源码对照（含出处行号）+ 我们的形态（`FramePacket`、线程归属断言、fence）+ `T0–T5` 落地。**它写明了我们与 UE 哪里不一样、为什么** |
-| [`docs/renderer-layer-proposal.md`](docs/renderer-layer-proposal.md) | `renderer/` 层接口与决策记录（§7 是预留的多线程设计，§9 是已定决策）。`R1`/`R3` 已实现 |
+| [`docs/renderer-layer-proposal.md`](docs/renderer-layer-proposal.md) | `renderer/` 层接口与决策记录（§7 是预留的多线程设计，§9 是已定决策）。`R1`–`R4` 已实现 |
+| [`docs/architecture-defect-registry.md`](docs/architecture-defect-registry.md) | **"引擎还有哪些已知缺陷"的唯一真源**：D01–D24 与验证纪律；含"查过确认干净"清单。**不含排期** |
+| [`docs/architecture-refactor-plan.md`](docs/architecture-refactor-plan.md) | **技术债台账 + 历史轮次记录**（第 10–22 轮实测与教训）。**不是排期**；"下一步"只在 `roadmap.md` §4.2 |
+| [`docs/engine-architecture-blueprint.md`](docs/engine-architecture-blueprint.md) | **目标体系蓝图**（2026-10-17）：七层体系、全局不变量 G1–G12、P0–P6 演进阶段、UE 对齐与"比 UE 更好"的判据。不写"当前做到哪一步" |
+| [`docs/material-abstraction-layers.md`](docs/material-abstraction-layers.md) | **材质上层封装的判据**：UE/Unity 那四层各在解决什么、何时该加。不含进度 |
 | [`docs/ue-critique-and-our-roadmap.md`](docs/ue-critique-and-our-roadmap.md) | UE 渲染框架的批评清单 → 我们的长期路线（`L1–L3`） |
 | [`docs/ue-and-modern-api-correspondence.md`](docs/ue-and-modern-api-correspondence.md) | UE 概念与现代图形 API 的对照。第八节是**实测出来的跨后端分歧表**（12 条） |
 | [`docs/ue-rhi-critique-and-mini-engine-design.md`](docs/ue-rhi-critique-and-mini-engine-design.md) | UE RHI 的具体缺陷（含 Epic 官方文档一手引用）+ WebGPU / Diligent / Godot / Flax / The-Forge / bgfx 的设计经验 + 15 条可落地建议 |
-| [`docs/rhi-backend-neutrality-audit.md`](docs/rhi-backend-neutrality-audit.md) | 后端中立性审计（1596 行）。**15 条缺陷逐条关闭**，每条带注入验证 |
+| [`docs/rhi-backend-neutrality-audit.md`](docs/rhi-backend-neutrality-audit.md) | 后端中立性审计（2026-10-17 实测 3,338 行）。**54 条编号缺陷、26 批**，每条带注入验证；仍未关闭项（缺陷 5、54 等）见文档末批结论 |
 | [`docs/known-issue-*.md`](docs/) | 已解决的坑：DXGI 拆除崩溃、D3D12 resize、M4 回读为零。**含定位过程与元教训** |
 | [`docs/M2-getting-started.md`](docs/M2-getting-started.md) | ⚠️ **历史文档**。M2 开工指南，已完成；保留 §2–§3 的 D3D12 陷阱与 §5 黑屏决策树 |
 | [`engine/source/runtime/render/README.md`](engine/source/runtime/render/README.md) | 渲染层阅读指南：分层、依赖方向、硬性规则、文件速查、进度 |
@@ -145,7 +149,7 @@ build\bin\rhi_probe.exe --backend-probe        :: M5：两个后端逐字段对�
 build\bin\rhi_probe.exe --format-probe         :: 非 4 字节格式的字节数往返
 
 build\bin\rhi_probe.exe --selftest             :: 误用检测（含 Renderer 的 pass 未关闭）
-build\bin\rhi_probe.exe --help                 :: 全部 17 个开关（由一张表生成）
+build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 22 个长选项 / 23 拼写；由一张表生成，以 --help-probe 为准）
 ```
 
 **自动化的两个脚本：**
@@ -161,9 +165,14 @@ powershell -File engine\test\run_m2_acceptance.ps1 ^
 跳过 11 处探针检查**，所以务必带上。构建期还会自动跑 RHI 抽象边界检查
 （`DaedalusRHIBoundaryCheck` 目标）。
 
+> **acceptance 的 OK/FAIL 计数是运行时快照**（受 Vulkan 校验层与环境负载影响）：
+> 以 `run_m2_acceptance.ps1` 的实测输出为准 —— 仓库文档里出现的 "99 OK" 一类数字是
+> 历史快照，不代表当前必须一致。2026-10-17 基线实测为 97 OK / 2 FAIL（Vulkan 校验层相关），
+> 记录见 `build/review-2026-10-17/baseline.md`。
+
 **改动帧生命周期后一定要跑 `run_selftest.ps1`** —— 它的负向断言专门检测
-「错误处理路径把设备搞坏」这类只在误用后才暴露的问题（现在共 12 条断言，
-其中 4 条是负向的）。
+「错误处理路径把设备搞坏」这类只在误用后才暴露的问题（现在共 16 条断言，
+其中 4 条是负向的；以 `run_selftest.ps1` 的输出为准）。
 
 ### 着色器
 
@@ -178,7 +187,7 @@ powershell -File engine\test\run_m2_acceptance.ps1 ^
 > **[`docs/rendering-pipeline-design.md`](docs/rendering-pipeline-design.md) §4**（里程碑验收）。
 > 本表不含"下一步"—— 那只有 [`docs/roadmap.md`](docs/roadmap.md) §4.2 一处。
 
-| 里程碑 | 状态 | 验收依据（可复跑） |
+| 里程碑（摘要；权威见 roadmap §3） | 状态 | 验收依据（可复跑） |
 |---|---|---|
 | M0 工程基线 | ✅ | `cmake --build build --config Debug` 成功；边界检查生效 |
 | M1 RHI 公共接口 + D3D12 设备创建 | ✅ | `--contract` 64/0；选中 RTX 4080 SUPER、调试层开启、5 帧空循环无错 |
@@ -186,7 +195,7 @@ powershell -File engine\test\run_m2_acceptance.ps1 ^
 | M3 着色器 + PSO + 三角形 | ✅ | `--triangle-probe` 两后端 `clear=173952 triangle=52004` |
 | M4 资源系统：Buffer / Texture / 上传 | ✅ | `--cube-probe` 两后端 `clear=173756 geometry=56644`；`--texture-probe` 两后端采样同一纹素 |
 | M5 同步合并 + 第二个后端验证 | ✅ | `--backend-probe` 34 步 ok；**四个探针在两后端上逐字节相同** |
-| M6 渲染器成型 | 待做 | 材质 / 多 pass / PSO 数量 KPI / bindless / glTF。**与 `R4` 是同一件事** |
+| M6 渲染器成型 | 部分完成 | 材质部分已完成（= `R4`）；余：多 pass / PSO 数量 KPI / bindless / glTF |
 | M7 线性 Render Graph | 待做 | 自动屏障、死代码剔除。前置是 M6 的多 pass |
 
 > **这张表里没有"下一步"。** 它此前在 M6 那一行写着「**下一步**」——
@@ -194,7 +203,7 @@ powershell -File engine\test\run_m2_acceptance.ps1 ^
 > **[`docs/roadmap.md`](docs/roadmap.md) §4.2**。
 >
 > 那张图里还有本表看不到的两条工作线：**`R1–R4`**（`renderer/` 层落地，
-> 其中 `R1`/`R3` 已完成）与 **`T0–T5`**（渲染线程，`T0` 已完成）。它们与
+> **已全部完成**）与 **`T0–T5`**（渲染线程，**已全部完成**）。它们与
 > M 编号不是同一套，对应关系见 `roadmap.md` §2。
 
 > **这张表以实测为准，不是"代码写完了"。** 每一条的验收依据都是可以直接

@@ -35,6 +35,7 @@
 // **合并没有藏起任何证据**。
 // ─────────────────────────────────────────────────────────────────────
 #include <cstdio>
+#include "runtime/render/probe/result_line.hpp"
 #include <cstring>
 #include <string>
 #include <vector>
@@ -273,6 +274,16 @@ int RunTestAll(const char* self_path, bool include_vulkan, size_t expected_check
                 results.size(),
                 failed,
                 spawn_failed);
+
+    // 【P0-A5：机器可读结果行】`--test-all` 是 CI/验收的入口，它也必须
+    // 有一行契约输出 —— 否则上层只能靠解析上面的表格文本。
+    Daedalus::Render::Probe::EmitResultLine(
+        "test-all",
+        failed == 0,
+        "runs=%zu failed=%zu spawn_failed=%zu",
+        results.size(),
+        failed,
+        spawn_failed);
 
     if (failed != 0)
     {

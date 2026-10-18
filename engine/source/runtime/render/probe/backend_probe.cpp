@@ -441,6 +441,60 @@ int RunBackendProbe()
         ok &= Step(cb.max_binding_tier == 0 && !cb.resource_binding_tier3,
                    "Vulkan reports NO binding tier (the concept does not exist there)");
 
+        // ── ④b 帧索引契约：GetFrameIndex 必须是 [0, fif) 的轮转值 ──────
+        //
+        // 【为什么这条必须存在】
+        // vulkan_device.cpp 里它曾经恒返回 0，而 `EngineRenderContext::RenderOnce`
+        // 正拿它索引 per-slot 数组（每帧常量缓冲 / BindGroup / 帧包槽）。
+        // 一个恒 0 的"帧槽"在低负载下**看起来完全正常**：槽 0 的数据每帧被
+        // 重写，像素对、探针绿 —— 所以没有任何既有检查会失败。
+        // 这条断言把"契约是否被遵守"变成一条**会失败**的检查。
+        //
+        // 【判据的形状：不是"非零"，是序列】
+        // 0 本身是合法值。正确判据是 `第 i 帧 == i % frames_in_flight`，
+        // 并且两个后端给出**同一条序列**。恒 0 的实现会在第二帧失败。
+        const auto frame_index_sequence =
+            [](RHI::Device* dev, const char* label, std::vector<uint32_t>& out) -> bool
+        {
+            out.clear();
+            const uint32_t fif = dev->GetCaps().frames_in_flight;
+            if (fif == 0)
+            {
+                std::fprintf(stderr, "[backend-probe] %s: frames_in_flight is 0\n", label);
+                return false;
+            }
+
+            bool good = true;
+            for (uint32_t i = 0; i < 6; ++i)
+            {
+                dev->BeginFrame();
+                const uint32_t slot = dev->GetFrameIndex();
+                dev->EndFrame();
+                out.push_back(slot);
+                if (slot >= fif || slot != (i % fif))
+                {
+                    good = false;
+                }
+            }
+
+            std::fprintf(stderr, "[backend-probe] frame-index %s:", label);
+            for (uint32_t s : out)
+            {
+                std::fprintf(stderr, " %u", s);
+            }
+            std::fprintf(stderr, "  (fif=%u, expected 0..%u cycle)\n", fif, fif - 1);
+            return good;
+        };
+
+        std::vector<uint32_t> seq_d3d12;
+        std::vector<uint32_t> seq_vulkan;
+        ok &= Step(frame_index_sequence(d3d12, "D3D12", seq_d3d12),
+                   "D3D12: GetFrameIndex rotates within [0, frames_in_flight)");
+        ok &= Step(frame_index_sequence(vulkan, "Vulkan", seq_vulkan),
+                   "Vulkan: GetFrameIndex rotates within [0, frames_in_flight)");
+        ok &= Step(seq_d3d12 == seq_vulkan,
+                   "both backends produce the SAME frame-index sequence");
+
         // ── ⑤ 同一份 ResourcePool 在两个后端上的行为必须一致 ──────────
         //
         // 【这一组是"公共层模板是否真的可复用"的检验】

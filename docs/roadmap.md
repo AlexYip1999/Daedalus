@@ -60,6 +60,7 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 | **R1–R4** | `renderer/` 层的落地顺序 | `renderer-layer-proposal.md` §6 |
 | **T0–T5** | 渲染线程的落地顺序 | `render-thread-design.md` §5 |
 | **L1–L3** | 抽象层次（长期方向） | `ue-critique-and-our-roadmap.md` §4 |
+| **P0–P6** | 体系阶段（依赖顺序；定义在 `engine-architecture-blueprint.md` §8） | `engine-architecture-blueprint.md` §8 |
 
 **在本文里一律用前缀。** 各文档内部仍可写"第 2 步"（在它自己的上下文里
 不歧义），但**跨文档引用必须带前缀** —— 否则就是 §1.1 那张表的重复。
@@ -89,6 +90,15 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 | T4 | 内容创建回调 + 初始化时序搬迁 | 四组合签名**逐字节不变**；回调自报线程身份（`device owner 1, same`）；注入"回调失败" → `Initialize` 回滚、exit 1 | `a3b5ce5` |
 | — | 双缓冲的背压（T5 的副产品，独立提交） | 四组合签名**逐字节不变**；**T3 下无法被证伪**（同线程天然交替）—— 但 T5 接上后去掉它会挂起，那时它才第一次真的工作 | `bbb7190` |
 | T5 | 真起渲染线程，`Threaded` 模式生效 | 四组合（两后端 × 两模式）签名一致 `43699/877901/0/6`；验收脚本新增线程身份检查（`mine=2 != caller=1`），**注入"谎报 id" → 两后端各 2 条 FAIL、exit 1**；`--selftest` 等全部探针照常 | — |
+| 第 21 轮 | 不变式可证伪注入（INV 0→2400）+ 帧同步提层 `runtime/frame/` + 边界检查纳入 `frame/` | 四组合签名不变；`--suspend-shutdown-probe` 5/5 | `ef2008d` |
+| 第 22 轮 | 删调试遗留（HOLD_FOR_DEBUGGER / RESIZE_SLEEP）与死代码（`Consume` / `Acquire`）；一次"全等待加超时 + 丢帧"实验造成 64.9s 回归并回退 | 四组合签名不变；`--test-all` 22/22 | `92187f8` / `f71ac29` |
+| **P0-A1** | 帧同步累计观测（`MaxFramesBehind`/`InvariantViolationCount`/`OutOfOrder`/`WaitTimeout`）+ 交叉不变式 `published-consumed==ReadyCount` + fatal 传播 + `--scene` 三条累计判据 | 注入打开 → `exit=1`；恢复后四组合签名 `43699/877901/0/6`；threaded `max_frames_behind=1`、INV=0、out_of_order=0 | 未提交（2026-10-17） |
+| **P0-A2** | Vulkan `GetFrameIndex()` 恒 0 修复 + 双后端 4 条契约断言 | `--backend-probe` 两后端序列 `0 1 0 1 0 1`；四组合签名不变 | 未提交（2026-10-17） |
+| **P0-A3** | resize 后相机 aspect 更新；resize 意图所有权收口（生产方独占）；删零调用 `ApplyPendingResize`；默认 resize 0x0 清理 | `800x600` 覆盖率 6.32%（修前 4.74%）；`aspect=w/h` 断言绿；四组合签名不变 | 未提交（2026-10-17） |
+| **P0-A4** | 清理调试遗留/空判据/死分支：回读前 DIAG、0x0 resize、no-op Step、`TRACE_TAKE` getenv、`make_unique` 死分支、包大小 `x4` | `--scene` 输出无 DIAG/0x0；包打印 `106688×4=426752` 正确 | 未提交（2026-10-17） |
+| **P0-A5** | `DAEDALUS_RESULT` 机器可读结果行（`--scene` / `--test-all`）+ `probe/result_line.hpp` | 两个入口各恰好一行，字段与基线一致；验收从此不依赖人类文本格式 | 未提交（2026-10-17） |
+| **P0-A6** | `engine/test/baseline.json` 单一基线源 + `scripts/check_docs_numbers.ps1` | 脚本 exit 0；注入错误数字 → exit 1（已实测） | 未提交（2026-10-17） |
+| **P0-A7** | 文档止血：known-issue ×2、registry（D24 结案/批次表）、根 README、render/cmake README、`frame/README.md`、渲染设计文档过期段 | 12 类过期字符串 0 命中；markdown 相对链接 0 失效 | 未提交（2026-10-17） |
 
 > **T3 落地时发现两条设计文档没预料到的事**（都写进 `render-thread-design.md` §5.0f）：
 >
@@ -109,7 +119,12 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 > 故意不调 `EndPass`。`751a574` 补上用例 5 + 两条断言，并做了注入验证
 > （把 `m_in_pass` 改成恒 false → 两条断言 FAIL，其余 10 条全部照常 OK）。
 
-### 3.2 未开始
+### 3.2 历史（已全部完成，保留作为依赖记录）
+
+> **本节标题原为"未开始"**；表内 T4/T5/R4/R2 实际已全部完成，M6 的材质部分也已完成。
+> 保留这张表是因为它记录了"哪些步骤曾经互相挡着"。
+> **M6 余下部分与 M7 不再按这里排期** —— 它们作为体系阶段 P2/P3 执行
+> （见 `engine-architecture-blueprint.md` §8 与本文 §4.2）。
 
 | 编号 | 内容 | 依赖 | 状态 |
 |---|---|---|---|
@@ -149,7 +164,56 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
   剩下的是 M6 的余下部分（多 pass / PSO KPI / bindless / glTF）与 M7。
 ```
 
-### 4.2 下一步：渲染线程这条链**走完了** —— 回到 M6 余下部分
+### 4.2 当前阶段：**P0「判据与文档收口」—— 已逐条完成（2026-10-17）**
+
+> 体系阶段的定义与依赖顺序在 `engine-architecture-blueprint.md` §8；
+> **本文只记录当前阶段与下一步**。M6/M7 不再单独排期 —— 它们是 P2/P3 内部的子里程碑。
+
+**P0 完成清单**（每条都有可复跑判据；记录见 §3.1 的 P0 行）：
+
+| 项 | 内容 | 判据 |
+|---|---|---|
+| A1 | 帧同步累计观测 + 交叉不变式 + fatal 传播 + 场景累计判据 | 注入 `kInjectSlotInvariantViolation=true` → `exit=1`；恢复后四组合签名不变、`max_frames_behind=1`、INV=0、out_of_order=0 |
+| A2 | Vulkan `GetFrameIndex()` 修复 + 双后端契约断言 | `--backend-probe` 两后端序列 `0 1 0 1 0 1`；四组合签名不变 |
+| A3 | resize/aspect 收口 + 意图所有权 + 删死代码 | `800x600` 覆盖率 6.32%（修前 4.74%）；`aspect=w/h` 断言绿；四组合签名不变 |
+| A4 | 清理调试遗留/空判据/死分支 | `--scene` 无 `DIAG`/`0x0 resize`；包大小 `106688×4` |
+| A5 | `DAEDALUS_RESULT` 结果行 | `--scene` / `--test-all` 各恰好一行且字段与基线一致 |
+| A6 | `baseline.json` + `check_docs_numbers.ps1` | 正常 exit 0；注入错误数字 → exit 1 |
+| A7 | 文档止血 | 过期字符串 12 类 0 命中、相对链接 0 失效 |
+| A8 | 本文接线（蓝图进文档地图、P 前缀、本节） | 本节 + §2 + §3.1/§3.2 + §5 |
+
+**下一步 = P1「体系骨架」**（定义见蓝图 §8.2；两组可并行）：
+
+1. **P1a Frame 层拆分**（`runtime/frame/` 与 `renderer/` 解耦）：
+   `FrameQueue<Payload, MaxReady>` 模板 + 载荷移到 `renderer/frame_packet.hpp`；
+   删除整套已死信用机制（`Available` 实测 2→601）；边界检查 v2（层方向 / test 层 / 相对路径 / 计数基线）。
+2. **P1c RHI 最小加厚包**：`rhi/diagnostics.hpp`；`GetStatus()` + `EndFrame()->FrameResult`、
+   `GetSwapChainInfo()`、`EnumerateAdapters()`、`SetResourceState(Buffer)`、
+   `TextureCopyRequirements.dst_offset_alignment`、`GetShaderBytecodeFormat()`；
+   删除 `FenceHandle`/`TextureView`/Compute 词汇/`timeline_fence`；`--contract` 打印 `api-budget`。
+3. **P1d（依赖 P1a+P1c）**：`FrameContext` 单一真源、`RenderFence`、`ContextState` 状态机、
+   readback/suspend 的显式失败传播、teardown 恰一次。
+4. **P1e**：`frame/README.md` 与边界规则入档（第 21 轮已建 README，P1 更新其依赖说明）。
+
+**P1 门禁（不满足不算完成）**：
+- 四组合签名 `43699/877901/0/6` + 全部探针/脚本绿；
+- P1 新增判据全部"注入即红、恢复即绿"并影响退出码；
+- `--contract` 的 `api-budget` 行与 §4.2.3 账本一致；
+- `check_docs_numbers.ps1` 与 `check_layering.ps1`（新增）均 exit 0。
+
+**P0 复跑命令（本机已验证）**：
+
+```bat
+build-vs\bin\rhi_probe.exe --scene
+build-vs\bin\rhi_probe.exe --scene --render-mode threaded
+build-vs\bin\rhi_probe.exe --scene --backend vulkan
+build-vs\bin\rhi_probe.exe --scene --render-mode threaded --backend vulkan
+build-vs\bin\rhi_probe.exe --backend-probe
+build-vs\bin\rhi_probe.exe --test-all
+powershell -File scripts\check_docs_numbers.ps1 -Probe build-vs\bin\rhi_probe.exe -CheckScene
+```
+
+### 4.2b 历史记录（2026-09–10-07 的 T5/R2 判断，保留）
 
 `T0`–`T5` 全部完成，`Threaded` 模式现在**真的跑在第二条线程上**：
 
@@ -263,23 +327,26 @@ T0 ✅ 线程原语 → T1 ✅ 归属断言 → T2 ✅ 模式
 
 | 文档 | 管什么 |
 |---|---|
-| **`roadmap.md`**（本文） | **下一步做什么、各编号是什么关系** |
+| **`roadmap.md`**（本文） | **当前阶段与下一步、各编号是什么关系** |
+| **`engine-architecture-blueprint.md`** | **目标体系的唯一真源**：七层架构、全局不变量、子系统设计、**P0–P6 阶段定义**、UE 对照、待决策项。**不含"下一步"**（下一步只在本文件 §4.2） |
 | `rendering-pipeline-design.md` | RHI 与渲染管线的设计决策 + M0–M7 定义 |
 | `renderer-layer-proposal.md` | `renderer/` 层接口 + R1–R4 |
 | `material-abstraction-layers.md` | **材质上层封装的判据**：UE/Unity 那四层各在为谁解决什么、何时该加。**不含进度** —— 排期只在本文件 |
 | `architecture-defect-registry.md` | **"引擎还有哪些已知缺陷"的唯一真源**（2026-10 四维审计的产出 + 验证纪律 + "查过确认干净"的清单）。**不含排期** |
+| `architecture-refactor-plan.md` | **技术债台账 + 历史轮次记录**（第 1–22 轮）。**不是排期**：它不声明"下一步" |
 | `render-thread-design.md` | 专职渲染线程的设计 + T0–T5 |
 | `ue-critique-and-our-roadmap.md` | UE 的批评 → 我们的 L1–L3 长期方向 |
 | `ue-and-modern-api-correspondence.md` | UE 概念与现代图形 API 的对照 |
-| `rhi-backend-neutrality-audit.md` | 后端中立性审计（1596 行） |
+| `rhi-backend-neutrality-audit.md` | 后端中立性审计（3,338 行 / 54 条编号缺陷） |
 | `known-issue-*.md` | 已解决的坑（含根因与定位过程） |
 | `M2-getting-started.md` | ⚠️ **历史文档**（M2 开工指南，已完成）。保留 §2–§3 的 D3D12 陷阱与 §5 黑屏决策树 |
 | `research/` | 外部资料笔记（非本仓库的设计） |
 | `../README.md`（仓库根） | 构建、可执行文件、验证命令、文档索引 |
 | `../engine/source/runtime/render/README.md` | 渲染层阅读指南：分层、依赖方向、文件速查 |
+| `../engine/source/runtime/frame/README.md` | 帧同步层阅读指南（FramePacket/队列/依赖方向） |
 | `../engine/shader/README.md` | 着色器目录与**寄存器空间约定** |
 | `../engine/cmake/README.md` | 边界检查的规则与"检查在骗人"清单 |
-| `../theforge-research/` | ⚠️ **位置可疑** —— 它是外部调研笔记，却住在 `docs/` 之外。见 §6.1 |
+| `../theforge-research/` | ⚠️ **位置可疑** —— 它是外部调研笔记，却住在 `docs/` 之外。见 §6.2 |
 
 ---
 
@@ -312,6 +379,8 @@ T0 ✅ 线程原语 → T1 ✅ 归属断言 → T2 ✅ 模式
 1. **完成一步 → 改 §3 的表**，同时在那一线的文档里把该步标记 ✅。
 2. **发现新依赖 → 加进 §4.1 的图**。
 3. **"下一步"只在 §4.2 出现。** 任何文档里出现这个词，只能是指向本文的链接。
+   **体系阶段（P0–P6）只在 `engine-architecture-blueprint.md` §8 定义**；
+   本文 §4.2 只记录"当前处于哪个阶段、下一步是什么"，**不复述阶段内容**。
 4. **按里程碑的状态表只有两处是权威**：本文 §3 与
    `rendering-pipeline-design.md` §4。其余文件里的状态表必须
    (a) 明确标成**摘要**并链接到那两处，(b) **不含"下一步"**，

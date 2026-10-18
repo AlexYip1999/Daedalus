@@ -126,19 +126,16 @@ public:
     // 这条判据退化成"函数被调过"。
     bool HandleWindowResize();
 
-    // 把 `HandleWindowResize` 记下的意图真正执行（D15，Threaded 用）。
-    //
-    // 【它由消费侧调用，也就是 `RenderOnce` 里】—— 那里跑在渲染线程上，
-    // 正是设备的归属线程，而且不在任何命令列表的生命周期内。
-    // `Immediate` 下它永远返回 false（没有待生效的意图，那里是当场做的）。
-    bool ApplyPendingResize();
-
     // 尺寸变化的执行回调（D15）。**静态**，理由与其它回调一样：
     // `EngineRenderContext` 不能持有场景的类型。
     //
     // 【它由 `RenderOnce` 的开头调用，不是由 `after_pass`】那个位置是
     // 实测选出来的 —— 两条约束（设备归属线程 / 不在命令列表生命周期内）
     // 同时满足的地方只有它。见实现处的记录。
+    //
+    // 【P0-A3：`ApplyPendingResize()` 已删】它全仓库零调用点，而且
+    // 注释还声称"Threaded 走它" —— 实际走的是本回调（见 N6）。
+    // 零调用点 + 注释与实现相反，是 D18 那一类"注释教错规则"。
     static void OnRequestedResize(uint32_t width, uint32_t height, void* user);
     void OnRequestedResizeImpl(uint32_t width, uint32_t height);
 
@@ -162,6 +159,16 @@ public:
     const Daedalus::Renderer::Renderer* GetRenderer() const
     {
         return m_render.GetRenderer();
+    }
+
+    // 当前相机的宽高比（P0-A3：验收用）。
+    //
+    // 【为什么需要它】resize 之后投影矩阵是否真的跟着变，原来没有任何
+    // 可观测的判据 —— 而 `aspect` 是"投影用的是哪个宽高比"的唯一事实。
+    // 探针拿它和回读尺寸算出的宽高比对，就能抓住"窗口变了、投影没变"。
+    float GetCameraAspect() const
+    {
+        return m_camera.GetAspect();
     }
 
     const char* GetLastError() const
@@ -222,8 +229,8 @@ private:
         const Daedalus::Renderer::EngineRenderContext::SetupContext& setup);
 
     // 真正执行一次重建。**必须在设备的归属线程上调用** ——
-    // `HandleWindowResize`（Immediate）与 `ApplyPendingResize`（Threaded）
-    // 都走这里，于是两个模式不可能分叉出两份顺序。
+    // `HandleWindowResize`（Immediate 当场调用）与 `OnRequestedResizeImpl`
+    // （Threaded 经帧包回调）都走这里，于是两个模式不可能分叉出两份顺序。
     bool ApplyResize(uint32_t width, uint32_t height);
 
     // 物体的世界矩阵。**纯数学，不碰设备** ——
@@ -354,10 +361,26 @@ private:
     //   Vulkan：`[thread] MISUSE: GetCurrentBackBuffer ran on thread 1,
     //            but this device is owned by thread 2`
     //
-    // 所以 Threaded 下这两个值被写进 `FramePacket`（见那里的
-    // `requested_width/height`），由消费侧在渲染线程上执行。
+    // ── 【P0-A3：resize 意图只由生产方拥有】────────────────────────
+    //
+    // 【原来的两个问题】
+    // ① `m_pending_*` 生产方写、消费方清 —— Threaded 下是**未经同步的
+    //    跨线程读写**（N2），症状是偶发漏/重复一次 resize 请求；
+    // ② 生产方用 `m_desc.width/height` 判断"尺寸变了吗"，而 `m_desc`
+    //    又被消费方在 `ApplyResize` 里写 —— 同一个竞争的另一半。
+    //
+    // 【现在的所有权】意图只由生产方读写：`HandleWindowResize` 写、
+    // `OnBuildPacketImpl` 拷进帧包后清零，消费方**从不碰它**。
+    // "上次看到的窗口尺寸"同理只由生产方维护（`m_window_width/height`），
+    // 不再读 `m_desc`。消费方只写 `m_desc`（它自己的实际尺寸记账）。
+    //
+    // 【为什么不直接把意图写进 packet 对象】生产方拿不到"下一帧要用的
+    // 那个包"——包在队列里，直到 RenderFrame 才取。所以这里需要一个
+    // 生产侧自己的暂存格；关键不是"存在哪"，而是**只有一个线程碰它**。
     uint32_t m_pending_width{0};
     uint32_t m_pending_height{0};
+    uint32_t m_window_width{0};
+    uint32_t m_window_height{0};
 
     const char* m_last_error{"none"};
     bool m_scene_ready{false};
