@@ -39,7 +39,7 @@ namespace
 // 600 帧 × (1/200) s = 3.0 s，此时 6 种颜色都可见（断言阈值 4，留有余量）。
 // 改成 1/60 会让 t = 10.0 s，可见颜色恰好是 4 —— 断言零余量，
 // 动画稍改就翻红，而那种翻红指向的是阈值而不是被测的东西。
-constexpr uint32_t kFrames = 600;
+// P6: default frame budget lives at the call site (--scene-frames); this\n// constant is gone so there is only one source of truth.
 
 // 【为什么本文件不再 include probe/probe_common.hpp】
 //
@@ -71,6 +71,8 @@ int RunScene(const char* shader_output_dir,
              uint32_t resize_at_frame,
              uint32_t resize_to_width,
              uint32_t resize_to_height,
+             // P6：帧数（默认 600；fast tier 可传更小值，默认路径的像素基线不变）
+             uint32_t frames,
              // P4b / D19：非空 = 从 glTF 实例列表创建场景；
              // asset_probe=true 时只跑资产相关判据（不套硬编码场景的 KPI）。
              const char* gltf_path,
@@ -166,7 +168,7 @@ int RunScene(const char* shader_output_dir,
             std::fflush(stdout);
         }
 
-        if (!unbounded && frame >= kFrames)
+        if (!unbounded && frame >= frames)
         {
             break;
         }

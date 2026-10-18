@@ -120,6 +120,7 @@ int RunScene(const char* shader_output_dir,
              uint32_t resize_at_frame,
              uint32_t resize_to_width,
              uint32_t resize_to_height,
+             uint32_t frames,  // P6: fast tiers use a shorter budget; default 600
              // P4b：非空 = 从 glTF 实例列表创建场景；asset_probe=true 走资产判据
              const char* gltf_path,
              bool asset_probe);  // probe/scene.cpp
@@ -876,6 +877,10 @@ int RunSelfTest()
 // 置位这件事是数据驱动的，不是代码驱动的。
 // ═════════════════════════════════════════════════════════════════════
 
+// P6a falsifiability hook: skip one sub-check in --unit-probe (default off).
+// With it on, `subchecks` is 2 instead of 3 and the count assertion fails -> exit 1.
+constexpr bool kInjectUnitProbeSkipCheck = false;
+
 struct ProbeOptions
 {
     // 纯布尔开关
@@ -902,6 +907,7 @@ struct ProbeOptions
     bool swapchain_probe{false};
     bool backend_probe{false};
     bool contract{false};
+    bool unit_probe{false};
     bool thread_probe{false};
     bool affinity_probe{false};
     bool help_probe{false};
@@ -935,6 +941,10 @@ struct ProbeOptions
     uint32_t scene_resize_at{300};
     uint32_t scene_resize_width{0};
     uint32_t scene_resize_height{0};
+    // P6: scene frame budget. Default 600 keeps the pixel baseline identical;
+    // --scene-frames lets fast local/CI tiers run a shorter smoke.
+    uint32_t scene_frames{600};
+    bool scene_frames_given{false};
 
     // 【只留一个"给过没有"的标志】尺寸是这个开关的**必填参数**：
     // 只想改尺寸而不说改成多大，没有任何合理语义。
@@ -960,6 +970,7 @@ enum class FlagId : uint8_t
     SceneResizeAt,  // 必填帧号
     SceneResizeWidth,  // 必填像素宽
     SceneResizeHeight,  // 必填像素高
+    SceneFrames,  // P6：必填帧数（默认 600，fast tier 用）
     SceneShaderExtension,  // 必填扩展名（P1c/C6 注入用）
     SceneGltf,  // P4b：必填 .gltf 路径（实例列表代替硬编码场景）
 };
@@ -1087,6 +1098,17 @@ constexpr FlagDoc kFlagDocs[] = {    {"--contract",
      &ProbeOptions::input_probe,
      FlagId::None,
      true},
+    // P6a: aggregate headless entry. Not a "check" itself (is_check=false):
+    // test-all keeps its own table; this composes the pure-CPU checks into
+    // one exit code for CI, in one process.
+    {"--unit-probe",
+     nullptr,
+     nullptr,
+     "P6a: aggregate headless checks (contract + input state machine + glTF content)\n"
+     "(one process, one exit code; designed for CI without a GPU)",
+     &ProbeOptions::unit_probe,
+     FlagId::None,
+     false},
     // ── 【P4b：场景从 glTF 实例列表生成（默认仍硬编码）】──────────
     {"--scene-gltf",
      nullptr,
@@ -1095,6 +1117,14 @@ constexpr FlagDoc kFlagDocs[] = {    {"--contract",
      "(TRS + persistent_id; the default scene stays hardcoded)",
      &ProbeOptions::scene_gltf_given,
      FlagId::SceneGltf},
+    // P6: shorter scene run for fast local/CI checks. Default is still 600
+    // frames, so pixel baselines and the four-combo signature do not move.
+    {"--scene-frames",
+     nullptr,
+     " <n>",
+     "P6: frames to render for --scene / --scene-asset-probe (default 600; fast tier uses 120)",
+     &ProbeOptions::scene_frames_given,
+     FlagId::SceneFrames},
     {"--scene-asset-probe",
      nullptr,
      nullptr,
@@ -1439,6 +1469,27 @@ bool ParseProbeArgs(
                 ++i;
                 break;
 
+            case FlagId::SceneFrames:
+            {
+                // P6: positive integer, parsed with a plain strtoul; malformed
+                // values are an error rather than a silent default.
+                if (i + 1 >= argc)
+                {
+                    std::snprintf(err, err_size, "--scene-frames needs a value");
+                    return false;
+                }
+                char* end = nullptr;
+                const unsigned long value = std::strtoul(argv[i + 1], &end, 10);
+                if (end == argv[i + 1] || *end != '\0' || value == 0 || value > 100000)
+                {
+                    std::snprintf(err, err_size, "--scene-frames must be a positive integer");
+                    return false;
+                }
+                out.scene_frames = static_cast<uint32_t>(value);
+                ++i;
+                break;
+            }
+
             case FlagId::SceneGltf:
                 // P4b：路径是必填值。**不在这里校验文件是否存在** ——
                 // 那属于场景初始化的职责，而 `--scene` 的失败路径
@@ -1564,6 +1615,9 @@ int RunHelpProbe()
             {
                 // 只验解析器接受一个路径值；文件是否存在不归解析器管。
                 value = "x.gltf";
+            }            else if (doc.id == FlagId::SceneFrames)
+            {
+                value = "120";
             }
             else if (doc.id == FlagId::SceneResizeAt || doc.id == FlagId::SceneResizeWidth ||
                      doc.id == FlagId::SceneResizeHeight)
@@ -1822,6 +1876,41 @@ int main(int argc, char* argv[])
         return Daedalus::Probe::RunTestAll(argv[0], include_vulkan, CountCheckFlags());
     }
 
+    if (opts.unit_probe)
+    {
+        // P6a: one process, three pure-CPU checks, one exit code.
+        // CI without a GPU should be able to run the whole headless layer with
+        // one command; separate processes (like --test-all) would hide partial
+        // failures behind a spawn layer.
+        uint32_t ran = 0;
+        uint32_t failed = 0;
+        auto run = [&ran, &failed](int code)
+        {
+            ++ran;
+            if (code != 0)
+            {
+                ++failed;
+            }
+        };
+
+        if constexpr (!kInjectUnitProbeSkipCheck)
+        {
+            run(Daedalus::Render::RunContractTest());
+        }
+        run(Daedalus::Render::RunInputProbe());
+        run(Daedalus::Render::RunContentProbe(Daedalus_ASSET_DIR));
+
+        // The count itself is a check: a silently skipped sub-check must not
+        // look like a pass (the project lesson: "a check that never fails").
+        const bool count_ok = (ran == 3);
+        const bool ok = (failed == 0) && count_ok;
+        std::printf("DAEDALUS_RESULT schema=1 check=unit-probe ok=%d subchecks=%u failed=%u\n",
+                    ok ? 1 : 0,
+                    static_cast<unsigned>(ran),
+                    static_cast<unsigned>(failed));
+        return ok ? 0 : 1;
+    }
+
     if (opts.contract)
     {
         // 抽象契约：不需要 GPU，纯接口性质检查。
@@ -1952,6 +2041,7 @@ int main(int argc, char* argv[])
                                           opts.scene_resize_at,
                                           opts.scene_resize_width,
                                           opts.scene_resize_height,
+                                          opts.scene_frames,
                                           opts.scene_gltf_path,
                                           // 【P4b：给了资产路径就走资产判据】
                                           // `--scene --scene-gltf <path>` 是给人看的
@@ -1978,6 +2068,7 @@ int main(int argc, char* argv[])
                                           use_vulkan ? "PSMain" : "main",
                                           0,
                                           0,
+                                          opts.scene_frames,
                                           0,
                                           Daedalus_ASSET_DIR "/minimal.gltf",
                                           true);

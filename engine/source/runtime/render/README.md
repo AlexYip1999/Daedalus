@@ -617,7 +617,7 @@ build\bin\rhi_probe.exe --scene 8        :: 改成 8x8 = 64 物体
 `--help-probe` 会自检那张表与解析器一致）。这里是常用的几条：
 
 ```bat
-build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 27 个长选项 / 28 拼写，以 --help-probe 为准）
+build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 29 个长选项 / 30 拼写，以 --help-probe 为准）
 build\bin\rhi_probe.exe --contract             :: 抽象契约，不需要 GPU
 build\bin\rhi_probe.exe --thread-probe         :: core/thread，不需要 GPU
 build\bin\rhi_probe.exe --help-probe           :: 开关表自检，不需要 GPU

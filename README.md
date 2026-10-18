@@ -95,7 +95,7 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 
 | 程序 | 用途 |
 |---|---|
-| `rhi_probe.exe` | **验收总入口**。开关见 `--help`（2026-10-17 快照：**27 个长选项 / 28 个拼写**，以 `--help-probe` 输出为准）：抽象契约、线程原语、渲染探针、误用自检。前三个不需要 GPU |
+| `rhi_probe.exe` | **验收总入口**。开关见 `--help`（2026-10-17 快照：**29 个长选项 / 30 个拼写**，以 `--help-probe` 输出为准）：抽象契约、线程原语、渲染探针、误用自检。前三个不需要 GPU |
 | `rhi_clear.exe` | **M2 的交付物**：真实交换链上跑 1000 帧、清屏色随时间变化、干净退出 |
 | `glfwTest.exe` | 窗口系统 + 引擎主循环 |
 | `hwnd_probe.exe` | 窗口句柄验证（交换链接不上时第一个该排除的事） |
@@ -135,6 +135,7 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 build\bin\rhi_probe.exe --contract             :: RHI 抽象契约（71 条 + api-budget）
 build\bin\rhi_probe.exe --thread-probe         :: core/thread 线程 id 原语
 build\bin\rhi_probe.exe --input-probe          :: P5a/D16：输入帧快照状态机（headless）
+build\bin\rhi_probe.exe --unit-probe           :: P6a：headless 聚合（契约+输入+内容，单进程单退出码）
 build\bin\rhi_probe.exe --content-probe        :: P4/D19：glTF 最小子集解析（正/反向判据）
 build\bin\rhi_probe.exe --help-probe           :: 开关表与解析器一致性自检
 
@@ -153,7 +154,7 @@ build\bin\rhi_probe.exe --backend-probe        :: M5：两个后端逐字段对�
 build\bin\rhi_probe.exe --format-probe         :: 非 4 字节格式的字节数往返
 
 build\bin\rhi_probe.exe --selftest             :: 误用检测（含 Renderer 的 pass 未关闭）
-build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 27 个长选项 / 28 拼写；由一张表生成，以 --help-probe 为准）
+build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快照 29 个长选项 / 30 拼写；由一张表生成，以 --help-probe 为准）
 ```
 
 **自动化的两个脚本：**
@@ -162,6 +163,17 @@ build\bin\rhi_probe.exe --help                 :: 全部开关（2026-10-17 快�
 powershell -File engine\test\run_selftest.ps1 -Probe build\bin\rhi_probe.exe
 powershell -File engine\test\run_m2_acceptance.ps1 ^
     -ClearExe build\bin\rhi_clear.exe -ProbeExe build\bin\rhi_probe.exe
+
+:: P6: one CI entry point with three tiers (measured on this machine):
+::   -Tier fast     ~7 s   headless + probes + one short scene smoke (no baseline change)
+::   -Tier standard ~18 s  + build-time boundary/layering + test-all D3D12 (default)
+::   -Tier full     ~107 s + Vulkan test-all + acceptance (nightly / before merge)
+powershell -File scripts\run_ci.ps1 -Tier fast
+powershell -File scripts\run_ci.ps1 -Tier standard -SkipBuild
+powershell -File scripts\run_ci.ps1 -Tier full
+
+:: P6: --scene-frames shortens the scene smoke without moving the stored baseline
+:: (default is still 600 frames; only fast-tier invocations pass 120).
 ```
 
 `build_win.bat` 会在构建后自动跑**第一条**（外加默认探针路径）。第二条是
@@ -173,6 +185,8 @@ powershell -File engine\test\run_m2_acceptance.ps1 ^
 > 以 `run_m2_acceptance.ps1` 的实测输出为准 —— 仓库文档里出现的 "99 OK" 一类数字是
 > 历史快照，不代表当前必须一致。2026-10-17 基线实测为 97 OK / 2 FAIL（Vulkan 校验层相关），
 > 记录见 `build/review-2026-10-17/baseline.md`。
+
+> 收口记录：[`docs/p6-closure.md`](docs/p6-closure.md)；P0–P6 完成度核对：[`docs/p0-p6-completion-audit.md`](docs/p0-p6-completion-audit.md)。
 
 **改动帧生命周期后一定要跑 `run_selftest.ps1`** —— 它的负向断言专门检测
 「错误处理路径把设备搞坏」这类只在误用后才暴露的问题（现在共 16 条断言，

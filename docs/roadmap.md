@@ -120,6 +120,8 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 | **P4b** | `--scene` 接入 glTF 实例列表：`SceneDesc.gltf_path`（nullptr = 默认硬编码）；`SceneObject` 增加 `index_count/persistent_id/TRS/use_static_transform`；`math.hpp` 新增 `MakeTRS`（四元数 TRS，行向量约定，旧路径逐位不变）；资产加载器错误显式传播；`--scene-gltf <path>` 手动入口 + `--scene-asset-probe` 独立 GPU 探针（资产模式断言：object 数=节点×primitive、draws=实例×passes、回读可见、aspect） | **抓到一个真实缺陷并修**：资产分支最初 `return CreateObjectsFromGltf` 提前返回，跳过了函数尾部"每帧常量 CB + set 0 bind group"创建 —— 统计全正常（draws=32/passes=2/distinct=3）但整屏只有清屏色（`view_proj` 是垃圾、几何被裁光）；改为两内容路径汇合到同一尾部初始化。修复后两后端 `scene-asset ok=1 objects=2 geometry=128272` 逐字节一致；默认 `--scene` 签名仍 `43688/877901/0/6`；注入 `kInjectSkipAssetNode` → 数量断言 FAIL + exit=1；缺文件 → `cannot open file` + exit=1；长选项 24→26/拼写 25→27、test-all 15/23→16/25 同步 | 未提交（2026-10-17） |
 | **P5a** | 输入帧快照状态机（纯 CPU）：`frame/input_snapshot.hpp`（不可变快照：pressed/released 边沿、鼠标位移/滚轮、失焦标记）+ `input/input_system.{hpp,cpp}`（事件环 + 帧号严格 +1 + 失焦清 held + 队列溢出丢最旧并计数）；新增 headless `--input-probe`（30 条 Step） | 两注入必红：`kInjectStaleSnapshot`（快照不前进）→ 帧号/边沿断言 FAIL + exit=1；`kInjectFocusLostKeepsKeys`（失焦不清 held）→ 失焦断言 FAIL + exit=1；恢复 exit=0。计数：公共层 33→36（含新增 `input/` 边界扫描覆盖）、探针层 15→16、长选项 26→27/拼写 27→28、test-all 16/25→17/26 全部 baseline/docs 同步 | 未提交（2026-10-17） |
 | **P5b** | 窗口/输入归属反转（D16 甲收尾）：`frame/engine_runtime_context.hpp` 取代 `context/engine_context.hpp`（内容只收 `void* native_window` + 实际尺寸 + 输入快照）；`Engine` 创建/拥有/销毁 `WindowSystem` + `InputSystem`，新增 `Tick()`/`ShouldClose()`/`RequestWindowResize()`；resize 收成**单一意图通道**（宿主比较实际尺寸 → `OnResizeIntent`，内容不再问窗口）；`SceneContext` 删除窗口创建/查询；探针循环改用 `Engine::Tick` | **layering 待迁移边 0 条**（`scene -> host` 消失，allowlist 清零且"消失必须失败"守卫保留）；默认签名不变 `43688/877901/0/6`；resize 800x450 两模式 `17065/342930` 不变；新增判据"resize 意图必须到达回读尺寸"；注入 `kInjectDropResizeIntent` → `the requested resize reached the readback buffer` FAILED + exit=1（geometry 仍 43688），恢复 exit=0；边界公共层 36→37、docs/registry 同步（D16/D17/D19 结案） | 未提交（2026-10-17） |
+| **P6a** | 工程化入口：`--unit-probe`（单进程聚合 headless：契约 + 输入状态机 + glTF 内容，单退出码，`subchecks` 计数本身是判据）；`scripts/run_ci.ps1`（5 相位：docs/headless/build/gpu/acceptance；每个子进程有超时，超时=124；`-HeadlessOnly` 无 GPU 可跑；boundary 期望计数从 `baseline.json` 读取，不手写） | `--unit-probe` 两注入：`kInjectUnitProbeSkipCheck` → `subchecks=2` + exit=1，恢复 exit=0；`run_ci.ps1 -HeadlessOnly` PASS；长选项 27→28/拼写 28→29，baseline/docs 同步 | 未提交（2026-10-17） |
+| **P6b** | acceptance 收口：脚本内注入 **22 条** `[acceptance-phase]` 机器可读标记（纯增量、不改控制流）；CI 在 acceptance 失败/结束时报告 `phases reached: N (last: ...)`，把巨石失败定位到段；`docs/p6-closure.md` 记录未做项（acceptance 物理拆分 / 后端 target 拆分按 D4=乙 / C2 可选）与理由；`docs/p0-p6-completion-audit.md` 做 P0–P6 逐阶段证据核对 + 注入矩阵 + 已知未做项 | acceptance 完整运行仍 97 OK / 2 已知环境 FAIL，22 相位标记齐全（last=`6_no_live_resources_leaked_at_shutdown`）；CI 相位报告生效；四组合/全探针/构建期检查不变；docs 收口文件入档 | 未提交（2026-10-17） |
 
 > **T3 落地时发现两条设计文档没预料到的事**（都写进 `render-thread-design.md` §5.0f）：
 >
@@ -226,7 +228,11 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 > `--scene-asset-probe`；默认仍硬编码）✅。**P4 完成**。
 > **P5**：P5a（输入帧快照状态机 + headless `--input-probe`）✅；
 > P5b（Engine 拥有窗口/输入 + resize 单一意图通道 + 待迁移边清零）✅。
-> **P5 完成**。下一步 P6（工程化收口）。
+> **P5 完成**。
+> **P6**：P6a（`--unit-probe` headless 聚合 + `scripts/run_ci.ps1`）✅；
+> P6b（acceptance 22 相位标记 + CI 失败定位 + 未做项取舍入档）✅。
+> **P6 完成，P0–P6 全部完成**；完成度核对见 `docs/p0-p6-completion-audit.md`，
+> P6 收口记录见 `docs/p6-closure.md`。
 
 1. **P1a Frame 层拆分**（`runtime/frame/` 与 `renderer/` 解耦）：
    `FrameQueue<Payload, MaxReady>` 模板 + 载荷移到 `renderer/frame_packet.hpp`；
