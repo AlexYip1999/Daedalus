@@ -65,33 +65,22 @@ public:
     CountedSemaphore& operator=(const CountedSemaphore&) = delete;
 
     // 取一份信用。没有就阻塞，直到有别的线程 `Release()`。
-    void Acquire()
-    {
-        std::unique_lock<std::mutex> lock(m_mutex);
-        if (kTraceCredits)
-        {
-            std::fprintf(stderr,
-                         "[credits] ACQUIRE enter: this=%p credits=%u (will block if 0)\n",
-                         static_cast<const void*>(this),
-                         m_credits);
-            std::fflush(stderr);
-        }
-        m_condition.wait(lock,
-                         [this]
-                         {
-                             return m_credits > 0;
-                         });
-        --m_credits;
-        if (kTraceCredits)
-        {
-            std::fprintf(stderr,
-                         "[credits] ACQUIRE ok:    this=%p credits_now=%u\n",
-                         static_cast<const void*>(this),
-                         m_credits);
-            std::fflush(stderr);
-        }
-    }
-
+    // ── 【第 22 轮：`Acquire()` 删掉了 —— 死代码 + 无超时等待】──────
+    //
+    // 【为什么删】它零调用点。第 16 轮把 `FramePacketQueue` 换成**显式状态机**
+    // 之后，生产者的等待谓词变成了"这一块是 Free"，**不再用信用计数** ——
+    // 于是 `Acquire()` 就没有调用点了。
+    //
+    // 而它的实现是 `m_condition.wait(lock, pred)` —— **无超时**，
+    // 也就是"永远等下去"。**D24 ② 那个缺陷里，主线程正是永久停在这里**，
+    // 而它无法报告自己为什么停（当时只能靠 cdb 附加取栈才定位到）。
+    //
+    // 【为什么不留着并加超时】死代码 + 永久等待是最糟的组合：将来有人
+    // 用它，就继承了一个无法报告自己的调用。删掉之后，"生产者怎么等"
+    // 这个问题只剩一个答案 —— `frame_packet.hpp` 里那个带状态的谓词。
+    //
+    // 【`Release()` 为什么留着】`FramePacketQueue` 仍在调用它
+    // （`m_slot_credits` 现在退化成一份诊断计数）。`Available()` 同理。
     // 还一份信用，并唤醒一个等待者。
     void Release()
     {

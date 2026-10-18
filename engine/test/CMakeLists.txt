@@ -35,7 +35,25 @@ target_link_libraries(glfwTest DaedalusRuntime)
 # 【	est_all.cpp 是 --test-all 的实现】它把全部检查跑成一次。
 # 与 rhi_probe.cpp 编进同一个可执行 —— 因为它要做的事就是**再调用自己**
 # （每个检查一个子进程，见该文件开头的说明），所以必须同在一个二进制里。
-add_executable(rhi_probe rhi_probe.cpp test_all.cpp)
+#
+# ── 【P0-a：探针源码显式列在这里，不再从 DaedalusRuntime 里"顺手拿到"】──
+#
+# 原来 `runtime/CMakeLists.txt` 的 `GLOB_RECURSE` 无条件收了
+# `render/probe/` 下的 12 个 .cpp，于是它们**同时**是产品库的成员和本目标的
+# 源文件。链接能成功只因为"静态库里已被满足的成员不会被拉取" —— 一个碰巧
+# 成立的性质（详见 runtime/CMakeLists.txt 里那段说明）。
+#
+# 现在产品库用 `list(FILTER ... EXCLUDE REGEX "/render/probe/")` 把它们排除，
+# 于是**必须在这里显式列出**。这不是为了"更啰嗦"，而是为了让
+# "测试代码属于谁"变成一个**写在构建文件里的事实**，而不是 GLOB 的副作用。
+#
+# 【为什么用 GLOB 而不是逐个列文件名】12 个文件、以后还会增减，
+# 逐个列会让"新增探针忘了加"变成一个静默失败（未解析符号，报错点很远）。
+# 这里的 GLOB 限定在一个专用目录里，所以它不会误收产品代码 ——
+# 与产品库那个 `GLOB_RECURSE` 的风险不同（那个会递归进任何新目录）。
+file(GLOB Daedalus_PROBE_SOURCES
+    "${ENGINE_ROOT_DIR}/source/runtime/render/probe/*.cpp")
+add_executable(rhi_probe rhi_probe.cpp test_all.cpp ${Daedalus_PROBE_SOURCES})
 target_include_directories(rhi_probe PRIVATE ${ENGINE_ROOT_DIR}/source)
 target_link_libraries(rhi_probe DaedalusRuntime)
 # 着色器产物目录（.dxil 所在）由运行时通过这个宏定位。

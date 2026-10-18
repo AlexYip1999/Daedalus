@@ -532,6 +532,10 @@ void EngineRenderContext::RenderThreadLoop()
             continue;
         }
         RenderOnce(*packet);
+        // 【P1：读完必须显式释放】（第 10 轮）
+        // 漏掉这一行会让那一块永远停在 Reading，症状是生产者卡住 ——
+        // 而那正是 D24 ② 的形态。见 frame_packet.hpp 里 `ReleaseSlot()` 的说明。
+        m_queue.ReleaseSlot();
         note_rendered();
     }
 
@@ -542,6 +546,7 @@ void EngineRenderContext::RenderThreadLoop()
     while (const FramePacket* packet = m_queue.TryConsume())
     {
         RenderOnce(*packet);
+        m_queue.ReleaseSlot();
         note_rendered();
     }
 

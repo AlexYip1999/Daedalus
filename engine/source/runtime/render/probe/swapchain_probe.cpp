@@ -367,14 +367,17 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
         // 而**等待时间从来不是变量**。真正的修法是"在 Present 之后再 Signal
         // 一次"，不是"等更久"。所以那条假设的后半段（"再等一等就好了"）确实
         // 被证伪了，但前半段（"Present 不受帧栅栏覆盖"）**正是答案**。
-        if (std::getenv("Daedalus_RESIZE_SLEEP") != nullptr)
-        {
-            std::fprintf(stderr,
-                         "[swapchain-probe] sleeping 1000 ms before resize "
-                         "(this experiment was already run and it does NOT fix the crash)\n");
-            std::fflush(stderr);
-            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-        }
+        //
+        // ── 【第 22 轮：`Daedalus_RESIZE_SLEEP` 那段睡眠删掉了】────────
+        //
+        // 它是一次门控的 `sleep_for(1000ms)`，而**它自己的注释就写着
+        // "这个实验已经跑过，它不修复那个崩溃"** —— 一个被证伪的实验，
+        // 留着它只会让人以为它还有用。
+        //
+        // 更要紧的是它属于**同一类东西**：靠"停下来等一会儿"去观察
+        // 时序问题的遗留。第 18 轮之后这类问题有更好的手段
+        // （`WaitCount` / `WaitMicros` / `FramesBehind` 是可查询的量），
+        // 不需要停下进程。
 
         // 【用 1024x576 而不是 800x450】
         // 默认路径上渲染之前已经 resize 到 800x450 了；这里再用同一个尺寸

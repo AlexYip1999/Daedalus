@@ -235,15 +235,25 @@ int RunSuspendShutdownProbe()
         //     AvailableSlotCredits() + (Published - Consumed) == 2
         // Available 是 0 而 Published 是 2、Consumed 是 0 → 消费者一个都没消费
         // Available 是 0 而 Consumed 不是 0 → 还信用的那一侧算错了
-        if (i == 2 && std::getenv("Daedalus_HOLD_FOR_DEBUGGER") != nullptr)
-        {
-            std::fprintf(stderr,
-                         "[suspend-shutdown-probe] HOLDING 600 s at i=%d (credits should be "
-                         "exhausted by now) -- attach a debugger and read the invariant\n",
-                         i);
-            std::fflush(stderr);
-            std::this_thread::sleep_for(std::chrono::seconds(600));
-        }
+        // ── 【第 22 轮：这个"HOLD 600 秒"删掉了】────────────────────
+        //
+        // 【它原来是干什么的】`Daedalus_HOLD_FOR_DEBUGGER=1` 时在第 2 次
+        // `RenderFrame` 之后停住 600 秒，留一个窗口给 cdb 附加、读那一组
+        // 诊断值（`AvailableSlotCredits()` / `Published` / `Consumed`）。
+        //
+        // 【为什么删掉】
+        //   1. **它是一次 600 秒的挂起** —— 正是要消灭的那一类操作。
+        //      忘了设环境变量就跑，或者设了之后忘了有人在等，进程就挂在那里。
+        //   2. **它要读的那组值已经不需要这样读**：第 18 轮加了可观测性
+        //      （`WaitCount` / `WaitMicros` / `FramesBehind`），
+        //      第 21 轮加了 `kInjectSlotInvariantViolation` ——
+        //      诊断一条不变的属性不再需要"停下来用调试器读内存"。
+        //   3. 它依赖的信用机制**已经不在生产路径上**（第 16 轮换成显式状态机），
+        //      所以那段注释里说的"信用 2 → 1 → 0"也不再是当前的行为。
+        //
+        // 【如果将来又需要这种窗口】正确的形状是**有界的**：
+        // `sleep_for(2s)` 加一个能在关停时被打断的条件变量，
+        // 而不是一个裸的 600 秒。
         PROBE_TRACE("[trace] RenderFrame(%d) ...\n", i);
         context.RenderFrame();
         PROBE_TRACE("[trace] RenderFrame(%d) done\n", i);

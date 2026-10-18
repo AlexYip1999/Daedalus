@@ -204,6 +204,26 @@ if (Test-Path $rendererDir) {
     $candidates += Get-ChildItem -Path $rendererDir -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inl'
 }
 
+# frame/ —— 第 21 轮从 render/renderer/ 提出来的那一层。
+#
+# WHY THIS IS NOT OPTIONAL:
+# `frame_packet.{hpp,cpp}` 原来住在 render/renderer/ 下，所以被上面那行
+# 覆盖着。第 21 轮把它移到 runtime/frame/ —— 移动之后
+# **它就不在任何检查范围内了**：实测公共层文件数从 27 掉到 25。
+#
+# 一个"因为搬家而掉出检查范围"的文件，与一个从未被检查过的文件，
+# 后果完全一样 —— 而那正是 D10 那个缺陷的形状（scene/ 与 resource/
+# 当时也没在列表里，于是 35 个被检查、4 个被静默跳过）。
+#
+# 所以：**移动文件时必须同步移动它的检查覆盖范围**，并且目录找不到时
+# 要**说出来**，而不是静默跳过。
+$frameDir = Join-Path (Join-Path $RenderDir '..') 'frame'
+if (Test-Path $frameDir) {
+    $candidates += Get-ChildItem -Path $frameDir -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inl'
+} else {
+    Write-Host "[boundary] WARNING: frame/ not found at $frameDir -- its files are NOT checked."
+}
+
 # scene/ and resource/ belong on this list too.
 #
 # WHY THEY WERE MISSING (and why that mattered):

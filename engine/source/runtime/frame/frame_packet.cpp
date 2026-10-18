@@ -1,4 +1,4 @@
-#include "runtime/render/renderer/frame_packet.hpp"
+#include "runtime/frame/frame_packet.hpp"
 
 #include <cstdio>
 
@@ -8,6 +8,168 @@ namespace Daedalus::Renderer
 size_t FramePacketQueue::PacketBytes()
 {
     return sizeof(FramePacket);
+}
+
+// ── 【第 21 轮：不变式的可证伪开关 —— 编译期常量，**不是**环境变量】──
+//
+// 【为什么必须是编译期的】环境变量门控会碰环境块（有锁），**门控本身会
+// 扰动时序** —— 本项目实测过：同一份二进制，开了 `Daedalus_TRACE_CREDITS`
+// 之后 D24 ② 从"0/4 稳定挂"变成"4/4 通过"。
+//
+// 【默认 false】正常运行时零成本（`if (false)` 被优化掉）。
+// 要验证不变式真的会失败：改成 true、重编、跑一次 `--scene` ——
+// 必须看到 `SLOT INVARIANT VIOLATED`。见 `CheckSlotInvariant()` 里的说明。
+constexpr bool kInjectSlotInvariantViolation = false;
+const char* SlotStateName(SlotState state)
+{
+    switch (state)
+    {
+    case SlotState::Free:      return "Free";
+    case SlotState::Producing: return "Producing";
+    case SlotState::Ready:     return "Ready";
+    case SlotState::Reading:   return "Reading";
+    }
+    return "?";
+}
+
+SlotState FramePacketQueue::GetSlotState(uint32_t slot) const
+{
+    return slot < kSlotCount ? m_slot_state[slot] : SlotState::Free;
+}
+
+uint32_t FramePacketQueue::ReadyCount() const
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < kSlotCount; ++i)
+    {
+        if (m_slot_state[i] == SlotState::Ready)
+        {
+            ++n;
+        }
+    }
+    return n;
+}
+
+uint32_t FramePacketQueue::ReadingCount() const
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < kSlotCount; ++i)
+    {
+        if (m_slot_state[i] == SlotState::Reading)
+        {
+            ++n;
+        }
+    }
+    return n;
+}
+
+// ── 【第 16 轮：四条不变式，正常运行时零输出】────────────────────────
+//
+// 【它与我 6 次失败检查的区别 —— 这是它成立的关键】
+// 那些检查比较的是**两个计数**（`has_ready` vs `published - consumed`），
+// 而计数的差异在正常交错里本来就会短暂地"看起来不对"。
+//
+// 这一个比较的是**状态的数量上界**，与"生产者领先几帧"**无关**：
+//
+//   ① 至多一块 Ready      （"等消费者取"的那一块）
+//   ② 至多一块 Reading    （消费者一次只读一块）
+//   ③ 二者不重合          ← 覆盖 D24 ② 那个形状
+//   ④ 至多一块 Producing  （生产者一次只写一块）
+//
+// 这四条在**任何**正确状态下恒成立，不存在"短暂不成立"的窗口。
+// **第 16 轮实测：它第一次触发了，并直接指出 `ready=2` / `ready=3`。**
+bool FramePacketQueue::CheckSlotInvariant(const char* where)
+{
+    uint32_t ready = 0;
+    uint32_t reading = 0;
+    uint32_t producing = 0;
+    for (uint32_t i = 0; i < kSlotCount; ++i)
+    {
+        switch (m_slot_state[i])
+        {
+        case SlotState::Ready:     ++ready; break;
+        case SlotState::Reading:   ++reading; break;
+        case SlotState::Producing: ++producing; break;
+        case SlotState::Free:      break;
+        }
+    }
+
+    // ③ 二者不重合 —— 枚举保证一块只有一个状态，所以这条查的是两个
+    //    **索引**是否指向同一块（它们各自只在对应状态存在时有效）。
+    const bool index_conflict = (ready > 0 && reading > 0) && (m_ready_index == m_reading_index);
+
+    // ── 【第 21 轮：不变式的**可证伪注入**】──────────────────────────
+    //
+    // 【为什么需要它 —— 第 20 轮那次证伪实验的教训】
+    // 我撤掉状态机的一步（`m_slot_state[taken] = SlotState::Reading`）
+    // 去验证"注入必须让它失败"。**它确实失败了 —— 但表现是卡死**，
+    // 于是实验要等超时、要手工杀进程，而且**不可重复**（不能放进回归）。
+    //
+    // 【更好的形状】给不变式一条**故意违反**它的路径，由编译期常量门控：
+    //
+    //   * 打开它 → 检查必须报出来（这就是证伪）
+    //   * 关掉它 → 零成本（`if (false)` 被优化掉），且不改变任何行为
+    //
+    // 【为什么用编译期常量而不是环境变量】本项目已经吃过两次亏：
+    // 环境变量门控会碰环境块（有锁），**门控本身会扰动时序** ——
+    // 实测同一份二进制，开了追踪 D24 ② 从 0/4 挂变成 4/4 通过。
+    //
+    // 【怎么用它】
+    //   1. 把下面改成 `true`、重编、跑一次 `--scene` —— 必须看到
+    //      `SLOT INVARIANT VIOLATED`，否则**这条检查是坏的**
+    //   2. 改回 `false`、重编 —— 正常运行时必须零输出
+    //
+    // 【它与我前 6 个假阳性检查的区别】那些是"检查本身错了"；这一个
+    // 是"检查对了，而我现在故意喂给它一个坏状态"。**注入一次就应该
+    // 触发一次** —— 不触发说明检查坏了，触发两次说明有别的 bug。
+    if (kInjectSlotInvariantViolation)
+    {
+        std::fprintf(stderr,
+                     "[frame-queue] INJECTED VIOLATION (this is the falsifiability "
+                     "hook, not a real defect): forcing ready=2 to prove the check fires\n");
+        std::fflush(stderr);
+        ready = 2;   // 人为把它推到违反
+    }
+
+    if (ready > 1 || reading > 1 || producing > 1 || index_conflict)
+    {
+        std::fprintf(stderr,
+                     "[frame-queue] SLOT INVARIANT VIOLATED (%s): ready=%u reading=%u producing=%u "
+                     "states=[%s,%s,%s] ready_idx=%u reading_idx=%u produce_idx=%u "
+                     "published=%llu consumed=%llu\n",
+                     where != nullptr ? where : "?",
+                     ready,
+                     reading,
+                     producing,
+                     SlotStateName(m_slot_state[0]),
+                     SlotStateName(m_slot_state[1]),
+                     SlotStateName(m_slot_state[2]),
+                     m_ready_index,
+                     m_reading_index,
+                     m_produce_index,
+                     static_cast<unsigned long long>(m_published.load()),
+                     static_cast<unsigned long long>(m_consumed.load()));
+        std::fflush(stderr);
+        return false;
+    }
+    return true;
+}
+
+uint32_t FramePacketQueue::FramesBehind() const
+{
+    const uint64_t published = m_published.load(std::memory_order_acquire);
+    const uint64_t consumed = m_consumed.load(std::memory_order_acquire);
+    return published > consumed ? static_cast<uint32_t>(published - consumed) : 0;
+}
+
+uint64_t FramePacketQueue::WaitMicros() const
+{
+    return m_wait_micros;
+}
+
+uint64_t FramePacketQueue::WaitCount() const
+{
+    return m_wait_count;
 }
 
 bool FramePacketQueue::Initialize()
@@ -24,7 +186,7 @@ bool FramePacketQueue::Initialize()
     // 这不是"每帧分配"：整个进程生命周期里只在这里分配一次。
     // 设计要避免的是**跨线程的每帧分配**，那会让"谁拥有这块内存"
     // 变成一个每帧都要回答的问题。
-    m_packets = std::make_unique<FramePacket[]>(2);
+    m_packets = std::make_unique<FramePacket[]>(kSlotCount);
     if (m_packets == nullptr)
     {
         std::fprintf(stderr,
@@ -35,9 +197,19 @@ bool FramePacketQueue::Initialize()
 
     m_produce_index = 0;
     m_ready_index = 0;
+    m_reading_index = 0;
     m_has_ready = false;
     m_last_consumed_slot = 0;
     m_slot_alternations = 0;
+
+    // 【第 16 轮：三块都从 Free 开始】
+    // 开局没有任何一方持有任何一块 —— 这是 `SlotState` 的初始真值。
+    // 它取代了原来那一串"信用 / has_ready / reading[]"的组合初值 ——
+    // 而那串初值正是 D24 ② 的源头（第 9 轮实测：账目从第一次消费起漂移）。
+    for (uint32_t i = 0; i < kSlotCount; ++i)
+    {
+        m_slot_state[i] = SlotState::Free;
+    }
 
     // ── 【D24 ② 的根因：这里原来写的是 `false`】────────────────────
     //
@@ -126,7 +298,86 @@ FramePacket& FramePacketQueue::BeginProduce()
     // 它保护的是"有第二条线程且生产者跑得更快"那个情形，
     // 而那要等渲染线程真的接上（T5）才能被触发。
     // 在那之前它是**一条靠推理而不是靠断言维持的机制**。
-    m_slot_credits->Acquire();
+    // ── 【第 16–17 轮：等"这一块是 Free"**且**"没有待取的包"】────────
+    //
+    // 【为什么第一条不够 —— 这是第 16 轮实测出来的】
+    // 只查"这一块是 Free"时，生产者会把一块块都推成 `Ready`：
+    //
+    //     发帧0 → slot0 变 Ready
+    //     发帧1 → slot1 是 Free → 也变 Ready     ← 两块 Ready
+    //     发帧2 → slot2 是 Free → 也变 Ready     ← 三块 Ready
+    //
+    // 不变式当场报出来（这是 7 次尝试里第一个真正触发的检查）：
+    //
+    //     SLOT INVARIANT VIOLATED (Publish): ready=2 states=[Ready,Ready,Free]
+    //     SLOT INVARIANT VIOLATED (Publish): ready=3 states=[Ready,Ready,Ready]
+    //
+    // **正确的不变式是"至多一块 Ready"**，所以生产者必须等到待取的那一块
+    // 被取走才能发下一帧 —— 这是一条**全局**条件，不是逐槽位的。
+    //
+    // 【它与第 12b 轮那次失败的区别（值得记）】
+    // 第 12b 轮加的是"**这一块**不是待取的"（逐槽位）—— 而那个条件
+    // **允许"别处有一块待取"**，所以它挡不住"三块全 Ready"。
+    // 这里要的是"**任何一块**都不是待取的"。
+    //
+    // 【为什么它仍然不会死锁】谓词里那条全局条件在"有一块 Ready"时为假 ——
+    // 但那时**消费者有包可取**，它会取走并 `ReleaseSlot()` → 条件重新为真。
+    // 而消费者取包的谓词（`存在 Ready 的槽位`）与关闭停无冲突，
+    // 所以**两边不会同时等**：要么生产者可写，要么消费者可取。
+    //
+    // 【为什么在锁内改状态、在锁外写内容】写一块包是 336 KB，持锁写会把
+    // 消费者挡在整段时间之外。所以这里只做状态转移（`Free → Producing`），
+    // 写完由 `Publish()` 再持锁推到 `Ready`。
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+
+        // ── 【第 18 轮：把"等"变成一个可观测的量】────────────────────
+        //
+        // 【对标 UE 的 `FRenderCommandFence`】它除了 `Wait()` 还有
+        // `IsFenceComplete()` —— 游戏线程与渲染线程的距离是一个
+        // **可在任何地方查询**的量。而这里原来只有一个匿名条件变量：
+        // 卡住时除了取栈没有别的办法，**那正是这个缺陷花了 17 轮
+        // 才定位的直接原因**。
+        //
+        // 【为什么记"累计"而不是"当前是否在等"】布尔只能在正确的时刻被读，
+        // 而那需要有人守在旁边 —— 我们前面十几轮一直做不到。
+        // 累计量可以在**事后**回答"背压发生过吗、多久"。
+        //
+        // 【为什么只在真的睡下时计时】谓词通常第一次求值就为真
+        // （3 块里必有 1 块 Free），所以绝大多数帧**不进这个计时分支** ——
+        // 换句话说 `WaitMicros()` 非零本身就是"背压真发生了"的证据。
+        const bool already_ready = m_slot_state[m_produce_index] == SlotState::Free &&
+                                   !m_has_ready;
+        if (!already_ready)
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            m_ready.wait(lock,
+                         [this]
+                         {
+                             const bool slot_free =
+                                 m_slot_state[m_produce_index] == SlotState::Free;
+                             // 【第 17 轮的修正：用 `!m_has_ready`，不是 `ReadyCount()==0`】
+                             // 后者要等消费者把包**取走**（取走后是 `Reading`，
+                             // 仍不是 Free），于是生产者得等它**渲染完**才能写
+                             // 下一帧 → 单缓冲乒乓 → 吞吐掉一半。
+                             // `!m_has_ready` 在消费者一取走就为真。
+                             return (slot_free && !m_has_ready) ||
+                                    m_stop_requested.load(std::memory_order_acquire);
+                         });
+            const auto t1 = std::chrono::steady_clock::now();
+            m_wait_micros += static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+            ++m_wait_count;
+        }
+        // 【关停时不卡住】谓词把"被要求停"也算成立，所以这里可能返回时
+        // 条件仍不满足。那种情况下**照样返回** —— 调用方在关停路径上
+        // 会丢弃这一帧（本来也没有消费者了）。
+        if (m_slot_state[m_produce_index] == SlotState::Free && !m_has_ready)
+        {
+            m_slot_state[m_produce_index] = SlotState::Producing;
+        }
+        CheckSlotInvariant("BeginProduce");
+    }
     return m_packets[m_produce_index];
 }
 
@@ -203,44 +454,88 @@ void FramePacketQueue::Publish()
         // 这里**不阻塞**（阻塞会让生产者持锁等待，而消费者要拿同一把锁）。
         // 做法：把 `m_produce_index` 让给下一次调用 —— 返回 `false` 让
         // 调用方知道"这次没发布"。
-        if (m_has_ready && m_produce_index == m_ready_index)
-        {
-            std::fprintf(stderr,
-                         "[frame-queue] REFUSED to overwrite the pending packet: "
-                         "queue=%p produce_idx=%u == ready_idx=%u, has_ready=1\n",
-                         static_cast<const void*>(this),
-                         m_produce_index,
-                         m_ready_index);
-            std::fflush(stderr);
-            return;
-        }
+        // ── 【第 16 轮：这个 `REFUSED to overwrite` 守卫删掉了】────────
+        //
+        // 它是第 10 轮加的防御：若目标槽位正是待取的那一块就拒绝发布。
+        // 在**显式状态**下那个情形不可能出现 —— 生产者拿到一块的前提是
+        // 它是 `Free`，而一块是 `Ready` 时就不是 `Free`。所以这个分支
+        // 永不触发；留着它反而会掩盖"状态机坏了"这个真信号
+        // （那正是第 16 轮想看见的东西）。
 
-        m_ready_index = m_produce_index;
-        m_has_ready = true;
-        m_produce_index = (m_produce_index + 1) % 2;
+        // ── 【P0-b 的结论：这条不变式**做不到**，我撤掉了】（第 10 轮）──
+        //
+        // 【我试的是什么】用阈值判据代替等值判据（等值判据我写了 5 次，
+        // 全部假阳性）：
+        //
+        //     published - consumed - (has_ready ? 1 : 0)  <=  kSlotCount
+        //
+        // 【为什么它看起来有道理】正常运行时左边最多是 2（两个槽位都在
+        // 飞行中）；而记账漂移似乎会让它变成 3。
+        //
+        // 【实测：它抓不到】注入一个真实的记账错误（`TakeReadyLocked` 里
+        // 去掉 `m_consumed.fetch_add(1)`），跑 `--scene` ——
+        // **DRIFT 输出 0 次**。检查没有触发。
+        //
+        // 【为什么抓不到 —— 这才是真正值得记的】
+        // D24 ② 那个漂移的表现**不是"计数太多"**，而是**状态不一致**：
+        // 死锁那一刻实测 `published=2 consumed=0 has_ready=0`,
+        // 而左边算出来是 `2 - 0 - 0 = 2` —— **正好等于上界，不越界**。
+        //
+        // 也就是说：**漂移表现为"包丢了但计数对得上"，而不是"计数超了"。**
+        // 这是一条**语义性质**（"该有 slot 持有它"），不是一条**算术界**。
+        // 算术语义上它根本不违反。
+        //
+        // 【所以 P0-b 的真正答案】要抓住它，必须让"包持有者"成为**显式的
+        // 状态**（三态状态机），然后断言"Ready 集合与计数一致"。
+        // 见 docs/architecture-refactor-plan.md §2②。
+        // **而那正是 P1 的工作** —— 一个算术检查替代不了它。
+        //
+        // 【为什么撤掉而不是留着】一条**不会失败**的检查比没有检查更糟：
+        // 它让人以为这条性质被守护了。这是本项目元教训里
+        // "一条不会失败的检查等于没有检查"的直接应用。
+        // ── 【第 16 轮：状态转移 `Producing → Ready`】────────────────
+        //
+        // `m_produce_index` 指的是 `BeginProduce()` 标为 `Producing` 的那一块。
+        // 这里把它推到 `Ready`，加一帧计数，再推进索引。
+        //
+        // 【为什么那个 `REFUSED to overwrite` 守卫没了】它是第 10 轮加的
+        // 防御（`has_ready && produce_idx == ready_idx` → 拒绝发布）。
+        // 在显式状态下那个情形**不可能出现**：生产者拿到一块的前提是它是
+        // `Free`，而 `Ready` 的块不是 `Free`。留着它反而会掩盖
+        // "状态机坏了"这个真信号。
+        const uint32_t published_slot = m_produce_index;
+        m_slot_state[published_slot] = SlotState::Ready;
+        m_ready_index = published_slot;
+        m_has_ready = true;   // 缓存，真值是状态
+        m_produce_index = (m_produce_index + 1) % kSlotCount;
 
         // 【为什么在生产方也 ++】"生产了几份"与"发布了几份"在这里是同一步
         // （没有"写了一半"的中间态可言——Publish 是唯一的分界）。
         m_published.fetch_add(1, std::memory_order_relaxed);
+        CheckSlotInvariant("Publish");
     }
-    m_ready.notify_one();
+    // 【通知所有等待者，不是 notify_one】生产者的条件（槽位变 Free、待取被取走）
+    // 与消费者的一样都在这个 `m_ready` 上，`notify_one` 可能唤醒错的那一个。
+    m_ready.notify_all();
 }
 
-const FramePacket& FramePacketQueue::Consume()
-{
-    std::unique_lock<std::mutex> lock(m_mutex);
-
-    // 【谓词而不是裸 wait】条件变量会被伪唤醒，而伪唤醒之后拿到一份
-    // 根本没发布的包，症状是"偶发地画出一帧旧内容" —— 最难查的那一类。
-    m_ready.wait(lock,
-                 [this]
-                 {
-                     return m_has_ready;
-                 });
-
-    return TakeReadyLocked();
-}
-
+// ── 【第 22 轮：`Consume()` 删掉了 —— 它是**死代码 + 无超时等待**】──
+//
+// 【为什么删】它零调用点（实测 `git grep` 全库无命中所），而它的实现是
+// `m_ready.wait(lock, pred)` —— **无超时**。死代码里留着一个"永久等待"
+// 是最糟的组合：将来有人用它，就继承了一个无法报告自己为什么停的调用。
+//
+// 【它原来为什么存在】T3 阶段生产者与消费者是**同一条线程**，那时
+// `Consume()` 是"取一帧"的接口。T5 接入渲染线程之后，消费侧改用
+// `WaitForPacketOrStop()`（它把"有帧"与"要停"合并在一个条件变量上，
+// 见那里的说明）—— 于是 `Consume()` 就没有调用点了。
+//
+// 【为什么不留着并加超时】因为它的契约是"返回引用"，**没有空值可表达
+// 超时**。要给它加超时就得改签名，而改一个没人调用的函数没有收益。
+// 真正需要它的场景（同线程取帧）现在用 `TryConsume()` —— 非阻塞版本。
+//
+// 【这一条与 §5③ 那六次假阳性检查是同一个纪律】
+// 不留下"看起来有保护、实际没人用"的东西。
 const FramePacket* FramePacketQueue::TryConsume()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
@@ -383,6 +678,42 @@ void FramePacketQueue::ReturnAllCredits()
     }
 }
 
+void FramePacketQueue::ReleaseSlot()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // ── 【第 16 轮：状态转移 `Reading → Free`】──────────────────────
+    //
+    // 【它取代了那段手写的三条检查】那三条现在由 `CheckSlotInvariant()`
+    // 的四条承担，而真值来自 `m_slot_state` 而不是 `m_slot_reading[]` ——
+    // 后者正是"推导式状态"的形态（第 4、15 轮各 ~600 次假阳性的根源）。
+    //
+    // 【只从 Reading 转移】若这一块不是 `Reading`（关停路径上可能重复调用），
+    // 就不能盲目置 `Free` —— 那会把一块 `Ready` 的包当成可写，
+    // 症状是"包丢了但计数对得上"（D24 ② 的形状）。所以分开处理。
+    if (m_slot_state[m_last_consumed_slot] == SlotState::Reading)
+    {
+        m_slot_state[m_last_consumed_slot] = SlotState::Free;
+    }
+    else if (m_slot_state[m_last_consumed_slot] == SlotState::Ready)
+    {
+        // 【这一条要说出来】把 Ready 的块当 Free 用会让那个包静默消失。
+        std::fprintf(stderr,
+                     "[frame-queue] ReleaseSlot on a READY slot %u (published=%llu "
+                     "consumed=%llu) -- that packet would be silently lost\n",
+                     m_last_consumed_slot,
+                     static_cast<unsigned long long>(m_published.load()),
+                     static_cast<unsigned long long>(m_consumed.load()));
+        std::fflush(stderr);
+    }
+    CheckSlotInvariant("ReleaseSlot");
+
+    // 唤醒生产者：那块现在可以被写了。这是 `ReleaseSlot()` 存在的**主要
+    // 理由** —— 原来"消费方读完"这件事没有任何东西通知生产者，
+    // 于是生产者只能等下一次取包顺带还的信用（那正是 D24 ② 的死锁）。
+    m_ready.notify_all();
+}
+
 bool FramePacketQueue::WaitForAllConsumed(uint32_t timeout_ms)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
@@ -464,6 +795,27 @@ const FramePacket& FramePacketQueue::TakeReadyLocked()
     m_has_ready = false;
     m_last_consumed_slot = taken;
     m_consumed.fetch_add(1, std::memory_order_relaxed);
+
+    // 【P1：标记"消费方正在读这一块"】（第 10 轮）
+    //
+    // 位置在 `m_last_consumed_slot = taken` **之后** —— `ReleaseSlot()`
+    // 用 `m_last_consumed_slot` 找要清哪一块，所以两者必须一致。
+    // 顺序反了会让 `ReleaseSlot()` 清错槽位，而症状是"生产者偶尔被卡住"
+    // —— 又是一个离根因很远的形态。
+    m_slot_state[taken] = SlotState::Reading;
+    m_reading_index = taken;
+
+    // 【第 12 轮：标记 Reading 之后必须唤醒生产者】
+    //
+    // 生产者的等待谓词里有 `!m_has_ready`（第 17 轮修正）。这一行之前
+    // `m_has_ready` 已经被清成 false，所以谓词**现在为真** ——
+    // 不通知的话生产者会一直睡到下一次误唤醒（表现为"卡住"，
+    // 与前几轮那些死锁形状无法区分）。
+    //
+    // 【通知放在状态写入之后】见下面 `m_drained` 那段里
+    // "通知早于状态"的同一个道理。
+    m_ready.notify_all();
+    CheckSlotInvariant("TakeReadyLocked");
 
     // 【D24 ② 第 3 轮：消费了就要唤醒"等队列排空"的人】
     //

@@ -336,6 +336,45 @@ int RunScene(const char* shader_output_dir,
                      static_cast<unsigned long long>(alternations),
                      queue.GetLastConsumedSlot());
 
+        // ── 【第 18 轮：报出背压的可观测值 —— 对标 UE 的 FRenderCommandFence】──
+        //
+        // 【为什么这两行值得永久留着】它们回答了前面 17 轮**只能靠取栈**
+        // 才能回答的问题："生产者到底等了没有、等了多久、落后几帧。"
+        //
+        // 而在 UE 那套里这个问题是**设计上就答得出来**的：
+        // `FRenderCommandFence` 除了 `Wait()` 还有 `IsFenceComplete()`。
+        // 我们原来只有一个匿名条件变量 —— 卡住时除了附加调试器没有别的办法。
+        // **那正是这个缺陷花了 17 轮才定位的直接原因。**
+        //
+        // 【怎么读它 —— 这条判据是第 18 轮实测定下来的】
+        //
+        // 实测（600 帧，D3D12 threaded）：
+        //     wait_count=599  wait_micros=4939598  frames_behind=0
+        // 也就是**生产者每一帧都在等**，累计近 5 秒 = 599 × ~8.2ms。
+        //
+        // 【"每帧都等"本身不是故障】消费者每帧要渲染 ~8ms，而
+        // `FramesInFlight = 2` 意味着生产者领先 1 帧是**设计**，
+        // 于是它必然每帧等一次 —— 这与 UE 的帧流水线耦合是同一回事。
+        //
+        // 【真正的故障形状是"等得远超一帧"】：消费者停住时，生产者会
+        // 一直等到那两个 10 秒超时用完。所以判据用**上界**：
+        // 平均每次等待不得超过 100ms（消费者一帧的十几倍）。
+        //
+        // 【为什么这个判据不会假阳性】它比较的是"等了多久"与"一帧多久"，
+        // 而不是"等了没有" —— 后者在正确运行时也恒为真（上面的 599）。
+        const uint64_t wait_count = queue.WaitCount();
+        const uint64_t wait_micros = queue.WaitMicros();
+        const uint64_t avg_wait_micros = wait_count > 0 ? wait_micros / wait_count : 0;
+        const bool backpressure_bounded = avg_wait_micros < 100000;
+
+        std::fprintf(stderr,
+                     "[scene] backpressure: wait_count=%llu wait_micros=%llu "
+                     "avg_wait_micros=%llu frames_behind=%u\n",
+                     static_cast<unsigned long long>(wait_count),
+                     static_cast<unsigned long long>(wait_micros),
+                     static_cast<unsigned long long>(avg_wait_micros),
+                     queue.FramesBehind());
+
         // ── 【诊断：把队列地址打出来，供 cdb 读内部状态】（D24 ②）──
         //
         // 【为什么需要它】队列的内部状态（`m_has_ready` 是 private bool）
@@ -358,6 +397,22 @@ int RunScene(const char* shader_output_dir,
         const bool alternates = (consumed <= 1) || (alternations == consumed - 1);
         const bool queue_ok = Step(
             "scene", balanced && alternates, "frame queue: balanced, double buffer alternates");
+
+        // ── 【第 18 轮：背压必须有界】（immediate 模式下不适用）──────────
+        //
+        // 【为什么把它做成判据而不是只看一眼数字】这个缺陷折磨了 17 轮，
+        // 而每一轮我都**只能靠取栈**知道"生产者等了没有"。现在它是一条
+        // 会失败的检查 —— 也就能在回归里守住。
+        //
+        // 【为什么用"平均等待"而不是"是否等待"】消费者每帧渲染 ~8ms，
+        // 而生产者领先 1 帧是设计 —— 所以正确运行时它**每帧都等**
+        // （实测 wait_count=599）。若判据写成"不许等"，它会 100% 假阳性。
+        // **这就是前面那些失败检查的同一个形状，所以这里刻意避开它。**
+        const bool backpressure_ok =
+            (render_mode != Daedalus::Renderer::RenderMode::Threaded) || backpressure_bounded;
+        Step("scene",
+             backpressure_ok,
+             "backpressure stayed bounded (avg producer wait < 100ms per frame)");
 
         // 【两种模式各自要证明什么 —— 少了这一段，上面那条是空过的】
         //

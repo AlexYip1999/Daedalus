@@ -44,7 +44,7 @@
 // （那是 D10 被修掉时扩了覆盖范围、但仍未覆盖方向的原因）。
 //
 #include "runtime/core/thread/thread.hpp"
-#include "runtime/render/renderer/frame_packet.hpp"
+#include "runtime/frame/frame_packet.hpp"
 #include "runtime/render/renderer/render_mode.hpp"
 #include "runtime/render/renderer/renderer.hpp"
 #include "runtime/render/rhi/device.hpp"

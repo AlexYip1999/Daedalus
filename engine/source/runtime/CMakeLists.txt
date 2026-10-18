@@ -48,6 +48,35 @@ endif()
 file(GLOB_RECURSE HEADER_FILES "*.hpp")
 file(GLOB_RECURSE SOURCE_FILES "*.cpp")
 
+# ─────────────────────────────────────────────────────────────────────
+# 探针层不进产品库（P0-a）
+#
+# 【问题】`GLOB_RECURSE` 无条件收 `render/probe/` 下的 12 个 .cpp，于是
+# **6299 行测试代码成了 `DaedalusRuntime` 的一部分**。实测：
+#   * `DaedalusRuntime.vcxproj` 里有 12 个 `probe\*.cpp` 条目
+#   * `DaedalusRuntime.lib` = 25.7 MB
+#
+# 【比体积更严重的是它是脆的】那些 .cpp 同时被 `engine/test/CMakeLists.txt`
+# 的 `add_executable(rhi_probe ...)` 直接编译。同一个符号于是有**两份定义**
+# （一份在 .lib 里、一份在 .obj 里），而链接能成功只是因为
+# **链接器不会从静态库里拉取已被满足的成员** —— 一个碰巧成立的性质。
+# 任何让那个成员被拉取的变化（新增引用、换链接顺序、LTO）都会变成
+# "重复符号"错误，而报错点与根因（GLOB 收了测试代码）相隔很远。
+#
+# 【为什么用 FILTER 而不是把探针移到 engine/test/】两者都可以。选 FILTER 因为：
+#   1. 探针**属于引擎**（它测的是引擎的 RHI 边界），放在 engine/test/ 会
+#      丢掉 render/probe/ 这个目录语义，而边界脚本按它分层
+#   2. 只改一处、只加 4 行，回退成本低
+#
+# 【依赖关系不变】探针要用引擎内部符号，靠 `target_link_libraries(rhi_probe
+# DaedalusRuntime)` —— 那是它本来就有的，与本次改动无关。
+# ─────────────────────────────────────────────────────────────────────
+list(FILTER HEADER_FILES EXCLUDE REGEX "/render/probe/")
+list(FILTER SOURCE_FILES EXCLUDE REGEX "/render/probe/")
+message(STATUS
+    "Daedalus: render/probe/ excluded from ${TARGET_NAME} "
+    "(12 probe .cpp are built only into the rhi_probe test target)")
+
 if(NOT Daedalus_D3D12_ENABLED)
     # `list(FILTER ... EXCLUDE REGEX)` 是就地过滤，正则匹配**完整路径**，
     # 所以用目录片段来锚定。
