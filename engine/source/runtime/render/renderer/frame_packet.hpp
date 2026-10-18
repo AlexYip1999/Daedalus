@@ -240,6 +240,30 @@ public:
     // 而那一帧永远不会来。
     void WakeAll();
 
+    // ── 【等"已发布的包都被消费掉"】（D24 ② 第 3 轮）──────────────
+    //
+    // 【为什么需要它，而不是等"渲染线程跑了 N 帧"】
+    // `EngineRenderContext::WaitForRenderedFrames(N)` 原来等的是
+    // `m_rendered_frames >= N`。而那个计数与"生产者领先多少"有关：
+    // 生产者发完 N 帧时，消费者可能只跑到 N-1 —— 于是**等待永远不满足**，
+    // 超时之后调用方在"还有一帧没画"的状态下去回读。
+    //
+    // 实测（第 2 轮）：`--suspend-shutdown-probe` 与
+    // `--scene --render-mode threaded` 两个判据因此**互斥** ——
+    // 修好一边，另一边就变成
+    //     WaitForRenderedFrames(600) timed out at 599 rendered
+    //     published=600 consumed=599
+    //
+    // 【为什么"已发布 == 已消费"是对的条件】
+    // 它说的是一件与**领先量无关**的事实：生产者已经交出去的每一帧，
+    // 消费者都处理完了。而"渲染了 N 帧"说的是"消费者追上了某个绝对帧号"——
+    // 那个帧号只有在生产者恰好领先 ≤ 1 时才追得上。
+    //
+    // 【它与 `WaitForRenderedFrames` 的分工】后者在**等一帧画完**时仍然是
+    // 对的（例如 `SuspendRenderThread` 之前的那个等待）；本函数用于
+    // **回读之前**，那里需要的正是"队列排空"。
+    bool WaitForAllConsumed(uint32_t timeout_ms);
+
     // 把消费者手里攥着的槽位信用全部还给生产者。
     //
     // 【为什么关停时必须调它，而且必须在 join 之前】
@@ -271,6 +295,31 @@ public:
     bool IsStopRequested() const
     {
         return m_stop_requested.load(std::memory_order_acquire);
+    }
+
+    // ── 【诊断：这一对数字必须守恒】（D24）───────────────────────
+    //
+    // 【不变式】`Available() + (published - consumed) == 2`（初始信用数）。
+    //
+    // 为什么是它：生产者 `Acquire()` 一份然后 `Publish()`，消费者
+    // `TakeReadyLocked()` 里还**上一次**那一份。于是"已发布未消费"的每一帧
+    // 都正好占着一份信用。任一侧算错，这个和就会漂移 —— 而漂移的表现
+    // 是**死锁**（生产者等信用、消费者等包），也就是 D24 的栈形状。
+    //
+    // 【为什么是只读的】它的用途是**从调试器里读**（cdb 里
+    // `?? queue.AvailableSlotCredits()`），不是在代码里做控制流 ——
+    // 拿它判断会引入新的竞态。
+    uint32_t AvailableSlotCredits() const
+    {
+        return m_slot_credits ? m_slot_credits->Available() : 0;
+    }
+    uint64_t PublishedCount() const
+    {
+        return m_published.load(std::memory_order_relaxed);
+    }
+    uint64_t ConsumedCount() const
+    {
+        return m_consumed.load(std::memory_order_relaxed);
     }
 
     // ── 统计（探针与诊断用）───────────────────────────────────────
@@ -325,6 +374,10 @@ private:
     // 消费方在读 B，两者不需要互斥。
     std::mutex m_mutex;
     std::condition_variable m_ready;
+    // 【D24 ② 第 3 轮】"队列排空"的等待者（`WaitForAllConsumed`）。
+    // 与 `m_ready` 共用 `m_mutex`，但谓词相反（那边等"有包"，这边等"没包"），
+    // 所以分成两个 —— 见 `TakeReadyLocked` 里通知处的说明。
+    std::condition_variable m_drained;
 
     // ── 槽位信用（双缓冲的背压）──────────────────────────────────
     //

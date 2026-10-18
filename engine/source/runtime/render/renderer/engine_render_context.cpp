@@ -690,7 +690,27 @@ void EngineRenderContext::StopRenderThread()
     // 只 `RequestStop()` 不够 —— 它唤醒的是等在消费侧的线程，
     // 而主线程可能正等在 `BeginProduce()` 的信用上。
     m_queue.ReturnAllCredits();
-    m_queue.RequestStop();
+
+    // ── 【D24 ② 的第二半：请求停止必须**也**唤醒一个挂起的渲染线程】──
+    //
+    // `SuspendRenderThread()` 让渲染线程停在 `ParkUntilResumed()` 里等
+    // `m_suspend_condition`。而 `m_queue.RequestStop()` 里的 `WakeAll()`
+    // 通知的是**队列那个**条件变量（`m_ready`）—— 两个 `condition_variable`
+    // 互不影响，于是那条线程永远不醒，`Join()` 永久等待。
+    //
+    // 【为什么"谓词写对了"不够】`ParkUntilResumed()` 的谓词里**确实**检查了
+    // `m_queue.IsStopRequested()` —— **但谓词只在被唤醒时才求值**，
+    // 而这次唤醒永远不会来。这是条件变量最经典的坑。
+    //
+    // 【锁的作用域是刻意的：`Join()` **不在**锁内】
+    //   持锁置标志 + 通知   → 关掉"置标志与进入等待之间"那个窗口
+    //   释锁再 Join          → 否则渲染线程醒来后想拿这把锁就会被我们挡住
+    {
+        const std::lock_guard<std::mutex> lock(m_suspend_mutex);
+        m_queue.RequestStop();
+        m_suspend_condition.notify_all();
+    }
+
     m_render_thread.Join();
 
     // 【线程真的退出了 —— 现在"已停"是事实，不是意图】（D09）
@@ -909,21 +929,53 @@ void EngineRenderContext::WaitForRenderedFrames(uint64_t frame_index, uint32_t t
         return;
     }
 
-    std::unique_lock<std::mutex> lock(m_ready_mutex);
-    const bool reached = m_ready_condition.wait_for(lock,
-                                                    std::chrono::milliseconds(timeout_ms),
-                                                    [this, frame_index]
-                                                    {
-                                                        return m_rendered_frames >= frame_index;
-                                                    });
-    if (!reached)
     {
-        // 【超时要说出来，不能静默继续】静默继续会让调用方读到一张
-        // 没画完的图，而那看起来像渲染 bug，不像同步 bug。
+        std::unique_lock<std::mutex> lock(m_ready_mutex);
+        const bool reached = m_ready_condition.wait_for(lock,
+                                                        std::chrono::milliseconds(timeout_ms),
+                                                        [this, frame_index]
+                                                        {
+                                                            return m_rendered_frames >= frame_index;
+                                                        });
+        if (!reached)
+        {
+            // 【超时要说出来，不能静默继续】静默继续会让调用方读到一张
+            // 没画完的图，而那看起来像渲染 bug，不像同步 bug。
+            std::fprintf(
+                stderr,
+                "[render-context] WaitForRenderedFrames(%llu) timed out at %llu rendered\n",
+                static_cast<unsigned long long>(frame_index),
+                static_cast<unsigned long long>(m_rendered_frames));
+        }
+    }
+
+    // ── 【还要等"已发布的包都被消费掉"】（D24 ② 第 3 轮）──────────
+    //
+    // 【为什么上面的等待不够 —— 实测，不是推理】
+    // `m_rendered_frames >= frame_index` 说的是"消费者追上了某个**绝对帧号**"。
+    // 而生产者发完 N 帧时，消费者可能正停在 N-1 上（它落后一帧是**正常**的：
+    // 一次只消费一个包）。于是上面那个等待**永远不满足**，超时之后调用方在
+    // "还有一帧没画"的状态下去回读。
+    //
+    // 第 2 轮的实测（两个判据互斥）：
+    //     --suspend-shutdown-probe   通过      --scene threaded  published=600 consumed=599
+    //     修好一边，另一边就变成 `WaitForRenderedFrames(600) timed out at 599 rendered`
+    //
+    // 【为什么"已发布 == 已消费"是对的条件】
+    // 它说的是与**领先量无关**的事实：生产者交出去的每一帧，消费者都处理完了。
+    // 这正是"回读之前"需要的保证 —— 而"渲染了 N 帧"不是。
+    //
+    // 【为什么两个都要等】上面的等待保证"那一帧真的被渲染过"（时序上先满足），
+    // 这一个保证"队列排空"。分开写会让读的人以为只有一条判据。
+    if (!m_queue.WaitForAllConsumed(timeout_ms))
+    {
         std::fprintf(stderr,
-                     "[render-context] WaitForRenderedFrames(%llu) timed out at %llu rendered\n",
+                     "[render-context] WaitForRenderedFrames(%llu): the queue did not drain within "
+                     "%u ms (published=%llu consumed=%llu)\n",
                      static_cast<unsigned long long>(frame_index),
-                     static_cast<unsigned long long>(m_rendered_frames));
+                     timeout_ms,
+                     static_cast<unsigned long long>(m_queue.GetPublishedCount()),
+                     static_cast<unsigned long long>(m_queue.GetConsumedCount()));
     }
 }
 

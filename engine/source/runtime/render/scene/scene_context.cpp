@@ -6,6 +6,7 @@
 #include "runtime/window/window_system.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -188,6 +189,33 @@ void SceneContext::StartSystems()
     window_info.width = static_cast<uint16_t>(m_desc.width);
     window_info.height = static_cast<uint16_t>(m_desc.height);
     window_info.title = "Daedalus - scene";
+    // ── 【D24：这里本来该设 `is_visible`，我先撤掉了】────────────────
+    //
+    // 计划是 `window_info.is_visible = (std::getenv("Daedalus_VISIBLE") != nullptr);`
+    // —— 与那 6 个探针一致（默认隐藏）。因为 `SceneContext` 的主要使用者
+    // 之一就是自动化（`--scene` 跑 600 帧后回读），而它以前**从不设这个
+    // 字段**，于是每次都弹出一个真窗口、抢焦点、挡住桌面。
+    //
+    // 【但它把一个偶发死锁变成了稳定死锁，实测】
+    //
+    //     隐藏窗口后 `--scene --scene-resize-* --render-mode threaded`
+    //     约 1/3 的概率卡死 —— 探针 15 分钟只用 1.2 秒 CPU、进程有响应、
+    //     **没有任何输出、也没有超时**。可见窗口时同一个死锁只是偶发。
+    //
+    // 【死锁机理（已定位到代码层）】
+    // 渲染线程可能停在 `EngineRenderContext::ParkUntilResumed()` 里等
+    // `m_suspend_condition`；而 `StopRenderThread()` 走的是
+    // `ReturnAllCredits()` -> `RequestStop()` -> `Join()` —— 它唤醒的是
+    // **队列那个条件变量**，不是挂起这个。于是 `Join()` 永远等不到线程退出。
+    //
+    // 【修法（D24 的下一步）】两处原子化：
+    //   ① `ParkUntilResumed` 进入等待前要**在同一把锁下**复查
+    //      `m_queue.IsStopRequested()`（现在只写在谓词里，而谓词要等一次
+    //      唤醒才被求值 —— 没人唤醒它）
+    //   ② `RequestStop()` 之后要通知 `m_suspend_condition`
+    //
+    // 【在 D24 修好之前不加 `is_visible`】把一个偶发死锁变成稳定死锁
+    // 不是改进，只是让症状更响。
     window_system->Initialize(window_info);
 
     Daedalus::Renderer::EngineRenderContext::Desc render_desc;

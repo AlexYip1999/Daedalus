@@ -25,11 +25,30 @@
 // ─────────────────────────────────────────────────────────────────────
 //
 #include <condition_variable>
+#include <cstdio>
 #include <cstdint>
 #include <mutex>
 
 namespace Daedalus
 {
+
+// ── 【信用事件的追踪开关：编译期常量，**不是**环境变量】──────────────
+//
+// 【为什么必须是编译期的 —— 实测，不是讲究】
+// 第一版用 `std::getenv("Daedalus_TRACE_CREDITS")` 门控，而**开了它
+// 行为就变了**：D24 ② 的探针从"0/4 稳定挂"变成"4/4 通过"。
+// 原因是 `getenv` 会碰环境块（有锁），而那几次 `fprintf` 又拖慢了线程 ——
+// **门控本身成了被测时序的一部分。**
+//
+// 编译期常量没有这个问题：两种构建各自行为确定。
+// 要拿追踪证据就临时改成 `true`、重编、跑一次、再改回 `false`。
+//
+// 【为什么这个开关值得留在生产头文件里】它是 D24 ② 唯一一个抓住
+// "谁还给谁多少信用"的观测手段 —— 而那个缺陷的表现是"生产者等信用、
+// 消费者等包"，光读代码看不出来。
+//
+// 【代价】`false` 时它被完全优化掉（`if (false)`），零运行时成本。
+constexpr bool kTraceCredits = false;
 
 class CountedSemaphore
 {
@@ -49,12 +68,28 @@ public:
     void Acquire()
     {
         std::unique_lock<std::mutex> lock(m_mutex);
+        if (kTraceCredits)
+        {
+            std::fprintf(stderr,
+                         "[credits] ACQUIRE enter: this=%p credits=%u (will block if 0)\n",
+                         static_cast<const void*>(this),
+                         m_credits);
+            std::fflush(stderr);
+        }
         m_condition.wait(lock,
                          [this]
                          {
                              return m_credits > 0;
                          });
         --m_credits;
+        if (kTraceCredits)
+        {
+            std::fprintf(stderr,
+                         "[credits] ACQUIRE ok:    this=%p credits_now=%u\n",
+                         static_cast<const void*>(this),
+                         m_credits);
+            std::fflush(stderr);
+        }
     }
 
     // 还一份信用，并唤醒一个等待者。
@@ -63,6 +98,14 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             ++m_credits;
+            if (kTraceCredits)
+            {
+                std::fprintf(stderr,
+                             "[credits] RELEASE:       this=%p credits_now=%u\n",
+                             static_cast<const void*>(this),
+                             m_credits);
+                std::fflush(stderr);
+            }
         }
         // 【在解锁之后通知】被唤醒的线程醒来第一件事就是抢这把锁；
         // 持着锁通知会让它立刻再阻塞一次（"hurry up and wait"）。

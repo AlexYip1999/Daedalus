@@ -50,6 +50,19 @@ namespace Daedalus::Shader
 int RunShaderProbe(const char* shader_output_dir);  // render/rhi/d3d12/create_shader_test.cpp
 }
 
+// ── 【`--test-all` 的实现在 test_all.cpp】────────────────────────────
+//
+// 它把全部检查跑成一次（每个检查一个**子进程**，所以一个崩了不会带走
+// 其余）。声明在这里，是因为它需要 `argv[0]` —— 而 argv 只有 main 有。
+//
+// `expected_checks` 由 `kFlagDocs` 里 `is_check == true` 的条数**算出来**
+// （见 `FlagCountsAsCheck()`），不是手工常量。理由见 `FlagDoc::is_check`：
+// 一个手工维护的数字会与表分叉，而分叉的样子是全绿。
+namespace Daedalus::Probe
+{
+int RunTestAll(const char* self_path, bool include_vulkan, size_t expected_checks);
+}
+
 // ── 【后端缺失时**不要**在这里另定义一个同名函数】（D20）──────────────
 //
 // 第一版的替身是 `#if !Daedalus_RHI_HAS_D3D12 int RunShaderProbe(...) {...} #endif`
@@ -76,6 +89,11 @@ int RunShaderProbe(const char* shader_output_dir);  // render/rhi/d3d12/create_s
 
 namespace Daedalus::Render
 {
+// 【D24 的判据】它只跑一次（不接 BackendApi）：那个缺陷完全住在
+// `EngineRenderContext` 的线程原语里，一行 RHI 代码都不碰，
+// 所以两个后端跑的是同一段代码。
+int RunSuspendShutdownProbe();  // render/probe/suspend_shutdown_probe.cpp
+
 int RunSwapChainProbe(uint32_t frames_to_render,
                       Daedalus::RHI::BackendApi api);  // render/probe/
 int RunTriangleProbe(const char* shader_output_dir,
@@ -855,6 +873,12 @@ struct ProbeOptions
 {
     // 纯布尔开关
     bool selftest{false};
+
+    // `--test-all`：把全部检查跑成一次。实现在 `test_all.cpp`。
+    bool test_all{false};
+
+    // 【D24 的判据】渲染线程停住时关停必须能返回。
+    bool suspend_shutdown_probe{false};
     bool shader_probe{false};
     bool triangle_probe{false};
     bool cube_probe{false};
@@ -927,28 +951,54 @@ struct FlagDoc
     const char* description;
     bool ProbeOptions::* flag;  // 命中时置起哪一个成员
     FlagId id{FlagId::None};
+
+    // ── 【这个开关是不是"一个检查"】（`--test-all` 的覆盖度断言靠它）──
+    //
+    // 【为什么必须由**这张表**声明，而不是在别处维护一个数字】
+    // `--test-all` 最大的风险是**漏掉一个检查** —— 而漏掉与通过看起来
+    // 完全一样。它的守卫是"表里的检查数 == 这里的检查数"，所以后者的
+    // 来源必须是可核对的。
+    //
+    // 第一版在 `rhi_probe.cpp` 里写了个 `constexpr size_t kProbeFlagCount = 13;`
+    // —— **那是一份会过期的手工约定**：加一个探针时忘了改它，覆盖度
+    // 断言就永远对得上，于是彻底失效（而失效的样子是全绿）。
+    //
+    // 现在它由**本表的每一条自己声明**：新增一个探针时要在它自己那一条
+    // 上写 `true`，而那条正是你加开关时必然要动的地方。**两个数字不可能
+    // 分叉，因为只有一处。**
+    //
+    // 【为什么不是所有开关都是检查】修饰符（`--backend` / `--render-mode` /
+    // `--scene-resize-*`）改的是**别的检查怎么跑**，它们自己不返回
+    // 判断结论；`--help` / `--help-probe` 是这张表自己的元数据。
+    // 把它们算进去会让"检查数"变成一个没有含义的数字。
+    bool is_check{false};
 };
 
 // 顺序 = 帮助里的顺序：先"不带 GPU 的检查"，再"要 GPU 的探针"，
 // 最后是修饰符与帮助自己。
-constexpr FlagDoc kFlagDocs[] = {
-    {"--contract",
+constexpr FlagDoc kFlagDocs[] = {    {"--contract",
      nullptr,
      nullptr,
      "abstract-interface checks (no GPU needed)",
-     &ProbeOptions::contract},
+     &ProbeOptions::contract,
+     FlagId::None,
+     true},
     {"--thread-probe",
      nullptr,
      nullptr,
      "core/thread: ids are stable within one thread and distinct across\nthreads (no GPU "
      "needed)",
-     &ProbeOptions::thread_probe},
+     &ProbeOptions::thread_probe,
+     FlagId::None,
+     true},
     {"--affinity-probe",
      nullptr,
      nullptr,
      "T1: every recording op is refused when called from a non-owner\nthread (runs on both "
      "backends)",
-     &ProbeOptions::affinity_probe},
+     &ProbeOptions::affinity_probe,
+     FlagId::None,
+     true},
     {"--help-probe",
      nullptr,
      nullptr,
@@ -959,33 +1009,44 @@ constexpr FlagDoc kFlagDocs[] = {
      nullptr,
      nullptr,
      "M3: full graphics pipeline -- clear, draw, read back, check pixels",
-     &ProbeOptions::triangle_probe},
+     &ProbeOptions::triangle_probe,
+     FlagId::None,
+     true},
     {"--cube-probe",
      nullptr,
      nullptr,
      "M4: vertex + index + constant buffer + bind group + depth",
-     &ProbeOptions::cube_probe},
+     &ProbeOptions::cube_probe,
+     FlagId::None,
+     true},
     {"--texture-probe",
      nullptr,
      nullptr,
      "M4: upload a texture and sample it in the shader",
-     &ProbeOptions::texture_probe},
+     &ProbeOptions::texture_probe,
+     FlagId::None,
+     true},
     {"--render-pass-probe",
      nullptr,
      nullptr,
      "load/store semantics and render-pass constraints",
-     &ProbeOptions::render_pass_probe},
+     &ProbeOptions::render_pass_probe,
+     FlagId::None,
+     true},
     {"--format-probe",
      nullptr,
      nullptr,
      "bytes-per-pixel round-trip for non-4-byte formats",
-     &ProbeOptions::format_probe},
+     &ProbeOptions::format_probe,
+     FlagId::None,
+     true},
     {"--scene",
      nullptr,
      " [grid]",
      "render a grid of cubes and report stats",
      &ProbeOptions::scene,
-     FlagId::Scene},
+     FlagId::Scene,
+     true},
     // ── 主动改窗口尺寸（D15 的判据）──────────────────────────────
     //
     // 三个开关配合使用。缺一个时那个维度保持默认（0 = 不改）。
@@ -1013,23 +1074,51 @@ constexpr FlagDoc kFlagDocs[] = {
      nullptr,
      "M2 check on a HIDDEN window: create swapchain -> transition ->\nclear -> present -> "
      "resize -> destroy",
-     &ProbeOptions::swapchain_probe},
+     &ProbeOptions::swapchain_probe,
+     FlagId::None,
+     true},
     {"--backend-probe",
      nullptr,
      nullptr,
      "M5: the same upper-layer code on both backends, compared byte for byte",
-     &ProbeOptions::backend_probe},
+     &ProbeOptions::backend_probe,
+     FlagId::None,
+     true},
     {"--shader-probe",
      nullptr,
      nullptr,
      "verify the HLSL -> DXIL pipeline and that the driver accepts the\nresulting (UNSIGNED) "
      "bytecode",
-     &ProbeOptions::shader_probe},
+     &ProbeOptions::shader_probe,
+     FlagId::None,
+     true},
     {"--selftest",
      nullptr,
      nullptr,
      "deliberately trigger misuse (RHI command list + Renderer) and report\nit on stderr",
-     &ProbeOptions::selftest},
+     &ProbeOptions::selftest,
+     FlagId::None,
+     true},
+
+    // ── 把上面全部检查跑成一次（它自己**不是**一个检查，是运行器）────
+    //
+    // `is_check` 留 `false`：它是"跑所有检查"，不是"一个检查"。
+    // 把它算进去会让覆盖度断言变成自己数自己。
+    {"--test-all",
+     nullptr,
+     nullptr,
+     "run EVERY check in one command, print one summary table, exit\nnon-zero if any "
+     "failed (each check runs in a child process)",
+     &ProbeOptions::test_all},
+
+    {"--suspend-shutdown-probe",
+     nullptr,
+     nullptr,
+     "D24: shutting down while the render thread is SUSPENDED must still\nreturn (it "
+     "self-watches with a timeout, because a hang here is the defect)",
+     &ProbeOptions::suspend_shutdown_probe,
+     FlagId::None,
+     true},
 
     {"--backend",
      nullptr,
@@ -1063,6 +1152,27 @@ const FlagDoc* FindFlag(const char* arg)
         }
     }
     return nullptr;
+}
+
+// ── 【`kFlagDocs` 里"是检查"的条数】──────────────────────────────────
+//
+// 由每一条自己的 `is_check` 数出来，**没有第二个数字**。
+// `--test-all` 用它对自己那张表下覆盖度断言（见 `test_all.cpp`）。
+//
+// 【为什么是函数而不是 `constexpr size_t kCheckCount = 13;`】
+// 手写的常量会与表分叉：加一个探针时忘了加一，断言就永远对得上、
+// 于是彻底失效 —— 而失效的样子是全绿。数出来的值不可能分叉。
+constexpr size_t CountCheckFlags()
+{
+    size_t n = 0;
+    for (const FlagDoc& doc : kFlagDocs)
+    {
+        if (doc.is_check)
+        {
+            ++n;
+        }
+    }
+    return n;
 }
 
 // 把一行的左列（开关名 + 别名 + 参数提示）拼出来。
@@ -1585,6 +1695,27 @@ int main(int argc, char* argv[])
 #endif
     }
 
+    // ── `--test-all` 必须排在**所有其它分派之前** ────────────────
+    //
+    // 因为它的实现是"再调用自己"（每个检查一个子进程）。排在后面的话，
+    // 带上别的开关时（例如 `--test-all --scene`）会先跑那个探针、再跑全套
+    // —— 而两件事的顺序与语义都不清楚。排最前面，它的语义就只有一个：
+    // **跑全套，忽略其余**。
+    //
+    // 【`argv[0]` 作为子进程路径】`_spawnvp` 用它做 PATH 解析；探针都是
+    // 通过绝对或相对路径启动的，两种都能解析。解析失败的返回码是 -1，
+    // 而 `RunTestAll` 把它**单独算一类**（"起不来"是测试台的问题，
+    // "跑起来但失败"是引擎的问题）。
+    //
+    // 【Vulkan 要不要跑】由 `--backend vulkan` 决定，与别的开关一致：
+    // 不带只跑 D3D12；带上则每个支持双后端的检查各跑两次。
+    if (opts.test_all)
+    {
+        const bool include_vulkan = (opts.backend == Daedalus::RHI::BackendApi::Vulkan);
+        // 【第四个参数是**算出来的**，不是常量】见 `CountChecks()`。
+        return Daedalus::Probe::RunTestAll(argv[0], include_vulkan, CountCheckFlags());
+    }
+
     if (opts.contract)
     {
         // 抽象契约：不需要 GPU，纯接口性质检查。
@@ -1614,6 +1745,15 @@ int main(int argc, char* argv[])
         // 线程归属契约：**需要 GPU**（要一个设备才有"所有者"可言），
         // 而且必须在两个后端上都跑 —— 只验一边会留下"另一边静默不检查"。
         return Daedalus::Render::RunAffinityProbe(opts.backend);
+    }
+
+    if (opts.suspend_shutdown_probe)
+    {
+        // 【D24 的判据】把渲染线程**留在挂起状态**然后关停 ——
+        // 正确实现应当能唤醒它并让 `Shutdown()` 返回；有缺陷的实现在
+        // `Join()` 上永久等待，而探针自带的看门狗会把它变成一个
+        // 有名字的 FAILED（否则一条会永久挂住的检查只是把问题换个人承受）。
+        return Daedalus::Render::RunSuspendShutdownProbe();
     }
 
     if (opts.render_pass_probe)

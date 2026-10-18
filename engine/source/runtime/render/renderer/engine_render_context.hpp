@@ -349,6 +349,20 @@ public:
     void SuspendRenderThread();
     void ResumeRenderThread();
 
+    // ── 【诊断：从调试器里读队列的守恒量】（D24）─────────────────
+    //
+    // 只在调试器里用（cdb 里 `?? ctx.DebugQueue().AvailableSlotCredits()`），
+    // **不要在代码里做控制流** —— 那种读法本身就是竞态的。
+    //
+    // 【不变式】`AvailableSlotCredits() + (Published - Consumed) == 2`。
+    // 生产者 Acquire 一份再 Publish，消费者在 TakeReadyLocked 里还**上一次**
+    // 那一份 —— 于是"已发布未消费"的每一帧正好占一份信用。任一侧算错，
+    // 这个和就漂移，而漂移的表现是**死锁**（生产者等信用、消费者等包）。
+    const FramePacketQueue& DebugQueue() const
+    {
+        return m_queue;
+    }
+
     // ── 访问 ─────────────────────────────────────────────────────
     RHI::Device* GetDevice() const
     {

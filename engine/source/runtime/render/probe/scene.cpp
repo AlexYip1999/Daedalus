@@ -186,6 +186,27 @@ int RunScene(const char* shader_output_dir,
     //   a) 画面全黑/全清屏色  -> 什么都没画（绑定模型没生效）
     //   b) 有一块几何          -> 只画出了部分物体
     //   c) 大面积几何 + 多色   -> 多个物体都在
+    //
+    // ── 【诊断：回读之前把队列地址打出来】（D24 ② 第 3 轮）──────────
+    //
+    // 【为什么必须在**这一行之前**】`ReadBackLastFrame()` 会等
+    // `WaitForRenderedFrames`，而**缺陷就发生在那个等待里**（实测：
+    // 渲染线程停在 `WaitForPacketOrStop`，而主线程在等第 600 帧）。
+    // 地址若在挂起之后才打，就没有可用它去读挂住时的内部状态了。
+    //
+    // 【它为什么值得永久留着】队列的内部状态（`m_has_ready` 是 private bool）
+    // 只在**挂住的那一刻**有诊断价值。有了地址就能用 cdb 直接读 ——
+    // **读不改时序**，而那正是前几轮"加判据再跑一遍"的做法一直失败的根因。
+    {
+        const Daedalus::Renderer::FramePacketQueue& q = scene.GetPacketQueue();
+        std::fprintf(stderr,
+                     "[scene] DIAG before readback: queue=%p published=%llu consumed=%llu "
+                     "(m_published +0x110, m_consumed +0x118, m_has_ready +0x10)\n",
+                     static_cast<const void*>(&q),
+                     static_cast<unsigned long long>(q.GetPublishedCount()),
+                     static_cast<unsigned long long>(q.GetConsumedCount()));
+        std::fflush(stderr);
+    }
     const SceneContext::ReadbackResult readback = scene.ReadBackLastFrame();
 
     std::printf("\n[scene] %u frames, %u objects\n", frame, scene.GetObjectCount());
@@ -314,6 +335,24 @@ int RunScene(const char* shader_output_dir,
                      static_cast<unsigned long long>(consumed),
                      static_cast<unsigned long long>(alternations),
                      queue.GetLastConsumedSlot());
+
+        // ── 【诊断：把队列地址打出来，供 cdb 读内部状态】（D24 ②）──
+        //
+        // 【为什么需要它】队列的内部状态（`m_has_ready` 是 private bool）
+        // 只在**挂住的那一刻**才有诊断价值，而那一刻这个进程还活着。
+        // 有了地址，就能用 cdb 直接读它 —— 那比任何"加判据再跑一遍"都
+        // 可靠，因为**读不改时序**。
+        //
+        // 【为什么只在失败时打】成功路径上多一行输出会改变时序，
+        // 而这类缺陷（唤醒丢失）对时序极敏感。失败路径上多一行无所谓 ——
+        // 那时已经错了。
+        if (queue.GetPublishedCount() != consumed)
+        {
+            std::fprintf(stderr,
+                         "[scene] DIAG queue address = %p  (m_published at +0x110, "
+                         "m_consumed at +0x118)\n",
+                         static_cast<const void*>(&queue));
+        }
 
         const bool balanced = (queue.GetPublishedCount() == consumed);
         const bool alternates = (consumed <= 1) || (alternations == consumed - 1);

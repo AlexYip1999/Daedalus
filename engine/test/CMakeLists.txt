@@ -32,7 +32,10 @@ target_link_libraries(glfwTest DaedalusRuntime)
 # 这本身就是对「抽象边界」的一次实际检验：
 # 如果这个文件需要 include <d3d12.h> 才能编译，说明抽象漏了。
 # ─────────────────────────────────────────────────────────────────────
-add_executable(rhi_probe rhi_probe.cpp)
+# 【	est_all.cpp 是 --test-all 的实现】它把全部检查跑成一次。
+# 与 rhi_probe.cpp 编进同一个可执行 —— 因为它要做的事就是**再调用自己**
+# （每个检查一个子进程，见该文件开头的说明），所以必须同在一个二进制里。
+add_executable(rhi_probe rhi_probe.cpp test_all.cpp)
 target_include_directories(rhi_probe PRIVATE ${ENGINE_ROOT_DIR}/source)
 target_link_libraries(rhi_probe DaedalusRuntime)
 # 着色器产物目录（.dxil 所在）由运行时通过这个宏定位。
