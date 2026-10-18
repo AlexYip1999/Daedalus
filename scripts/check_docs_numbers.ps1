@@ -214,6 +214,10 @@ if ($CheckScene -and (Test-Path -LiteralPath $Probe))
             pso_created = [int]$baseline.scene.default.pso_created
             pso_cache_hits = [int]$baseline.scene.default.pso_cache_hits
             pso_used_never = [int]$baseline.scene.default.pso_used_never
+            # P3 / RDG-lite: culled pass count + automatic-barrier 'before' self-check.
+            culled = [int]$baseline.scene.default.culled
+            dead_output = [int]$baseline.scene.default.dead_output
+            mismatched = [int]$baseline.scene.default.mismatched
         }
         foreach ($key in $expected.Keys)
         {

@@ -1,5 +1,6 @@
 #include "runtime/render/renderer/renderer.hpp"
 
+#include "runtime/render/renderer/render_graph.hpp"
 #include "runtime/render/renderer/scene_frame.hpp"
 
 #include <algorithm>
@@ -188,6 +189,18 @@ void Renderer::CountPassPipelineTransition()
     ++m_stats.pass_pipeline_transitions;
 }
 
+void Renderer::CountCulledPass()
+{
+    const std::lock_guard<std::mutex> lock(m_stats_mutex);
+    ++m_stats.culled_passes;
+}
+
+void Renderer::CountDeadOutputCulled(uint32_t count)
+{
+    const std::lock_guard<std::mutex> lock(m_stats_mutex);
+    m_stats.culled_dead_output_passes += count;
+}
+
 void Renderer::CountBarrier(uint32_t count)
 {
     const std::lock_guard<std::mutex> lock(m_stats_mutex);
@@ -320,7 +333,7 @@ void Renderer::BeginPass(const PassDesc& pass)
     }
     // 【M6a：pass 数是数据驱动的】每开一个 pass 就 +1；场景探针用它与
     // `FramePacket::pass_count` 对账 —— 两者不等说明消费侧漏掉/多开了 pass。
-    CountPass();
+    // （P3 起移到"确认不被剔除之后"计数，见下面的 RDG 计划。）
 
     // 【为什么要清空"当前材质"】每个 pass 都是一段新的命令列表状态：
     // `RHI::CommandList` 在开始录制时会清掉自己缓存的布局与 PSO，
@@ -344,42 +357,70 @@ void Renderer::BeginPass(const PassDesc& pass)
         return;
     }
 
-    // ── ① 状态转换显式发出 ───────────────────────────────────────
+    // ── 【P3 / RDG-lite：计划由纯 CPU 的 RenderGraph 给出】──────────
     //
-    // 【为什么本层必须自己发，而不是指望 SetRenderTargets】
-    // 因为 RHI 不做隐式转换：`Transition` 要求调用方显式给出 before 状态，
-    // 后端会据此断言校验（command_list.hpp 的第 31-33 行）。
-    // 这正是"状态转换是 Renderer 的职责，不是每个物体的"那一条 ——
-    // 把它收在这里，场景就不必再写一遍。
+    // 执行侧（本函数）只做两件事：把声明的资源当前状态查出来交给
+    // `RenderGraph::BuildPlan`，然后**照计划执行**（发屏障或剔除）。
+    // 判定逻辑因此可以在没有 GPU 的地方被断言（`--contract` 的
+    // headless 检查），而不是只能靠跑一次场景看画面。
     //
-    // Present -> RenderTarget：上一帧把它留在了 Present。
-    uint32_t barriers = 0;
-    for (uint32_t i = 0; i < pass.color_count && i < 8; ++i)
+    // before 状态不能靠猜，必须来自 `GetTextureInfo`（后端权威记账）。
+    // 旧的手写版本发的屏障数与之一致（Present→RT、深度 Write/Read），
+    // 区别是"一个 pass 要什么"现在是一行数据。
+    RenderGraph::Resource graph_resources[PassDesc::kMaxResourceDecls];
+    RenderGraph::TextureState graph_states[PassDesc::kMaxResourceDecls];
+    uint32_t graph_resource_count = 0;
+    uint32_t graph_state_count = 0;
+    for (uint32_t i = 0; i < pass.resource_count && i < PassDesc::kMaxResourceDecls; ++i)
     {
-        m_command_list->Transition(
-            pass.color[i], RHI::ResourceState::Present, RHI::ResourceState::RenderTarget);
-        ++barriers;
+        const PassDesc::ResourceDecl& decl = pass.resources[i];
+        if (!decl.texture.IsValid())
+        {
+            continue;
+        }
+        RenderGraph::Resource& resource = graph_resources[graph_resource_count++];
+        resource.texture = decl.texture;
+        resource.desired = decl.state;
+        resource.write = decl.write;
+
+        const RHI::Device::TextureInfo info = m_device->GetTextureInfo(decl.texture);
+        RenderGraph::TextureState& state = graph_states[graph_state_count++];
+        state.texture = decl.texture;
+        state.state = info.is_valid ? info.current_state : RHI::ResourceState::Undefined;
+    }
+    const RenderGraph::Plan graph_plan =
+        RenderGraph::BuildPlan(graph_resources, graph_resource_count, graph_states, graph_state_count);
+
+    m_pass_culled = graph_plan.culled;
+    if (m_pass_culled)
+    {
+        m_pending.clear();
+        CountCulledPass();
+        // 【只报一次】每帧都打印会让 600 帧的日志淹没真正的问题。
+        static bool s_reported_cull = false;
+        if (!s_reported_cull)
+        {
+            s_reported_cull = true;
+            std::fprintf(stderr,
+                         "[renderer] RDG-lite: pass '%s' has no write declarations -- culled "
+                         "(this is expected only for injected read-only passes).\n",
+                         pass.debug_name ? pass.debug_name : "<unnamed>");
+        }
+        // `BeginPass`/`EndPass` 仍成对：调用方在 BeginPass 之后照常
+        // Submit，`Submit` 在剔除态下静默丢弃，`EndPass` 直接收尾。
+        return;
     }
 
-    // ── 【M6a-b：深度的状态也是显式转换】─────────────────────────
-    //
-    // 深度缓冲跨 pass 复用：prepass 写深度（DepthWrite），主通道只测试
-    // （DepthRead）。RHI 不做隐式转换，所以这里必须显式发屏障 ——
-    // 而且 before 状态不能靠猜，要读 `GetTextureInfo(depth).current_state`
-    // （那是后端的权威记账）。这一条同时让"跨帧复用"也正确：
-    // 上一帧最后停在 DepthRead，下一帧 prepass 的第一件事是转回 DepthWrite。
-    if (pass.has_depth && pass.depth.IsValid())
+    // 【M6a：pass 数是数据驱动的】只有**真正执行**的 pass 才计数；
+    // 被剔除的 pass 走 `culled_passes`，否则两个概念会混在一个数字里。
+    CountPass();
+
+    for (uint32_t i = 0; i < graph_plan.barrier_count; ++i)
     {
-        const RHI::Device::TextureInfo depth_info = m_device->GetTextureInfo(pass.depth);
-        const RHI::ResourceState desired =
-            pass.depth_only ? RHI::ResourceState::DepthWrite : RHI::ResourceState::DepthRead;
-        if (depth_info.is_valid && depth_info.current_state != desired)
-        {
-            m_command_list->Transition(pass.depth, depth_info.current_state, desired);
-            ++barriers;
-        }
+        const RenderGraph::Barrier& barrier = graph_plan.barriers[i];
+        m_command_list->Transition(barrier.texture, barrier.before, barrier.after);
     }
-    CountBarrier(barriers);
+    CountBarrier(graph_plan.barrier_count);
 
     // ── ② 附着点描述 ─────────────────────────────────────────────
     RHI::CommandList::RenderTargets targets;
@@ -408,6 +449,12 @@ void Renderer::Submit(const RenderObject& object)
         std::fprintf(stderr,
                      "[renderer] Submit('%s') outside BeginPass/EndPass. The object is dropped.\n",
                      object.debug_name ? object.debug_name : "<unnamed>");
+        return;
+    }
+    // 【RDG-lite：被剔除的 pass 不记录绘制】调用方无需特判 ——
+    // 剔除是"这个 pass 没有输出"的实现决定，不是调用方要处理的错误。
+    if (m_pass_culled)
+    {
         return;
     }
 
@@ -583,6 +630,16 @@ void Renderer::EndPass()
         return;
     }
     m_in_pass = false;
+
+    // 【RDG-lite：被剔除的 pass 连 EndRenderPass 都不发】它没有
+    // BeginRenderPass 与之配对 —— 在这里统一早退，调用方的成对调用
+    // 语义保持不变。
+    if (m_pass_culled)
+    {
+        m_pass_culled = false;
+        m_pending.clear();
+        return;
+    }
 
     if (m_command_list == nullptr || !m_command_list->IsRecording())
     {

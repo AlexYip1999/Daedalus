@@ -627,6 +627,18 @@ int RunScene(const char* shader_output_dir,
             pipeline_stats.created_count >= 3 && pso_used_never == 0,
             "M6b: PSO KPI has real values (created >= 3, every created PSO was used)");
 
+        // ── 【P3 / RDG-lite：剔除计数 + 自动屏障的 before 自检】──────
+        //
+        // `culled_passes` 正常为 0；`mismatched_before` 正常为 0 ——
+        // 后者是"Renderer 的自动屏障用了实际状态当 before"的直接证据。
+        const Daedalus::RHI::TransitionStats transition_stats = scene.GetTransitionStats();
+        const bool rdg_ok = Step("scene",
+                                 stats.culled_passes == 0 &&
+                                     stats.culled_dead_output_passes == 0 &&
+                                     transition_stats.mismatched_before == 0,
+                                 "RDG-lite: no pass was culled (no-write or dead-output) and every "
+                                 "barrier claimed the actual 'before' state");
+
         // 核心：渲染器数出来的切换次数，必须等于
         // **"每个 pass 的首次绑定 + pass 内部的 PSO 转移"**。
         const bool switches_match =
@@ -649,7 +661,7 @@ int RunScene(const char* shader_output_dir,
                                   "R2 sorting grouped pipelines (emitted transitions < submitted)");
 
         scene_ok = scene_ok && material_ok && sort_ok && pass_count_ok && distinct_ok &&
-                   barriers_ok && instances_ok && pso_kpi_ok;
+                   barriers_ok && instances_ok && pso_kpi_ok && rdg_ok;
 
         // ── 【P0-A5：机器可读结果行 —— 验收的契约】──────────────────
         //
@@ -668,7 +680,7 @@ int RunScene(const char* shader_output_dir,
             "max_frames_behind=%u inv_violations=%llu out_of_order=%llu "
             "frame_violations=%llu fence_timeouts=%llu passes=%u distinct=%u barriers=%u "
             "pass_transitions=%u instances=%u pso_created=%u pso_cache_hits=%u "
-            "pso_used_never=%u",
+            "pso_used_never=%u culled=%u dead_output=%u mismatched=%u",
             Daedalus::Renderer::ToString(render_mode),
             stats.draw_calls,
             stats.pipeline_switches,
@@ -688,7 +700,10 @@ int RunScene(const char* shader_output_dir,
             stats.distinct_materials,
             pipeline_stats.created_count,
             pipeline_stats.cache_hit_count,
-            pso_used_never);
+            pso_used_never,
+            stats.culled_passes,
+            stats.culled_dead_output_passes,
+            transition_stats.mismatched_before);
     }
 
     if (scene_ok)

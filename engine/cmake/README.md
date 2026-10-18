@@ -124,7 +124,7 @@ swapchain_probe.cpp(101) [raw call on 'raw' (backend handle declared at line 100
 2. **计数基线**。逐行规则有个先天缺口：删文件、或把文件移出扫描范围，检查会
    **通过但覆盖变少**。现在 `-ExpectedPublicFiles` / `-ExpectedProbeFiles` /
    `-ExpectedTestFiles` 由 CMake 传入（28 / 14 / 6），不一致即构建失败。
-   验证：传 28（实际 29）→ `FAILED: public layer has 29 file(s); the baseline says 28`，
+   验证：传 30（实际 31）→ `FAILED: public layer has 31 file(s); the baseline says 30`，
    退出码 1。
 3. **层依赖方向**（新脚本 `scripts/check_layering.ps1`，构建目标
    `DaedalusLayeringCheck`）。它回答 RHI 边界检查回答不了的一半问题：
@@ -162,7 +162,7 @@ swapchain_probe.cpp(101) [raw call on 'raw' (backend handle declared at line 100
 
 | 检查 | 正常状态 | 注入违规后 |
 |---|---|---|
-| 公共层 | `[boundary] OK: N public-layer file(s) checked`，退出码 0（**N 是当时的快照**：写这行时 7；2026-10-17 实测 **29**（`rhi/diagnostics.hpp` 27→28 后，P1d 新增 `frame/render_fence.hpp` 28→29）） | 在 `rhi/rhi.cpp` 插入 `static ID3D12Device* g_x` → `FAILED` + 行号，退出码 1，构建中断 |
+| 公共层 | `[boundary] OK: N public-layer file(s) checked`，退出码 0（**N 是当时的快照**：写这行时 7；2026-10-17 实测 **31**（`diagnostics.hpp` 27→28、P1d `frame/render_fence.hpp` 28→29、P3 `renderer/render_graph.{hpp,cpp}` 29→31）） | 在 `rhi/rhi.cpp` 插入 `static ID3D12Device* g_x` → `FAILED` + 行号，退出码 1，构建中断 |
 | 探针层 | `[boundary] OK (probe layer): N file(s) checked`，退出码 0（同上：写这行时 7；2026-10-17 实测 **14**，因为新增了 `probe/result_line.hpp`） | 在 `probe/swapchain_probe.cpp` 插入 `ID3D12Device* raw; raw->CreateCommittedResource(...)` → `FAILED` + 指出变量声明行，退出码 1，构建中断 |
 | load/store 语义 | `readback 9/9 samples match`，退出码 0 | 注释掉 `SetRenderTargets` 里的 `ClearRenderTargetView` → `readback 0/9 samples match` + 读到全零，退出码 1；**同时 triangle 与 cube 探针也一起失败** |
 | pass 约束 | 3 条拒绝信息（清屏 / 清深度 / 拷贝） | 去掉任一守卫 → 该条拒绝信息消失，验收脚本计数检查失败 |
@@ -176,7 +176,7 @@ swapchain_probe.cpp(101) [raw call on 'raw' (backend handle declared at line 100
 | 每像素字节数（非 4 字节格式） | `--format-probe` 三个格式全部 `mismatched=0`，两边退出码 0 | 把下面**五处**中任意一处改回 `bytes_per_pixel = 4`，全部 exit 1：`vulkan_command_list` → 三个格式全错位；`d3d12_device` → R8/R16 错位；`vulkan_upload` → RGBA32F `row 2 byte 0: got 0 want 77`；`d3d12_command_list` → **逐字节比较通过，只有行距上界抓到**；`vulkan_buffer` → 行距越界且 12240/16384 错位 |
 | 录制状态守卫覆盖度 | 两个后端各 16 个 `RequireRecording("<操作名>")`，`grep` 出的集合完全相同 | 删掉任意一处 → 两边的操作名集合不再相同。**探针版本已经写了**：`--affinity-probe` 从非所有者线程对着同一批 16 个调用点各调一次，断言拒绝计数**恰好等于 16**。把某一处的归属检查改成 `Any` → `15 of 16` 且**只有那一条断言失败**（T1，见 `docs/render-thread-design.md` §3.4c） |
 | 验收代码层（P1a v2） | `[boundary] OK (test layer): 6 file(s) checked` | 在 `engine/test/rhi_probe.cpp` 插入 `ID3D12Device* raw; raw->Release();` → `FAILED` + 行号，退出码 1 |
-| 计数基线（P1a v2） | 公共 29 / 探针 14 / 验收 6，构建绿 | 任一处传错一个数字 → `FAILED: ... has N file(s); the baseline says M`，退出码 1（实测 27 vs 28） |
+| 计数基线（P1a v2） | 公共 31 / 探针 14 / 验收 6，构建绿 | 任一处传错一个数字 → `FAILED: ... has N file(s); the baseline says M`，退出码 1（实测 30 vs 31） |
 | 层依赖方向（P1a v2） | `[layering] OK: 86 file(s) scanned, dependency direction holds (2 deferred edge(s))` | 注入 `core/thread/thread.cpp` 一行 `#include "runtime/render/renderer/camera.hpp"` → `[core -> renderer]` + 退出码 1；伪造 `core -> frame` 豁免 → `deferred edge no longer exists` + 退出码 1 |
 
 **这几条「注入违规验证」不是走过场。** 探针层的第一次实现就是在这步被抓出无效的 ——

@@ -132,7 +132,7 @@ GitHub 直连不通时，git 已配置了本地代理 `http://127.0.0.1:7890`。
 
 ```bat
 :: 不需要 GPU 的三条
-build\bin\rhi_probe.exe --contract             :: RHI 抽象契约（65 条 + api-budget）
+build\bin\rhi_probe.exe --contract             :: RHI 抽象契约（71 条 + api-budget）
 build\bin\rhi_probe.exe --thread-probe         :: core/thread 线程 id 原语
 build\bin\rhi_probe.exe --help-probe           :: 开关表与解析器一致性自检
 

@@ -422,7 +422,7 @@ if(PLATFORM_WINDOWS AND EXISTS "${Daedalus_BOUNDARY_SCRIPT}")
     add_custom_target(DaedalusRHIBoundaryCheck ALL
         COMMAND powershell -NoProfile -ExecutionPolicy Bypass
                 -File "${Daedalus_BOUNDARY_SCRIPT}" -RenderDir "${Daedalus_RENDER_DIR}"
-                -ExpectedPublicFiles 29
+                -ExpectedPublicFiles 31
         WORKING_DIRECTORY "${ENGINE_ROOT_DIR}"
         COMMENT "Checking RHI abstraction boundary (public layer must not leak backend types)"
         VERBATIM)

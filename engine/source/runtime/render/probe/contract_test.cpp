@@ -22,6 +22,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 
+#include "runtime/render/renderer/render_graph.hpp"
 #include "runtime/render/rhi/device.hpp"
 #include "runtime/render/rhi/command_list.hpp"
 #include "runtime/render/rhi/descriptors.hpp"
@@ -471,6 +472,64 @@ int RunContractTest()
         Check(sizeof(Device) <= 2 * sizeof(void*),
               "Device carries no data members (only a vtable pointer)");
         Check(sizeof(CommandList) <= 2 * sizeof(void*), "CommandList carries no data members");
+    }
+
+    // ── 【P3 / M7a：RenderGraph 纯 CPU 计划器（headless 判据）】──────
+    //
+    // 【为什么把它放进 --contract】它是 M7a 的核心逻辑，而蓝图明确了
+    // "纯 CPU，可 headless 测" —— 一个需要 GPU 才能验证的自动屏障实现
+    // 只能靠看画面判断，那正是我们要避免的判据形状。
+    //
+    // 下面四条覆盖：剔除、自动屏障（before 来自实际状态）、已就位不重复发、
+    // 以及 wrong-before 注入是否可观测（注入链路本身也要能被证明）。
+    {
+        using Daedalus::RHI::ResourceState;
+        using Daedalus::RHI::TextureHandle;
+        using Daedalus::Renderer::RenderGraph;
+
+        const TextureHandle texture{1, 1};
+        const RenderGraph::Resource write_decl{texture, ResourceState::RenderTarget, true};
+        const RenderGraph::Resource read_decl{texture, ResourceState::DepthRead, false};
+        const RenderGraph::TextureState present_state{texture, ResourceState::Present};
+
+        const RenderGraph::Plan culled_plan =
+            RenderGraph::BuildPlan(&read_decl, 1, &present_state, 1);
+        Check(culled_plan.culled && culled_plan.barrier_count == 0,
+              "RenderGraph culls a pass with no write declarations");
+
+        const RenderGraph::Plan plan = RenderGraph::BuildPlan(&write_decl, 1, &present_state, 1);
+        Check(plan.barrier_count == 1 &&
+                  plan.barriers[0].before == ResourceState::Present &&
+                  plan.barriers[0].after == ResourceState::RenderTarget,
+              "RenderGraph derives a barrier from the actual state to the declared state");
+
+        const RenderGraph::TextureState rendered_state{texture, ResourceState::RenderTarget};
+        const RenderGraph::Plan no_barrier =
+            RenderGraph::BuildPlan(&write_decl, 1, &rendered_state, 1);
+        Check(no_barrier.barrier_count == 0 && !no_barrier.culled,
+              "RenderGraph emits no barrier when the resource is already in the desired state");
+
+        const RenderGraph::Plan injected =
+            RenderGraph::BuildPlan(&write_decl, 1, &present_state, 1, true);
+        Check(injected.barrier_count == 1 &&
+                  injected.barriers[0].before != plan.barriers[0].before,
+              "RenderGraph's wrong-before injection is observable in the plan");
+
+        // ── M7b：链式死输出（写声明存在，但之后没人读）───────────
+        const RenderGraph::FrameResourceUse uses[3] = {
+            {texture, 0, true, false},   // pass0 写
+            {texture, 1, false, false},  // pass1 读 → pass0 是活的
+            {texture, 2, true, false},   // pass2 写，之后没人读 → 死输出
+        };
+        bool live[3] = {};
+        Check(RenderGraph::ComputeLiveness(uses, 3, 3, live) && live[0] && !live[1] && !live[2],
+              "RenderGraph keeps a write read by a later pass and culls a write nobody reads");
+
+        const RenderGraph::FrameResourceUse external_use{texture, 0, true, true};
+        bool external_live[1] = {};
+        Check(RenderGraph::ComputeLiveness(&external_use, 1, 1, external_live) &&
+                  external_live[0],
+              "RenderGraph keeps a write that is an external frame output");
     }
 
     // ── 【P1c：公共 API 预算的可读账本】────────────────────────────

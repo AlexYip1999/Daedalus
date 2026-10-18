@@ -226,7 +226,7 @@ OFF 会让它原有的配置失效，点运行时报 `No suitable project found 
 
 | 文件 | 验什么 | 对应 |
 |---|---|---|
-| `contract_test.cpp` | RHI 抽象接口的性质（**不需要 GPU**） | `--contract` 65/0 + `api-budget` |
+| `contract_test.cpp` | RHI 抽象接口的性质（**不需要 GPU**） | `--contract` 71/0 + `api-budget` |
 | `thread_probe.cpp` | `ThisThreadId()` 同线程稳定、跨线程唯一 | `--thread-probe` 4/4 |
 | `affinity_probe.cpp` | **线程归属**：16 个录制操作从非所有者线程调用**全部被拒**，而所有者线程不被误伤 | `--affinity-probe`（两个后端） |
 | `swapchain_probe.cpp` | **隐藏窗口**上跑通「创建 → 转状态 → 清屏 → Present → resize → 销毁」 | M2 |
@@ -437,6 +437,26 @@ UE 的渲染框架**问题不在底层（RDG / RHI 都很好），而在 L3 场�
 > "排序没生效"（这是本次改动抓到的第二个判据形状错误）。
 > 像素基线**有意变更**：geometry 43699→43688（tint 亮度微调），
 > clear/hues/all_zero 不变；`baseline.json` 与 `check_docs_numbers` 已同步。
+>
+> **P3 / M7a（线性 RDG-lite）**：`renderer/render_graph.{hpp,cpp}` 是**纯 CPU**
+> 的 pass 计划器 —— 输入"每个 pass 声明了哪些资源、期望什么状态"与
+> "这些纹理当前状态"快照，输出"要发哪些屏障、哪个 pass 是死的"。
+> `Renderer::BeginPass` 只负责把计划变成命令。三个关键性质：
+> ① 自动屏障的 `before` 必须来自 `GetTextureInfo`（实际状态），
+> 于是 `TransitionStats::mismatched_before` 成了判据；
+> ② 无写声明的 pass 直接剔除，`culled_passes` 进结果行；
+> ③ 判定逻辑可 headless 测 —— `--contract` 里有 4 条不依赖 GPU 的检查
+> （剔除/自动屏障/已就位不发/注入可观）。
+> 注入验证：只读 pass → `culled=1` + exit 1；错误 before →
+> D3D12 `transition REJECTED` + exit 1。明确不做：重排/别名/瞬态/并行。
+>
+> **P3 / M7b（链式死输出剔除）**：M7a 只抓"完全没有写声明"的 pass；
+> M7b 抓"写了但之后没人读、也不是外部输出"的 pass。
+> `RenderGraph::ComputeLiveness` 是纯 CPU 的倒序活跃性分析（线性 + 无别名
+> ⇒ 一遍扫描），`RenderOnce` 在执行前对整帧求 live 并跳过死 pass。
+> 判据进结果行：`dead_output=0`；注入"写深度但之后无人读"→
+> `dead_output=1` + exit 1，像素不变。`--contract` 另有 2 条 headless
+> liveness 检查（链式保活 / 外部输出保活），总数 **71**。
 
 ### 公共层 `rhi/`
 
@@ -479,7 +499,7 @@ UE 的渲染框架**问题不在底层（RDG / RHI 都很好），而在 L3 场�
 
 | 部分 | 状态 |
 |---|---|
-| `rhi/` 公共层 | ✅ 完整（边界检查 **29 个公共层文件 + 14 个探针文件 + 6 个验收代码文件**，后端类型零泄漏；层方向检查覆盖 86 个文件；含 `frame/`、`scene/`、`resource/` 与 `diagnostics.hpp`） |
+| `rhi/` 公共层 | ✅ 完整（边界检查 **31 个公共层文件 + 14 个探针文件 + 6 个验收代码文件**，后端类型零泄漏；层方向检查覆盖 86 个文件；含 `frame/`、`scene/`、`resource/` 与 `diagnostics.hpp`） |
 | `rhi/d3d12/` | ✅ 完整（14 个文件） |
 | `rhi/vulkan/` | ✅ 完整 —— **整套抽象设计的证伪点** |
 | `renderer/` 骨架 | ✅ `R1`：`Renderer` / `RenderObject` / `MeshPool` / `EngineRenderContext` |

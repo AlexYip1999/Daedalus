@@ -184,6 +184,15 @@ public:
         return device != nullptr ? device->GetPipelineStats() : Daedalus::RHI::PipelineStats{};
     }
 
+    // 状态转换的自检统计（P3 / RDG-lite 判据：`mismatched_before` 必须 0）。
+    // 它来自后端的权威记账：调用方声明 before 写错时计数 +1，
+    // 所以"自动屏障的 before 是从实际状态读出来的"这件事可以被断言。
+    Daedalus::RHI::TransitionStats GetTransitionStats() const
+    {
+        Daedalus::RHI::Device* device = m_render.GetDevice();
+        return device != nullptr ? device->GetTransitionStats() : Daedalus::RHI::TransitionStats{};
+    }
+
     // 渲染器本身（验收用）。**只读** —— 返回 const 指针，
     // 因为探针要读的是 `FrameStats`，而不是去驱动渲染。
     //

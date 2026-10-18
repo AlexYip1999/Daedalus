@@ -199,6 +199,26 @@ public:
         // 深度测试不再产生写带宽，且 overdraw 的像素着色被省掉）。
         bool depth_only{false};
 
+        // ── 【P3 / RDG-lite：pass 的资源声明】───────────────────────
+        //
+        // 每个 pass 声明"我要用哪些纹理、用完希望它们在什么状态"。
+        // `Renderer::BeginPass` 据此**自动**发屏障（从 `GetTextureInfo`
+        // 读到的实际状态 → 声明的目标状态），不再手写 Present→RT /
+        // 深度转换 —— 手写版本在加一个 pass 时就要多写一段，而漏写的
+        // 症状是"某个后端画面不对"，不是一条屏障错误。
+        //
+        // `write=true` 还决定**死 pass 剔除**：一个所有声明都是读的 pass
+        // 不产生任何输出（线性、无别名、无副作用），直接跳过。
+        struct ResourceDecl
+        {
+            RHI::TextureHandle texture{};
+            RHI::ResourceState state{RHI::ResourceState::Undefined};
+            bool write{false};
+        };
+        static constexpr uint32_t kMaxResourceDecls = 4;
+        ResourceDecl resources[kMaxResourceDecls];
+        uint32_t resource_count{0};
+
         const char* debug_name{nullptr};
     };
 
@@ -280,6 +300,10 @@ public:
         CountBarrier(count);
     }
 
+    // 【P3 / M7b】链式死输出的剔除发生在**消费侧的计划阶段**（它需要在
+    // 执行前看到整帧的读写集合）；本层只负责把这个数记进 FrameStats。
+    void CountDeadOutputCulled(uint32_t count);
+
     // ── 统计 ─────────────────────────────────────────────────────
     //
     // 【为什么 `pipeline_switches` 到现在才出现（R4c）】
@@ -322,6 +346,16 @@ public:
         // M6b 的目标形状是 16 个实例 / 2–3 条 PSO —— 实例之间只换 set 2，
         // 不换管线。`distinct_pipelines` 与它是两个不同层次的量。
         uint32_t distinct_materials{0};
+
+        // ── 【P3 / RDG-lite】───────────────────────────────────────
+        // 本帧被剔除的 pass 数（无写声明的 pass）。它必须可数，否则
+        // "剔除"与"忘了执行"在结果里长得一样。
+        uint32_t culled_passes{0};
+        // 【P3 / M7b】被"链式死输出"剔除的 pass 数：有写声明，但它的
+        // 写入没有任何后续 pass 读取、也不是外部输出。与上面的
+        // `culled_passes` 分开计数 —— 两种剔除的判据不同，混在一个
+        // 数字里会让"是哪条规则生效"变得不可知。
+        uint32_t culled_dead_output_passes{0};
     };
     // ── 统计（T5 之后**跨线程**，所以有锁）────────────────────────
     //
@@ -412,6 +446,8 @@ private:
     void CountBarrier(uint32_t count);
     // 本帧各 pass 内部的 PSO 转移（不含 pass 首次绑定）—— 见 FrameStats。
     void CountPassPipelineTransition();
+    // 被剔除的 pass（P3 / RDG-lite）。
+    void CountCulledPass();
     // 记录本帧第一次见到的 PSO；同一个 PSO 重复出现不重复计数。
     void CountDistinctPipeline(RHI::PipelineHandle pipeline);
     // 记录本帧第一次见到的材质实例（M6b）。同一材质重复绘制不重复计数。
@@ -460,6 +496,9 @@ private:
     // 本 pass 是否写颜色。只有写颜色的 pass 才把材质序列记进
     // `m_emitted_materials`（排序与切换判据只关心这些 pass）。
     bool m_pass_write_color{true};
+    // 本 pass 是否被死 pass 剔除（P3）。被剔除时 Submit 不进队列、
+    // EndPass 直接返回 —— `BeginPass`/`EndPass` 仍成对，调用方无需特判。
+    bool m_pass_culled{false};
 
     // ── 本 pass 当前生效的材质（R4c）──────────────────────────────
     //

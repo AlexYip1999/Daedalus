@@ -114,6 +114,8 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 | **P2-M6a-a** | `FramePacket::passes[]` 定长 pass 列表（kind / first_object / object_count / load 语义 / AddPass 溢出计数）；`RenderOnce` 按 packet 循环 pass；`Renderer::EndPass` 拥有 `EndRenderPass`；`FrameStats` 增 `passes / distinct_pipelines / barrier_count`；场景 KPI 断言 passes/distinct/barriers | 四组合签名不变；结果行新增 `passes=1 distinct=2 barriers=1`；注入"多一个空 pass" → `--scene` exit=1；全部探针/test-all 绿 | 未提交（2026-10-17） |
 | **P2-M6a-b** | depth prepass 第二 pass：场景新增 depth-only PSO（写掩码 0 + 深度写开），主通道 PSO 深度 ReadOnly；`Renderer::PassDesc.depth_only` + pass 级 PSO override + 深度状态显式转换（DepthWrite/DepthRead）；Vulkan 后端修两处写死（depth-only pass 被拒、深度附着 imageLayout 不看实际状态） | 像素签名不变 `43699/877901`；KPI **passes=2 draws=32 distinct=3 switches=3 barriers=5**（有意基线变化，baseline/docs-numbers 同步）；注入跳过 prepass → `--scene` exit=1 且三条 KPI 断言全红、像素不变；两后端四组合绿 | 未提交（2026-10-17） |
 | **P2c-M6b** | 16 材质实例 / 2 条材质 PSO（+depth prepass = 3 distinc）/ 8-8 分组：场景改为 16 个 `CreateMaterial`（0–7 管线 A 无 set2，8–15 管线 B 每实例独立 tint 常量）；`FrameStats.distinct_materials` + `GetEmittedPipelineOrder`；排序判据改按**管线**转移；PSO KPI 四指标进结果行（`pso_created/pso_cache_hits/pso_used_never/distinct`）；删掉源码里 4 处 `--dump-psos` 悬空注释 | 两后端结果行一致：`instances=16 pso_created=3 pso_cache_hits=0 pso_used_never=0 distinct=3`；像素**有意变更**（geometry 43699→43688，clear/hues 不变）并同步 baseline；注入"实例塌缩"→实例断言 exit=1；注入"PSO 去重少报一条"→distinct 断言 exit=1；恢复全绿 | 未提交（2026-10-17） |
+| **P3-M7a** | `renderer/render_graph.{hpp,cpp}`：纯 CPU 线性 RDG 计划器（声明 Resource→自动屏障、无写声明剔除）；`Renderer::PassDesc.resources[]`；`BeginPass` 改由计划器给屏障/剔除，执行侧只照计划发命令；场景结果行新增 `culled/mismatched` | `--contract` 新增 4 条 headless 检查（剔除/自动屏障/已就位不发/注入可观）；四组合签名与 `barriers=5 mismatched=0 culled=0` 不变；注入只读 pass → `culled=1` + exit=1；注入错误 before → D3D12 `transition REJECTED` + exit=1；边界公共层 29→31、contract 65→69 同步 | 未提交（2026-10-17） |
+| **P3-M7b** | 链式死输出剔除：`RenderGraph::ComputeLiveness`（倒序活跃性分析：写入被后续 pass 读，或为外部输出，否则死）；`RenderOnce` 在执行前对整帧求 live，跳过死 pass；`FrameStats.culled_dead_output_passes` + 结果行 `dead_output` 入 baseline | `--contract` +2 条 headless 检查（链式 live / 外部输出保活）→ **71**；正常帧 `dead_output=0`；注入"写深度但之后无人读"→ `dead_output=1` + exit=1、像素不变；M7a 只读注入仍 exit=1（改由 dead_output 断言捕获）；四组合与 acceptance 基线不变 | 未提交（2026-10-17） |
 
 > **T3 落地时发现两条设计文档没预料到的事**（都写进 `render-thread-design.md` §5.0f）：
 >
@@ -211,7 +213,10 @@ T4 要搬的三块是 `CreateShaders / CreatePipeline / CreateObjects` ——
 > 单状态机、等待/暂停失败传播）✅。**P1 完成**。
 > **P2**：M6a（pass 列表 + depth prepass，KPI 2/32/3/3/5）✅；
 > **M6b**（16 材质实例 / 3 distinct PSO / PSO KPI 四指标进结果行，
-> 像素有意变更并同步基线）✅。**P2 完成**。下一步 P3（RDG-lite）。
+> 像素有意变更并同步基线）✅。**P2 完成**。
+> **P3**：M7a（`RenderGraph` 纯 CPU 计划器：声明式屏障 + 无写 pass 剔除 +
+> headless contract 检查）✅；M7b（链式死输出剔除 + `dead_output` 计数）✅。
+> **P3 完成**。下一步 P4（glTF 最小子集 + D19：Scene 数据模型可加载）。
 
 1. **P1a Frame 层拆分**（`runtime/frame/` 与 `renderer/` 解耦）：
    `FrameQueue<Payload, MaxReady>` 模板 + 载荷移到 `renderer/frame_packet.hpp`；

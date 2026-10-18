@@ -1,5 +1,6 @@
 #include "runtime/render/renderer/engine_render_context.hpp"
 
+#include "runtime/render/renderer/render_graph.hpp"
 #include "runtime/render/rhi/command_list.hpp"
 
 #include <cstdio>
@@ -32,6 +33,16 @@ constexpr bool kInjectExtraPass = false;
 // 画面**仍然相同**（主通道自己清深度），但 passes/distinct/barriers/draws
 // 全都会变成单 pass 的值 —— 场景的 M6a KPI 断言必须失败。
 constexpr bool kInjectSkipDepthPrepass = false;
+// 【P3 / RDG-lite 的可证伪注入】在 pass 列表末尾追加一个只读 pass
+// （用深度但只读、不写颜色）。它没有任何写声明 → 必须被剔除；
+// 场景断言 `culled_passes == 0`，因此这条注入必然让 --scene 失败。
+// 画面不变（剔除 = 什么都没执行），失败只可能来自剔除计数。
+constexpr bool kInjectReadOnlyPass = false;
+// 【P3 / M7b 的可证伪注入】追加一个**写深度、但之后没有任何 pass 读它**
+// 的 pass（链式死输出）。M7a 的无写声明规则抓不到它（它有写声明），
+// 只有 M7b 的活跃性分析会剔除。场景断言 `dead_output==0`，因此必红。
+// 画面不变（该 pass 被整段跳过）。
+constexpr bool kInjectDeadOutputPass = false;
 }  // namespace
 
 const char* ToString(ContextState state)
@@ -1532,6 +1543,43 @@ void EngineRenderContext::BuildPacket(FramePacket& packet)
                 std::snprintf(extra->debug_name, sizeof(extra->debug_name), "InjectedEmpty");
             }
         }
+
+        if constexpr (kInjectReadOnlyPass)
+        {
+            // 注入：只读 pass（用深度、但不写任何东西）→ RDG-lite 必须剔除。
+            FramePass* read_only = packet.AddPass();
+            if (read_only != nullptr)
+            {
+                *read_only = packet.passes[packet.pass_count - 1];
+                read_only->kind = FramePassKind::MainColor;
+                read_only->write_color = false;
+                read_only->clear_color = false;
+                read_only->use_depth = true;
+                read_only->clear_depth = false;
+                read_only->object_count = packet.object_count;
+                std::snprintf(
+                    read_only->debug_name, sizeof(read_only->debug_name), "InjectedReadOnly");
+            }
+        }
+
+        if constexpr (kInjectDeadOutputPass)
+        {
+            // 注入：写深度、但之后没有任何 pass 读它 → 链式死输出。
+            FramePass* dead = packet.AddPass();
+            if (dead != nullptr)
+            {
+                *dead = packet.passes[packet.pass_count - 1];
+                dead->kind = FramePassKind::DepthPrepass;
+                dead->first_object = 0;
+                dead->object_count = 0;
+                dead->write_color = false;
+                dead->clear_color = false;
+                dead->use_depth = true;
+                dead->clear_depth = false;
+                std::snprintf(
+                    dead->debug_name, sizeof(dead->debug_name), "InjectedDeadOutput");
+            }
+        }
     }
 
     // 【越界必须响亮】固定容量换来的正是"能报出来"这件事 ——
@@ -1790,8 +1838,83 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
         }
     }
 
+    // ── 【P3 / M7b：链式死输出剔除 —— 先看整帧，再执行】───────────
+    //
+    // M7a 的剔除发生在 `Renderer::BeginPass`（它只看得到当前 pass）。
+    // M7b 需要"后面还有谁读我写的东西"，所以计划必须提前到整帧可见的
+    // 位置 —— 这里。判据来自 `RenderGraph::ComputeLiveness`（纯 CPU，
+    // 已有 headless contract 检查）：一个 pass 的写入只有两种被需要的
+    // 理由 —— ① 被后续 pass 读；② 是帧末外部输出（back buffer 会被
+    // present / 回读）。线性执行、无别名，所以一遍扫描就够。
+    bool pass_live[kMaxFramePasses] = {};
+    {
+        RenderGraph::FrameResourceUse uses[kMaxFramePasses * 3];
+        uint32_t use_count = 0;
+        const auto add_use = [&uses, &use_count](RHI::TextureHandle texture,
+                                                 uint32_t pass_index,
+                                                 bool write,
+                                                 bool external_output)
+        {
+            if (!texture.IsValid() || use_count >= kMaxFramePasses * 3)
+            {
+                return;
+            }
+            RenderGraph::FrameResourceUse& use = uses[use_count++];
+            use.texture = texture;
+            use.pass_index = pass_index;
+            use.write = write;
+            use.external_output = external_output;
+        };
+
+        for (uint32_t i = 0; i < packet.pass_count && i < kMaxFramePasses; ++i)
+        {
+            const FramePass& frame_pass = packet.passes[i];
+            if (frame_pass.write_color)
+            {
+                // 颜色写到 back buffer：它在帧末被 present / 回读，是外部输出。
+                add_use(back_buffer, i, true, true);
+            }
+            if (frame_pass.use_depth)
+            {
+                if (frame_pass.kind == FramePassKind::DepthPrepass)
+                {
+                    add_use(m_depth_buffer, i, true, false);
+                }
+                else
+                {
+                    add_use(m_depth_buffer, i, false, false);
+                }
+            }
+        }
+
+        if (!RenderGraph::ComputeLiveness(uses, use_count, packet.pass_count, pass_live))
+        {
+            // 计划失败时**不做剔除**：宁可多执行，也不要在参数异常时
+            // 静默丢 pass（丢 pass 的表现是画面缺东西，很难归因）。
+            for (uint32_t i = 0; i < kMaxFramePasses; ++i)
+            {
+                pass_live[i] = true;
+            }
+        }
+    }
+
+    uint32_t dead_output_pass_count = 0;
+    for (uint32_t i = 0; i < packet.pass_count && i < kMaxFramePasses; ++i)
+    {
+        if (!pass_live[i])
+        {
+            ++dead_output_pass_count;
+        }
+    }
+    m_renderer.CountDeadOutputCulled(dead_output_pass_count);
+
     for (uint32_t pass_index = 0; pass_index < packet.pass_count; ++pass_index)
     {
+        if (!pass_live[pass_index])
+        {
+            continue;  // M7b：链式死输出，整段跳过（不 BeginPass、不提交）
+        }
+
         const FramePass& frame_pass = packet.passes[pass_index];
 
         Renderer::PassDesc pass;
@@ -1814,6 +1937,36 @@ void EngineRenderContext::RenderOnce(const FramePacket& packet)
         pass.frame_bind_group = packet.frame_bind_groups[frame_slot];
         pass.debug_name =
             frame_pass.debug_name[0] != '\0' ? frame_pass.debug_name : "FramePass";
+
+        // ── 【P3 / RDG-lite：把资源声明翻译成 pass 的屏障需求】──────
+        //
+        // 生产侧只声明**语义**（写颜色 / 用深度 / 深度写或读），这里
+        // 才把句柄填进去 —— 生产方不碰设备（拿不到 back buffer 句柄）。
+        // Renderer 据此自动发屏障，并根据"有没有写声明"剔除死 pass。
+        auto add_decl = [&pass](RHI::TextureHandle texture,
+                                RHI::ResourceState state,
+                                bool write)
+        {
+            if (!texture.IsValid() || pass.resource_count >= Renderer::PassDesc::kMaxResourceDecls)
+            {
+                return;
+            }
+            Renderer::PassDesc::ResourceDecl& decl = pass.resources[pass.resource_count++];
+            decl.texture = texture;
+            decl.state = state;
+            decl.write = write;
+        };
+        if (frame_pass.write_color)
+        {
+            add_decl(back_buffer, RHI::ResourceState::RenderTarget, true);
+        }
+        if (frame_pass.use_depth)
+        {
+            const bool depth_write = (frame_pass.kind == FramePassKind::DepthPrepass);
+            add_decl(m_depth_buffer,
+                     depth_write ? RHI::ResourceState::DepthWrite : RHI::ResourceState::DepthRead,
+                     depth_write);
+        }
 
         // Present -> RenderTarget 的转换由 Renderer::BeginPass 发出，
         // 这里不再重复 —— 重复会让 Vulkan 拿到两条针对同一张图的屏障。

@@ -6,7 +6,7 @@
   "probe": {
     "option_lines": 23,
     "flag_spellings": 24,
-    "contract_checks": 65,
+    "contract_checks": 71,
     "thread_probe_checks": 4,
     "backend_probe_steps": 45,
     "selftest_assertions": 16,
@@ -14,7 +14,7 @@
     "suspend_shutdown_runs": 5
   },
   "boundary": {
-    "public_files": 29,
+    "public_files": 31,
     "probe_files": 14,
     "test_files": 6
   },
@@ -50,7 +50,10 @@
       "instances": 16,
       "pso_created": 3,
       "pso_cache_hits": 0,
-      "pso_used_never": 0
+      "pso_used_never": 0,
+      "culled": 0,
+      "dead_output": 0,
+      "mismatched": 0
     },
     "resize_800x450": {
       "width": 800,
