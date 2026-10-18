@@ -55,11 +55,11 @@ VkDescriptorType ToVkDescriptorType(BindingType type)
 {
     switch (type)
     {
-        case BindingType::UniformBuffer:  return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        case BindingType::StorageBuffer:  return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        case BindingType::UniformBuffer: return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        case BindingType::StorageBuffer: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         case BindingType::SampledTexture: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         case BindingType::StorageTexture: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        case BindingType::Sampler:        return VK_DESCRIPTOR_TYPE_SAMPLER;
+        case BindingType::Sampler: return VK_DESCRIPTOR_TYPE_SAMPLER;
         case BindingType::CombinedTextureSampler:
             // 不该走到这里 —— CreatePipelineLayout 已经拒绝了这个类型。
             return VK_DESCRIPTOR_TYPE_MAX_ENUM;
@@ -67,7 +67,7 @@ VkDescriptorType ToVkDescriptorType(BindingType type)
     return VK_DESCRIPTOR_TYPE_MAX_ENUM;
 }
 
-} // namespace
+}  // namespace
 
 // ─────────────────────────────────────────────────────────────────────
 // 描述符池
@@ -89,31 +89,31 @@ bool VulkanDevice::EnsureDescriptorPool()
     }
 
     VkDescriptorPoolSize sizes[] = {
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         256 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         256 },
-        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          256 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,           64 },
-        { VK_DESCRIPTOR_TYPE_SAMPLER,                256 },
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 256},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256},
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 256},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64},
+        {VK_DESCRIPTOR_TYPE_SAMPLER, 256},
     };
 
-    VkDescriptorPoolCreateInfo info{ };
-    info.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    VkDescriptorPoolCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     // 【FREE_DESCRIPTOR_SET 必须开】
     // 不开的话，vkFreeDescriptorSets 是非法的，单个 BindGroup 的销毁
     // 就只能靠 vkResetDescriptorPool —— 而后者会让池里**所有**描述符集
     // 一起失效，于是销毁一个 BindGroup 会连带作废其它还活着的。
     //
     // 那个症状是"销毁 A 之后 B 也不工作了"，极难归因到池的标志位。
-    info.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    info.maxSets       = 512;
+    info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    info.maxSets = 512;
     info.poolSizeCount = static_cast<uint32_t>(std::size(sizes));
-    info.pPoolSizes    = sizes;
+    info.pPoolSizes = sizes;
 
     const VkResult r = vkCreateDescriptorPool(m_device, &info, nullptr, &m_descriptor_pool);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkCreateDescriptorPool failed (%d)\n",
-                     static_cast<int>(r));
+        std::fprintf(
+            stderr, "[RHI][Vulkan] vkCreateDescriptorPool failed (%d)\n", static_cast<int>(r));
         m_descriptor_pool = VK_NULL_HANDLE;
         return false;
     }
@@ -133,7 +133,7 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
     if (layout == nullptr)
     {
         std::fprintf(stderr, "[RHI][Vulkan] CreateBindGroup: invalid layout handle\n");
-        return { };
+        return {};
     }
 
     // 【set 号是值，不是下标 —— 与 D3D12 侧那个坑同一个教训】
@@ -146,31 +146,32 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
         std::fprintf(stderr,
                      "[RHI][Vulkan] CreateBindGroup: set %u is not declared in this layout "
                      "(highest declared set is %zu).\n",
-                     desc.set, layout->set_layouts.empty() ? 0 : layout->set_layouts.size() - 1);
-        return { };
+                     desc.set,
+                     layout->set_layouts.empty() ? 0 : layout->set_layouts.size() - 1);
+        return {};
     }
 
     if (!EnsureDescriptorPool())
     {
-        return { };
+        return {};
     }
 
     VkDescriptorSetLayout set_layout = layout->set_layouts[desc.set];
     if (set_layout == VK_NULL_HANDLE)
     {
         std::fprintf(stderr, "[RHI][Vulkan] CreateBindGroup: set %u has a null layout\n", desc.set);
-        return { };
+        return {};
     }
 
     // ── ① 分配描述符集 ───────────────────────────────────────────
-    VkDescriptorSetAllocateInfo alloc{ };
-    alloc.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    alloc.descriptorPool     = m_descriptor_pool;
+    VkDescriptorSetAllocateInfo alloc{};
+    alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    alloc.descriptorPool = m_descriptor_pool;
     alloc.descriptorSetCount = 1;
-    alloc.pSetLayouts        = &set_layout;
+    alloc.pSetLayouts = &set_layout;
 
     VulkanBindGroupEntry entry;
-    entry.set  = desc.set;
+    entry.set = desc.set;
     entry.name = desc.debug_name ? desc.debug_name : "<unnamed bind group>";
 
     VkResult r = vkAllocateDescriptorSets(m_device, &alloc, &entry.set_handle);
@@ -180,8 +181,9 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
                      "[RHI][Vulkan] vkAllocateDescriptorSets('%s') failed (%d). If this is "
                      "VK_ERROR_OUT_OF_POOL_MEMORY, the descriptor pool is exhausted -- see "
                      "EnsureDescriptorPool.\n",
-                     entry.name.c_str(), static_cast<int>(r));
-        return { };
+                     entry.name.c_str(),
+                     static_cast<int>(r));
+        return {};
     }
 
     // ── ② 写入描述符 ─────────────────────────────────────────────
@@ -196,19 +198,19 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
     // 保证 pBufferInfo / pImageInfo 指向的数组**活到调用结束**——
     // 那是很容易写出悬垂指针的地方（它们不是被拷贝的）。
     std::vector<VkDescriptorBufferInfo> buffer_infos;
-    std::vector<VkDescriptorImageInfo>  image_infos;
-    std::vector<VkWriteDescriptorSet>   writes;
+    std::vector<VkDescriptorImageInfo> image_infos;
+    std::vector<VkWriteDescriptorSet> writes;
     buffer_infos.reserve(desc.items.size());
     image_infos.reserve(desc.items.size());
     writes.reserve(desc.items.size());
 
     for (const BindGroupItem& item : desc.items)
     {
-        VkWriteDescriptorSet write{ };
-        write.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet          = entry.set_handle;
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = entry.set_handle;
         // 【binding 号就是寄存器号 —— 与 D3D12 侧同一个约定】
-        write.dstBinding      = item.binding;
+        write.dstBinding = item.binding;
         write.dstArrayElement = 0;
         // 【BindGroupItem 没有 count 字段】抽象层的一个 BindGroupItem
         // 描述一个绑定，而 bindless 的"无界数组"是通过
@@ -216,7 +218,7 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
         // 所以这里恒为 1 —— 写成 item.count 会编译失败，
         // 而那个失败正好提醒了这件事。
         write.descriptorCount = 1;
-        write.descriptorType  = ToVkDescriptorType(item.type);
+        write.descriptorType = ToVkDescriptorType(item.type);
 
         if (write.descriptorType == VK_DESCRIPTOR_TYPE_MAX_ENUM)
         {
@@ -224,29 +226,32 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
                          "[RHI][Vulkan] CreateBindGroup('%s'): binding %u has an unsupported "
                          "type (%d). Note CombinedTextureSampler is deliberately unsupported -- "
                          "use SampledTexture + Sampler.\n",
-                         entry.name.c_str(), item.binding, static_cast<int>(item.type));
-            return { };
+                         entry.name.c_str(),
+                         item.binding,
+                         static_cast<int>(item.type));
+            return {};
         }
 
-        if (item.type == BindingType::UniformBuffer ||
-            item.type == BindingType::StorageBuffer)
+        if (item.type == BindingType::UniformBuffer || item.type == BindingType::StorageBuffer)
         {
             const VulkanBufferEntry* b = m_buffers.Get(item.buffer);
             if (b == nullptr || b->buffer == VK_NULL_HANDLE)
             {
                 std::fprintf(stderr,
                              "[RHI][Vulkan] CreateBindGroup('%s'): binding %u has an invalid "
-                             "buffer\n", entry.name.c_str(), item.binding);
-                return { };
+                             "buffer\n",
+                             entry.name.c_str(),
+                             item.binding);
+                return {};
             }
 
-            VkDescriptorBufferInfo bi{ };
+            VkDescriptorBufferInfo bi{};
             bi.buffer = b->buffer;
             bi.offset = item.offset;
             // 【size 为 0 表示"到缓冲末尾"】与 D3D12 侧同一个约定。
             // 填 0 而不是实际大小是有意的：它让"只知道句柄不知道大小"
             // 的调用方也能写对。
-            bi.range  = (item.size != 0) ? item.size : VK_WHOLE_SIZE;
+            bi.range = (item.size != 0) ? item.size : VK_WHOLE_SIZE;
             buffer_infos.push_back(bi);
 
             write.pBufferInfo = &buffer_infos.back();
@@ -279,14 +284,16 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
                 {
                     std::fprintf(stderr,
                                  "[RHI][Vulkan] CreateBindGroup('%s'): binding %u has an invalid "
-                                 "sampler handle\n", entry.name.c_str(), item.binding);
-                    return { };
+                                 "sampler handle\n",
+                                 entry.name.c_str(),
+                                 item.binding);
+                    return {};
                 }
 
-                VkDescriptorImageInfo ii{ };
-                ii.sampler     = s->sampler;
-                ii.imageView   = VK_NULL_HANDLE;   // 纯采样器绑定没有视图
-                ii.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;   // 同上，被忽略
+                VkDescriptorImageInfo ii{};
+                ii.sampler = s->sampler;
+                ii.imageView = VK_NULL_HANDLE;  // 纯采样器绑定没有视图
+                ii.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;  // 同上，被忽略
                 image_infos.push_back(ii);
 
                 write.pImageInfo = &image_infos.back();
@@ -299,19 +306,21 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
                 {
                     std::fprintf(stderr,
                                  "[RHI][Vulkan] CreateBindGroup('%s'): binding %u has an invalid "
-                                 "texture handle\n", entry.name.c_str(), item.binding);
-                    return { };
+                                 "texture handle\n",
+                                 entry.name.c_str(),
+                                 item.binding);
+                    return {};
                 }
 
                 // 【存储纹理走 GENERAL，采样纹理走 SHADER_READ_ONLY】
                 // 这是两个不同的 layout，而不是"随便选一个能用的"。
                 // 存储纹理要能被着色器写，而写入要求 GENERAL。
-                VkDescriptorImageInfo ii{ };
-                ii.sampler     = VK_NULL_HANDLE;
-                ii.imageView   = t->view;
+                VkDescriptorImageInfo ii{};
+                ii.sampler = VK_NULL_HANDLE;
+                ii.imageView = t->view;
                 ii.imageLayout = (item.type == BindingType::StorageTexture)
-                                     ? VK_IMAGE_LAYOUT_GENERAL
-                                     : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                                   ? VK_IMAGE_LAYOUT_GENERAL
+                                   : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 image_infos.push_back(ii);
 
                 write.pImageInfo = &image_infos.back();
@@ -322,8 +331,10 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
                 // 已经把它判成 MAX_ENUM 并在上面报过错。
                 std::fprintf(stderr,
                              "[RHI][Vulkan] CreateBindGroup('%s'): binding %u has an unhandled "
-                             "binding type\n", entry.name.c_str(), item.binding);
-                return { };
+                             "binding type\n",
+                             entry.name.c_str(),
+                             item.binding);
+                return {};
             }
         }
 
@@ -337,13 +348,15 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
     // 反过来（边填边提交）就是一个真实的悬垂指针 bug。
     if (!writes.empty())
     {
-        vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(),
-                               0, nullptr);
+        vkUpdateDescriptorSets(
+            m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
 
     std::fprintf(stderr,
                  "[RHI][Vulkan] bind group created: '%s' (set %u, %zu binding(s))\n",
-                 entry.name.c_str(), desc.set, desc.items.size());
+                 entry.name.c_str(),
+                 desc.set,
+                 desc.items.size());
 
     return m_bind_groups.Allocate(std::move(entry));
 }
@@ -351,7 +364,8 @@ BindGroupHandle VulkanDevice::CreateBindGroup(const BindGroupDesc& desc)
 // ─────────────────────────────────────────────────────────────────────
 // 查询与销毁
 // ─────────────────────────────────────────────────────────────────────
-const VulkanDevice::VulkanBindGroupEntry* VulkanDevice::GetBindGroupEntry(BindGroupHandle handle) const
+const VulkanDevice::VulkanBindGroupEntry*
+VulkanDevice::GetBindGroupEntry(BindGroupHandle handle) const
 {
     return m_bind_groups.Get(handle);
 }
@@ -365,7 +379,8 @@ void VulkanDevice::Destroy(BindGroupHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][Vulkan] Destroy(bind group): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
         return;
     }
@@ -386,4 +401,4 @@ void VulkanDevice::Destroy(BindGroupHandle handle)
     }
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

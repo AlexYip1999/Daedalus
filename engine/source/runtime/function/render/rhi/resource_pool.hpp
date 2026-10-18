@@ -42,7 +42,7 @@
 namespace Daedalus::RHI
 {
 
-template <typename T, typename Tag>
+template<typename T, typename Tag>
 class ResourcePool
 {
 public:
@@ -62,13 +62,13 @@ public:
         {
             index = static_cast<uint32_t>(m_slots.size());
             m_slots.push_back(std::move(value));
-            m_generations.push_back(1);   // 见文件头：从 1 开始
+            m_generations.push_back(1);  // 见文件头：从 1 开始
             m_alive.push_back(false);
         }
 
         m_alive[index] = true;
         ++m_live_count;
-        return Handle<Tag>{ index, m_generations[index] };
+        return Handle<Tag>{index, m_generations[index]};
     }
 
     // 按句柄取槽位。**句柄不匹配时返回 nullptr 而不是断言崩溃** ——
@@ -144,19 +144,28 @@ public:
     // live_count 是 MemoryStats::live_*_count 的来源。它是**真的**了 ——
     // 在池子存在之前那两个字段只能是 0，而"填一个看起来合理的数字"
     // 会让泄漏检测在不知不觉中失效（见 device.hpp 的说明）。
-    uint64_t live_count()   const { return m_live_count; }
-    uint32_t slot_count()   const { return static_cast<uint32_t>(m_slots.size()); }
-    uint32_t free_count()   const { return static_cast<uint32_t>(m_free_list.size()); }
+    uint64_t live_count() const
+    {
+        return m_live_count;
+    }
+    uint32_t slot_count() const
+    {
+        return static_cast<uint32_t>(m_slots.size());
+    }
+    uint32_t free_count() const
+    {
+        return static_cast<uint32_t>(m_free_list.size());
+    }
 
     // 遍历所有活着的槽位。用于 --dump-alive-resources 与调试输出。
-    template <typename Fn>
+    template<typename Fn>
     void ForEachAlive(Fn&& fn) const
     {
         for (uint32_t i = 0; i < m_slots.size(); ++i)
         {
             if (m_alive[i])
             {
-                fn(Handle<Tag>{ i, m_generations[i] }, m_slots[i]);
+                fn(Handle<Tag>{i, m_generations[i]}, m_slots[i]);
             }
         }
     }
@@ -176,11 +185,11 @@ private:
     // 失效标记"能省几次算术，但要额外维护一个不变量（槽位数组不得重分配），
     // 而那个不变量一旦破了就是悬垂指针。这里的查表成本是几次比较，
     // 换掉它是亏的。
-    std::vector<T>           m_slots;
-    std::vector<uint32_t>    m_generations;   // 每槽的当前世代
-    std::vector<bool>        m_alive;         // 槽位是否被占用
-    std::vector<uint32_t>    m_free_list;     // 可复用的下标
-    uint64_t                 m_live_count { 0 };
+    std::vector<T> m_slots;
+    std::vector<uint32_t> m_generations;  // 每槽的当前世代
+    std::vector<bool> m_alive;  // 槽位是否被占用
+    std::vector<uint32_t> m_free_list;  // 可复用的下标
+    uint64_t m_live_count{0};
 };
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

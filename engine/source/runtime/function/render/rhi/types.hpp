@@ -32,39 +32,54 @@ namespace Daedalus::RHI
 // ─────────────────────────────────────────────────────────────────────
 inline constexpr uint32_t kInvalidIndex = 0xFFFFFFFFu;
 
-template <typename Tag>
+template<typename Tag>
 struct Handle
 {
-    uint32_t index      { kInvalidIndex };
-    uint32_t generation { 0 };
+    uint32_t index{kInvalidIndex};
+    uint32_t generation{0};
 
-    constexpr bool IsValid() const { return index != kInvalidIndex; }
-    constexpr explicit operator bool() const { return IsValid(); }
+    constexpr bool IsValid() const
+    {
+        return index != kInvalidIndex;
+    }
+    constexpr explicit operator bool() const
+    {
+        return IsValid();
+    }
 
     friend constexpr bool operator==(Handle a, Handle b)
     {
         return a.index == b.index && a.generation == b.generation;
     }
-    friend constexpr bool operator!=(Handle a, Handle b) { return !(a == b); }
+    friend constexpr bool operator!=(Handle a, Handle b)
+    {
+        return !(a == b);
+    }
 };
 
 // 用不完整类型做 Tag：只参与类型区分，不需要定义。
 // 好处是零开销、可前向声明、不会和别的 Tag 冲突。
-struct BufferTag;         struct TextureTag;        struct TextureViewTag;
-struct SamplerTag;        struct ShaderTag;         struct PipelineTag;
-struct PipelineLayoutTag; struct BindGroupTag;      struct SwapChainTag;
+struct BufferTag;
+struct TextureTag;
+struct TextureViewTag;
+struct SamplerTag;
+struct ShaderTag;
+struct PipelineTag;
+struct PipelineLayoutTag;
+struct BindGroupTag;
+struct SwapChainTag;
 struct FenceTag;
 
-using BufferHandle         = Handle<BufferTag>;
-using TextureHandle        = Handle<TextureTag>;
-using TextureViewHandle    = Handle<TextureViewTag>;
-using SamplerHandle        = Handle<SamplerTag>;
-using ShaderHandle         = Handle<ShaderTag>;
-using PipelineHandle       = Handle<PipelineTag>;          // 即 PSO
-using PipelineLayoutHandle = Handle<PipelineLayoutTag>;    // 即 D3D12 root signature
-using BindGroupHandle      = Handle<BindGroupTag>;         // 即描述符表的实际绑定
-using SwapChainHandle      = Handle<SwapChainTag>;
-using FenceHandle          = Handle<FenceTag>;
+using BufferHandle = Handle<BufferTag>;
+using TextureHandle = Handle<TextureTag>;
+using TextureViewHandle = Handle<TextureViewTag>;
+using SamplerHandle = Handle<SamplerTag>;
+using ShaderHandle = Handle<ShaderTag>;
+using PipelineHandle = Handle<PipelineTag>;  // 即 PSO
+using PipelineLayoutHandle = Handle<PipelineLayoutTag>;  // 即 D3D12 root signature
+using BindGroupHandle = Handle<BindGroupTag>;  // 即描述符表的实际绑定
+using SwapChainHandle = Handle<SwapChainTag>;
+using FenceHandle = Handle<FenceTag>;
 
 // ─────────────────────────────────────────────────────────────────────
 // 基础枚举
@@ -186,17 +201,17 @@ const char* ToString(StoreOp op);
 
 enum class BufferUsage : uint32_t
 {
-    None           = 0,
-    Vertex         = 1u << 0,
-    Index          = 1u << 1,
-    Constant       = 1u << 2,
+    None = 0,
+    Vertex = 1u << 0,
+    Index = 1u << 1,
+    Constant = 1u << 2,
     ShaderResource = 1u << 3,
-    UnorderedAccess= 1u << 4,
-    CopySrc        = 1u << 5,
-    CopyDst        = 1u << 6,
+    UnorderedAccess = 1u << 4,
+    CopySrc = 1u << 5,
+    CopyDst = 1u << 6,
     // 允许 CPU 直接写入（即 D3D12 的 UPLOAD 堆 / Vulkan 的 HOST_VISIBLE）。
     // 只应该用于每帧常量环缓冲等少数场景，不要用它来上传静态几何。
-    CpuWritable    = 1u << 7,
+    CpuWritable = 1u << 7,
 };
 
 constexpr BufferUsage operator|(BufferUsage a, BufferUsage b)
@@ -210,6 +225,52 @@ constexpr BufferUsage operator&(BufferUsage a, BufferUsage b)
 constexpr bool HasFlag(BufferUsage value, BufferUsage flag)
 {
     return (static_cast<uint32_t>(value) & static_cast<uint32_t>(flag)) != 0;
+}
+
+// 一个缓冲刚创建出来时处于什么资源状态。
+//
+// 【为什么这条规则在公共层，而不是各后端里各写一遍】
+//
+// 它是**两个后端必须给出同一个答案**的东西：调用方会拿
+// Device::GetBufferInfo().current_state 去写 Transition 的 before，
+// 如果两个后端的初始状态不同，同一段代码就会在其中一个后端上被
+// "before 不符"拒绝 —— 而那看起来像是调用方写错了。
+//
+// 【这个函数是被一次真实的分歧逼出来的】
+// 在此之前两边各算各的，而且**依据不同的输入**：
+//   D3D12 ：看堆类型（READBACK 堆 -> CopyDst），而堆类型由
+//           `CpuWritable && CopyDst` 决定（见 ChooseHeapType）。
+//   Vulkan：看 usage 里的 CopyDst 位。
+//
+// 于是"带 CopyDst 但不带 CpuWritable"的缓冲两边不一致：
+//   D3D12 落到 DEFAULT 堆 -> 不是 READBACK -> Common
+//   Vulkan                 -> CopyDst
+// 而那个组合是**真实会用到的**：GPU 侧的拷贝目标（计算着色器写入
+// 顶点缓冲、从 staging 拷进设备本地缓冲）。当前探针恰好没有用到它，
+// 所以分歧一直潜伏着 —— 直到 Vulkan 侧真的开始校验 before 才暴露。
+//
+// **"两个后端碰巧一致"和"两个后端必然一致"是两件事。**
+// 这条规则收进公共层之后，它变成后者。
+//
+// 【判据顺序是有意的】CopyDst 优先于 Vertex / Index：
+// 一个"要接收拷贝的顶点缓冲"在拷贝完成之前**还不是**顶点缓冲，
+// 把它记成 VertexBuffer 会让调用方认为可以立刻拿它去画。
+// 拷贝完成后由调用方的 Transition(CopyDst -> VertexBuffer) 转过去。
+constexpr ResourceState InitialBufferState(BufferUsage usage)
+{
+    if (HasFlag(usage, BufferUsage::CopyDst))
+    {
+        return ResourceState::CopyDst;
+    }
+    if (HasFlag(usage, BufferUsage::Vertex))
+    {
+        return ResourceState::VertexBuffer;
+    }
+    if (HasFlag(usage, BufferUsage::Index))
+    {
+        return ResourceState::IndexBuffer;
+    }
+    return ResourceState::Common;
 }
 
 // 只列出教学阶段真正会用到的格式；新增时三条后端映射表都要同步补。
@@ -236,15 +297,15 @@ enum class TextureFormat : uint16_t
     D24_UNORM_S8_UINT,
 };
 
-const char*   ToString(TextureFormat format);
-uint32_t      GetFormatByteSize(TextureFormat format);   // 未知/深度格式返回 0
-bool          IsDepthFormat(TextureFormat format);
+const char* ToString(TextureFormat format);
+uint32_t GetFormatByteSize(TextureFormat format);  // 未知/深度格式返回 0
+bool IsDepthFormat(TextureFormat format);
 
 enum class ShaderStage : uint32_t
 {
-    None    = 0,
-    Vertex  = 1u << 0,
-    Pixel   = 1u << 1,
+    None = 0,
+    Vertex = 1u << 0,
+    Pixel = 1u << 1,
     Compute = 1u << 2,
 };
 
@@ -276,37 +337,53 @@ enum class ShaderVisibility : uint8_t
 // ─────────────────────────────────────────────────────────────────────
 struct DeviceCaps
 {
-    char     adapter_name[128] { };
-    uint32_t vendor_id         { 0 };
-    uint32_t device_id         { 0 };
-    uint64_t dedicated_video_memory   { 0 };
-    uint64_t dedicated_system_memory  { 0 };
+    char adapter_name[128]{};
+    uint32_t vendor_id{0};
+    uint32_t device_id{0};
+    uint64_t dedicated_video_memory{0};
+    uint64_t dedicated_system_memory{0};
 
     // 资源绑定层级：Tier 3 才支持无界描述符数组（bindless）
-    uint32_t max_binding_tier         { 0 };
-    bool     bindless                 { false };
-    bool     resource_binding_tier3   { false };
+    uint32_t max_binding_tier{0};
+    bool bindless{false};
+    bool resource_binding_tier3{false};
 
     // 描述符容量（用于规划 bindless 数组大小）
-    uint32_t max_sampled_descriptors  { 0 };
-    uint32_t max_cbv_srv_uav_descriptors { 0 };
+    uint32_t max_sampled_descriptors{0};
+    uint32_t max_cbv_srv_uav_descriptors{0};
 
-    bool     timeline_fence           { true };
-    bool     enhanced_barriers        { false };   // D3D12 Enhanced Barriers / VK_KHR_synchronization2
-    bool     mesh_shader              { false };
-    bool     raytracing               { false };
+    // ── 能力字段的**语义**：说"能用"，不说"硬件有" ────────────────
+    //
+    // 这一条必须写清楚，因为在它模糊的时候真的出过错：
+    // `timeline_fence` 在两个后端上都报 true，而 `Device::CreateFence`
+    // 在两个后端上都是 NotImplemented —— 于是渲染层会据此决定
+    // "我可以创建 fence"，然后拿到一个空句柄。
+    // 而 `--backend-probe` 当时只断言"这个字段是 true"，所以一路通过。
+    //
+    // 现在定死：**这个结构体里的字段回答的是"渲染层能不能真的用它"，
+    // 不是"这块硬件有没有这个特性"。**
+    // 理由是头部那段注释已经写明的：渲染层只读这个结构体来做决定。
+    // 一个回答"硬件有"的字段会诱导渲染层去调用一个没有实现的东西 ——
+    // 一个不可比的数字比一个明显的 0 更危险，因为它看起来可信。
+    //
+    // 【推论】能力为真时，探针**必须能通过调用 API 把它用出来**，
+    // 而不只是读到 true。见 --backend-probe 里那两条被改写的断言。
+    bool timeline_fence{false};  // 见下方 timeline_fence 的说明
+    bool enhanced_barriers{false};  // D3D12 Enhanced Barriers / VK_KHR_synchronization2
+    bool mesh_shader{false};
+    bool raytracing{false};
 
-    uint32_t max_descriptor_sets      { 0 };       // 抽象层的「set」上限
-    uint32_t max_push_constant_size   { 0 };
-    uint64_t min_uniform_buffer_alignment { 256 };
-    uint32_t frames_in_flight         { 2 };
+    uint32_t max_descriptor_sets{0};  // 抽象层的「set」上限
+    uint32_t max_push_constant_size{0};
+    uint64_t min_uniform_buffer_alignment{256};
+    uint32_t frames_in_flight{2};
 
     // 调试层是否真的开起来了（Debug 构建下应尽量为 true）
-    bool     debug_layer_enabled      { false };
-    bool     gpu_validation_enabled   { false };
+    bool debug_layer_enabled{false};
+    bool gpu_validation_enabled{false};
 };
 
 // 描述设备能力，用于启动日志与 --dump-caps
 void LogDeviceCaps(const DeviceCaps& caps);
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

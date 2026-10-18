@@ -57,8 +57,19 @@ namespace
 
 using namespace Daedalus::RHI;
 
+// 【本文件里的 ok 一律用 `&=` 累加，本轮修过一次】
+// 原来是 `ok = Step(...)`（覆盖式），于是靠后的断言一通过就会把前面
+// 失败的记录擦掉 —— 症状是"打了 FAILED 但退出码 0"。
+// 完整说明与判据写在 render_pass_probe.cpp 的同名函数上方。
+// The exit code is derived from this counter, not from ok -- see the note above.
+int g_step_failures = 0;
+
 bool Step(bool ok, const char* what)
 {
+    if (!ok)
+    {
+        ++g_step_failures;
+    }
     std::fprintf(stderr, "[texture-probe] %-58s %s\n", what, ok ? "ok" : "FAILED");
     return ok;
 }
@@ -70,8 +81,11 @@ bool Step(bool ok, const char* what)
 // 文件扩展名 .spv、入口名 VSMain/PSMain（见 CMake 的 -E 参数）、
 // 格式标签 SPIRV。所以现在全部由调用方给 ——
 // 这是"跨后端时，被一个后端忽略的字段是第一批要检查的"的又一次应用。
-ShaderHandle LoadAndCreateShader(Device* device, const char* dir, const char* file,
-                                 ShaderStage stage, const char* debug_name,
+ShaderHandle LoadAndCreateShader(Device* device,
+                                 const char* dir,
+                                 const char* file,
+                                 ShaderStage stage,
+                                 const char* debug_name,
                                  const char* entry_point)
 {
     const std::string path = std::string(dir) + "/" + file;
@@ -80,28 +94,31 @@ ShaderHandle LoadAndCreateShader(Device* device, const char* dir, const char* fi
     std::string error;
     if (!Daedalus::Shader::LoadShaderBytecode(path.c_str(), loaded, error))
     {
-        std::fprintf(stderr, "[texture-probe] failed to load %s: %s\n", path.c_str(), error.c_str());
-        return { };
+        std::fprintf(
+            stderr, "[texture-probe] failed to load %s: %s\n", path.c_str(), error.c_str());
+        return {};
     }
 
     ShaderBytecodeFormat format = ShaderBytecodeFormat::DXIL;
     switch (loaded.format)
     {
-        case Daedalus::Shader::BytecodeFormat::RawDxil:      format = ShaderBytecodeFormat::DXIL; break;
-        case Daedalus::Shader::BytecodeFormat::DxcContainer: format = ShaderBytecodeFormat::DXBC; break;
-        case Daedalus::Shader::BytecodeFormat::Spirv:        format = ShaderBytecodeFormat::SPIRV; break;
+        case Daedalus::Shader::BytecodeFormat::RawDxil: format = ShaderBytecodeFormat::DXIL; break;
+        case Daedalus::Shader::BytecodeFormat::DxcContainer:
+            format = ShaderBytecodeFormat::DXBC;
+            break;
+        case Daedalus::Shader::BytecodeFormat::Spirv: format = ShaderBytecodeFormat::SPIRV; break;
         case Daedalus::Shader::BytecodeFormat::Unknown:
             std::fprintf(stderr, "[texture-probe] '%s' has an unrecognised format\n", path.c_str());
-            return { };
+            return {};
     }
 
     ShaderDesc desc;
-    desc.stage       = stage;
-    desc.format      = format;
-    desc.bytecode    = loaded.bytes.data();
-    desc.size        = loaded.bytes.size();
+    desc.stage = stage;
+    desc.format = format;
+    desc.bytecode = loaded.bytes.data();
+    desc.size = loaded.bytes.size();
     desc.entry_point = entry_point;
-    desc.debug_name  = debug_name;
+    desc.debug_name = debug_name;
     return device->CreateShader(desc);
 }
 
@@ -124,16 +141,16 @@ struct QuadVertex
 // 哪个纹素"的歧义消失 —— 无论落在交界处偏向哪一边，都在 center 里。
 // 这样断言就不依赖于我对 D3D12 采样点约定的精确理解，
 // 而那本来也不是本次要检验的东西。
-std::vector<uint8_t> MakeTextureData(uint32_t width, uint32_t height,
-                                     const uint8_t base[4], const uint8_t center[4])
+std::vector<uint8_t>
+MakeTextureData(uint32_t width, uint32_t height, const uint8_t base[4], const uint8_t center[4])
 {
     std::vector<uint8_t> data(static_cast<size_t>(width) * height * 4);
     for (uint32_t y = 0; y < height; ++y)
     {
         for (uint32_t x = 0; x < width; ++x)
         {
-            const bool is_center = (x == width / 2 - 1 || x == width / 2) &&
-                                   (y == height / 2 - 1 || y == height / 2);
+            const bool is_center =
+                (x == width / 2 - 1 || x == width / 2) && (y == height / 2 - 1 || y == height / 2);
             const uint8_t* src = is_center ? center : base;
             const size_t offset = (static_cast<size_t>(y) * width + x) * 4;
             data[offset + 0] = src[0];
@@ -145,7 +162,7 @@ std::vector<uint8_t> MakeTextureData(uint32_t width, uint32_t height,
     return data;
 }
 
-} // namespace
+}  // namespace
 
 // 【本探针的签名在本轮改过：加了 BackendApi 与着色器名录】
 //
@@ -158,18 +175,21 @@ std::vector<uint8_t> MakeTextureData(uint32_t width, uint32_t height,
 // SampledTexture + Sampler 组合。三样在 Vulkan 上都是本轮或上一轮
 // 才落地的，所以它一通，set = 2（每材质）那组绑定就在两个后端上
 // 都成立 —— 而那是 M6 材质系统的前提。
-int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
-                    BackendApi api, const char* shader_extension,
-                    const char* vs_entry, const char* ps_entry)
+int RunTextureProbe(const char* shader_output_dir,
+                    uint32_t frames_to_render,
+                    BackendApi api,
+                    const char* shader_extension,
+                    const char* vs_entry,
+                    const char* ps_entry)
 {
     std::fprintf(stderr, "\n=== texture upload + sampling probe (M4) ===\n");
     std::fprintf(stderr, "[texture-probe] shader dir: %s\n", shader_output_dir);
 
     DeviceDesc device_desc;
-    device_desc.api               = api;
+    device_desc.api = api;
     device_desc.enable_validation = (std::getenv("Daedalus_NO_VALIDATION") == nullptr);
-    device_desc.frames_in_flight  = 2;
-    device_desc.debug_name        = "DaedalusTextureProbe";
+    device_desc.frames_in_flight = 2;
+    device_desc.debug_name = "DaedalusTextureProbe";
 
     Device* device = Device::Create(device_desc);
     if (device == nullptr)
@@ -180,17 +200,17 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
 
     auto window = std::make_unique<Daedalus::GlfwWindow>();
     Daedalus::WindowCreateInfo window_info;
-    window_info.width      = 256;
-    window_info.height     = 256;
-    window_info.title      = "Daedalus texture probe";
+    window_info.width = 256;
+    window_info.height = 256;
+    window_info.title = "Daedalus texture probe";
     window_info.is_visible = (std::getenv("Daedalus_VISIBLE") != nullptr);
     window->Initialize(window_info);
 
     SwapChainDesc swap_desc;
     swap_desc.native_window = window->GetNativeWindowHandle();
-    swap_desc.width         = 256;
-    swap_desc.height        = 256;
-    swap_desc.vsync         = false;
+    swap_desc.width = 256;
+    swap_desc.height = 256;
+    swap_desc.vsync = false;
 
     const SwapChainHandle swap_chain = device->CreateSwapChain(swap_desc);
     if (!Step(swap_chain.IsValid(), "CreateSwapChain"))
@@ -201,7 +221,7 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     }
 
     bool ok = true;
-    constexpr uint32_t kWidth  = 256;
+    constexpr uint32_t kWidth = 256;
     constexpr uint32_t kHeight = 256;
 
     // ── 纹理数据 ─────────────────────────────────────────────────
@@ -214,7 +234,7 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     // 颜色选得三通道都不同，这样 R/B 互换（BGRA 与 RGBA 的经典错位）
     // 也会被检出。
     constexpr uint32_t kTexSize = 4;
-    const uint8_t base_color[4]   = { 40, 40, 40, 255 };     // 深灰 (B,G,R,A)
+    const uint8_t base_color[4] = {40, 40, 40, 255};  // 深灰 (B,G,R,A)
 
     // 纹理 A 的中心：蓝通道突出，且 **B 与 R 明显不同**
     //
@@ -224,9 +244,9 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     // 这类"检查在被测性质的对称性下失效"和"判据不携带信息"是同一类问题，
     // 只是成因不同：前者是判据选得不够敏感，后者是判据与故障无关。
     // 取 (B=240, G=30, R=90) 让三个通道两两不等，任何错位都会被抓到。
-    const uint8_t center_a[4] = { 240, 30, 90, 255 };
+    const uint8_t center_a[4] = {240, 30, 90, 255};
     // 纹理 B 的中心：绿通道突出，同样三通道两两不等
-    const uint8_t center_b[4] = { 30, 240, 200, 255 };
+    const uint8_t center_b[4] = {30, 240, 200, 255};
 
     const std::vector<uint8_t> data_a = MakeTextureData(kTexSize, kTexSize, base_color, center_a);
     const std::vector<uint8_t> data_b = MakeTextureData(kTexSize, kTexSize, base_color, center_b);
@@ -238,36 +258,37 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     // 这一点并报错 —— 所以这里必须给对。给 ShaderResource 也意味着
     // CreateTexture 内部的 staging 上传会把资源转到这个状态
     // （上传时临时在 COPY_DEST，拷完转到 SSRV）。
-    const auto make_texture = [&](const std::vector<uint8_t>& data, const char* name) {
+    const auto make_texture = [&](const std::vector<uint8_t>& data, const char* name)
+    {
         TextureDesc desc;
-        desc.width         = kTexSize;
-        desc.height        = kTexSize;
-        desc.depth         = 1;
-        desc.mip_levels    = 1;
-        desc.array_size    = 1;
-        desc.format        = TextureFormat::B8G8R8A8_UNORM;
+        desc.width = kTexSize;
+        desc.height = kTexSize;
+        desc.depth = 1;
+        desc.mip_levels = 1;
+        desc.array_size = 1;
+        desc.format = TextureFormat::B8G8R8A8_UNORM;
         desc.initial_state = ResourceState::ShaderResource;
-        desc.initial_data  = data.data();
-        desc.debug_name    = name;
+        desc.initial_data = data.data();
+        desc.debug_name = name;
         return device->CreateTexture(desc);
     };
 
     const TextureHandle texture_a = make_texture(data_a, "ProbeTextureA");
-    ok = Step(texture_a.IsValid(), "CreateTexture(A, 4x4, uploaded via staging)");
+    ok &= Step(texture_a.IsValid(), "CreateTexture(A, 4x4, uploaded via staging)");
 
     const TextureHandle texture_b = make_texture(data_b, "ProbeTextureB");
-    ok = Step(texture_b.IsValid(), "CreateTexture(B, 4x4, uploaded via staging)");
+    ok &= Step(texture_b.IsValid(), "CreateTexture(B, 4x4, uploaded via staging)");
 
     // 采样器：最近邻 + Clamp，让结果精确可判
     SamplerDesc sampler_desc;
     sampler_desc.min_filter = SamplerDesc::Filter::Nearest;
     sampler_desc.mag_filter = SamplerDesc::Filter::Nearest;
     sampler_desc.mip_filter = SamplerDesc::Filter::Nearest;
-    sampler_desc.address_u  = SamplerDesc::AddressMode::Clamp;
-    sampler_desc.address_v  = SamplerDesc::AddressMode::Clamp;
+    sampler_desc.address_u = SamplerDesc::AddressMode::Clamp;
+    sampler_desc.address_v = SamplerDesc::AddressMode::Clamp;
     sampler_desc.debug_name = "ProbeNearestClamp";
     const SamplerHandle sampler = device->CreateSampler(sampler_desc);
-    ok = Step(sampler.IsValid(), "CreateSampler(nearest, clamp)");
+    ok &= Step(sampler.IsValid(), "CreateSampler(nearest, clamp)");
 
     // ── 管线布局：set 2 = 材质（t0 纹理 + s0 采样器）──────────────
     //
@@ -283,38 +304,39 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     material_set.set = BindingSetSlot::kMaterial;
 
     BindingDesc texture_binding;
-    texture_binding.binding = 0;             // t0
-    texture_binding.type    = BindingType::SampledTexture;
-    texture_binding.count   = 1;
+    texture_binding.binding = 0;  // t0
+    texture_binding.type = BindingType::SampledTexture;
+    texture_binding.count = 1;
     material_set.bindings.push_back(texture_binding);
 
     BindingDesc sampler_binding;
-    sampler_binding.binding = 1;             // s0
-    sampler_binding.type    = BindingType::Sampler;
-    sampler_binding.count   = 1;
+    sampler_binding.binding = 1;  // s0
+    sampler_binding.type = BindingType::Sampler;
+    sampler_binding.count = 1;
     material_set.bindings.push_back(sampler_binding);
 
     layout_desc.sets.push_back(material_set);
 
     const PipelineLayoutHandle layout = device->CreatePipelineLayout(layout_desc);
-    ok = Step(layout.IsValid(), "CreatePipelineLayout(set 2 = t0 texture + s0 sampler)");
+    ok &= Step(layout.IsValid(), "CreatePipelineLayout(set 2 = t0 texture + s0 sampler)");
 
     // ── 两个 BindGroup（唯一的差别是引用了哪张纹理）────────────────
-    const auto make_bind_group = [&](TextureHandle tex, const char* name) {
+    const auto make_bind_group = [&](TextureHandle tex, const char* name)
+    {
         BindGroupDesc desc;
-        desc.layout     = layout;
-        desc.set        = BindingSetSlot::kMaterial;
+        desc.layout = layout;
+        desc.set = BindingSetSlot::kMaterial;
         desc.debug_name = name;
 
         BindGroupItem tex_item;
         tex_item.binding = 0;
-        tex_item.type    = BindingType::SampledTexture;
+        tex_item.type = BindingType::SampledTexture;
         tex_item.texture = tex;
         desc.items.push_back(tex_item);
 
         BindGroupItem sampler_item;
         sampler_item.binding = 1;
-        sampler_item.type    = BindingType::Sampler;
+        sampler_item.type = BindingType::Sampler;
         sampler_item.sampler = sampler;
         desc.items.push_back(sampler_item);
 
@@ -322,50 +344,50 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     };
 
     const BindGroupHandle group_a = make_bind_group(texture_a, "BindGroupA");
-    ok = Step(group_a.IsValid(), "CreateBindGroup(A: texture A + sampler)");
+    ok &= Step(group_a.IsValid(), "CreateBindGroup(A: texture A + sampler)");
 
     const BindGroupHandle group_b = make_bind_group(texture_b, "BindGroupB");
-    ok = Step(group_b.IsValid(), "CreateBindGroup(B: texture B + sampler)");
+    ok &= Step(group_b.IsValid(), "CreateBindGroup(B: texture B + sampler)");
 
     // ── 着色器与 PSO ─────────────────────────────────────────────
     const std::string vs_file = std::string("texture.vert.hlsl.") + shader_extension;
     const std::string ps_file = std::string("texture.frag.hlsl.") + shader_extension;
 
-    const ShaderHandle vs = LoadAndCreateShader(device, shader_output_dir, vs_file.c_str(),
-                                                ShaderStage::Vertex, "TextureVS", vs_entry);
-    ok = Step(vs.IsValid(), "CreateShader(texture.vert)");
+    const ShaderHandle vs = LoadAndCreateShader(
+        device, shader_output_dir, vs_file.c_str(), ShaderStage::Vertex, "TextureVS", vs_entry);
+    ok &= Step(vs.IsValid(), "CreateShader(texture.vert)");
 
-    const ShaderHandle ps = LoadAndCreateShader(device, shader_output_dir, ps_file.c_str(),
-                                                ShaderStage::Pixel, "TexturePS", ps_entry);
-    ok = Step(ps.IsValid(), "CreateShader(texture.frag)");
+    const ShaderHandle ps = LoadAndCreateShader(
+        device, shader_output_dir, ps_file.c_str(), ShaderStage::Pixel, "TexturePS", ps_entry);
+    ok &= Step(ps.IsValid(), "CreateShader(texture.frag)");
 
     RenderPipelineDesc pso_desc;
-    pso_desc.debug_name    = "TextureProbePSO";
-    pso_desc.layout        = layout;
-    pso_desc.vs            = vs;
-    pso_desc.ps            = ps;
-    pso_desc.color_count   = 1;
+    pso_desc.debug_name = "TextureProbePSO";
+    pso_desc.layout = layout;
+    pso_desc.vs = vs;
+    pso_desc.ps = ps;
+    pso_desc.color_count = 1;
     pso_desc.color_formats[0] = TextureFormat::B8G8R8A8_UNORM;
     // 2D 全屏四边形不需要深度缓冲 —— depth_format 留 Unknown，
     // 并且显式关掉深度测试。**这两件事必须一致**：
     // 只关测试但 PSO 里带深度格式、或反过来，都会得到"能创建但画不出东西"
     // 的 PSO（见 d3d12_pipeline.cpp 里关于深度状态的说明）。
-    pso_desc.depth_format  = TextureFormat::Unknown;
+    pso_desc.depth_format = TextureFormat::Unknown;
     pso_desc.depth_stencil = DepthStencilState::Disabled();
     pso_desc.raster.cull_mode = CullMode::None;
 
     VertexAttribute attrs[2];
     attrs[0].location = 0;
-    attrs[0].format   = TextureFormat::R32G32B32_FLOAT;
-    attrs[0].offset   = 0;
+    attrs[0].format = TextureFormat::R32G32B32_FLOAT;
+    attrs[0].offset = 0;
     attrs[0].semantic = "POSITION";
     // 【location 是语义索引，不是语义名】
     // HLSL 里 TEXCOORD0 的语义名是 TEXCOORD、索引是 0。
     // 这一条踩过坑：曾经把 location 当成语义名的一部分去拼，
     // 结果得到 TEXCOORD1 的签名不匹配，报错却指向"语义不匹配"很难归因。
     attrs[1].location = 1;
-    attrs[1].format   = TextureFormat::R32G32_FLOAT;
-    attrs[1].offset   = sizeof(float) * 3;
+    attrs[1].format = TextureFormat::R32G32_FLOAT;
+    attrs[1].offset = sizeof(float) * 3;
     attrs[1].semantic = "TEXCOORD";
 
     pso_desc.vertex_layout.stride = sizeof(QuadVertex);
@@ -373,7 +395,7 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     pso_desc.vertex_layout.attributes.push_back(attrs[1]);
 
     const PipelineHandle pipeline = device->CreateRenderPipeline(pso_desc);
-    ok = Step(pipeline.IsValid(), "CreateRenderPipeline(fullscreen quad + texture)");
+    ok &= Step(pipeline.IsValid(), "CreateRenderPipeline(fullscreen quad + texture)");
 
     if (!ok)
     {
@@ -389,49 +411,49 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     // position.y = +1 是屏幕顶部，配 uv.y = 0（纹理顶部）。
     // 写反的症状是纹理上下颠倒，而它很容易被误认为"图片本身有问题"。
     const QuadVertex kQuad[6] = {
-        { { -1.0f,  1.0f, 0.0f }, { 0.0f, 0.0f } },   // 左上
-        { {  1.0f,  1.0f, 0.0f }, { 1.0f, 0.0f } },   // 右上
-        { {  1.0f, -1.0f, 0.0f }, { 1.0f, 1.0f } },   // 右下
-        { { -1.0f,  1.0f, 0.0f }, { 0.0f, 0.0f } },   // 左上
-        { {  1.0f, -1.0f, 0.0f }, { 1.0f, 1.0f } },   // 右下
-        { { -1.0f, -1.0f, 0.0f }, { 0.0f, 1.0f } },   // 左下
+        {{-1.0f, 1.0f, 0.0f}, {0.0f, 0.0f}},  // 左上
+        {{1.0f, 1.0f, 0.0f}, {1.0f, 0.0f}},  // 右上
+        {{1.0f, -1.0f, 0.0f}, {1.0f, 1.0f}},  // 右下
+        {{-1.0f, 1.0f, 0.0f}, {0.0f, 0.0f}},  // 左上
+        {{1.0f, -1.0f, 0.0f}, {1.0f, 1.0f}},  // 右下
+        {{-1.0f, -1.0f, 0.0f}, {0.0f, 1.0f}},  // 左下
     };
 
     BufferDesc vb_desc;
-    vb_desc.size         = sizeof(kQuad);
-    vb_desc.stride       = sizeof(QuadVertex);
-    vb_desc.usage        = BufferUsage::Vertex;
+    vb_desc.size = sizeof(kQuad);
+    vb_desc.stride = sizeof(QuadVertex);
+    vb_desc.usage = BufferUsage::Vertex;
     vb_desc.initial_data = kQuad;
-    vb_desc.debug_name   = "TextureProbeQuadVB";
+    vb_desc.debug_name = "TextureProbeQuadVB";
     const BufferHandle quad_vb = device->CreateBuffer(vb_desc);
-    ok = Step(quad_vb.IsValid(), "CreateBuffer(fullscreen quad, DEFAULT heap via staging)");
+    ok &= Step(quad_vb.IsValid(), "CreateBuffer(fullscreen quad, DEFAULT heap via staging)");
 
     // ── 回读缓冲 ─────────────────────────────────────────────────
     TextureCopy region;
-    region.texture     = device->GetCurrentBackBuffer(swap_chain);
-    region.mip_level   = 0;
+    region.texture = device->GetCurrentBackBuffer(swap_chain);
+    region.mip_level = 0;
     region.array_slice = 0;
     region.x = 0;
     region.y = 0;
     region.z = 0;
-    region.width  = kWidth;
+    region.width = kWidth;
     region.height = kHeight;
-    region.depth  = 1;
+    region.depth = 1;
 
     const TextureCopyRequirements req = device->QueryTextureCopyRequirements(region);
-    ok = Step(req.row_pitch > 0 && req.total_bytes > 0, "QueryTextureCopyRequirements");
+    ok &= Step(req.row_pitch > 0 && req.total_bytes > 0, "QueryTextureCopyRequirements");
 
     BufferDesc rb_desc;
-    rb_desc.usage      = BufferUsage::CpuWritable | BufferUsage::CopyDst;
-    rb_desc.size       = req.total_bytes;
+    rb_desc.usage = BufferUsage::CpuWritable | BufferUsage::CopyDst;
+    rb_desc.size = req.total_bytes;
     rb_desc.debug_name = "TextureProbeReadbackA";
     const BufferHandle readback_a = device->CreateBuffer(rb_desc);
-    ok = Step(readback_a.IsValid(), "CreateBuffer(readback A)");
+    ok &= Step(readback_a.IsValid(), "CreateBuffer(readback A)");
 
     BufferDesc rb2_desc = rb_desc;
     rb2_desc.debug_name = "TextureProbeReadbackB";
     const BufferHandle readback_b = device->CreateBuffer(rb2_desc);
-    ok = Step(readback_b.IsValid(), "CreateBuffer(readback B)");
+    ok &= Step(readback_b.IsValid(), "CreateBuffer(readback B)");
 
     region.dst_buffer = readback_a;
     TextureCopy region_b = region;
@@ -443,7 +465,7 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     for (int pass = 0; pass < 2; ++pass)
     {
         const BindGroupHandle group = (pass == 0) ? group_a : group_b;
-        TextureCopy& target_region  = (pass == 0) ? region : region_b;
+        TextureCopy& target_region = (pass == 0) ? region : region_b;
 
         device->BeginFrame();
         CommandList* cmd = device->GetCommandList();
@@ -453,7 +475,7 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
         cmd->Transition(back_buffer, ResourceState::Present, ResourceState::RenderTarget);
 
         CommandList::RenderTargets targets;
-        targets.color[0]    = back_buffer;
+        targets.color[0] = back_buffer;
         targets.color_count = 1;
         // 清屏色选一个与纹理内容都不相同的值，这样"什么都没画"、
         // "画了但采样到 0"、"画对了"三种情况互不混淆。
@@ -486,10 +508,15 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     constexpr uint32_t kSampleX = kWidth / 2;
     constexpr uint32_t kSampleY = kHeight / 2;
 
-    struct Sample { uint8_t b, g, r, a; bool always_zero; };
+    struct Sample
+    {
+        uint8_t b, g, r, a;
+        bool always_zero;
+    };
 
-    const auto sample_center = [&](BufferHandle buf, const char* label) {
-        Sample out { 0, 0, 0, 0, false };
+    const auto sample_center = [&](BufferHandle buf, const char* label)
+    {
+        Sample out{0, 0, 0, 0, false};
         const Device::MappedBuffer mapped = device->MapBuffer(buf);
         if (!mapped.is_valid)
         {
@@ -511,14 +538,28 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     const Sample got_a = sample_center(readback_a, "A");
     const Sample got_b = sample_center(readback_b, "B");
 
-    std::fprintf(stderr,
-                 "[texture-probe] center pixel: A=(b=%u g=%u r=%u a=%u) expected=(b=%u g=%u r=%u a=%u)\n",
-                 got_a.b, got_a.g, got_a.r, got_a.a,
-                 center_a[0], center_a[1], center_a[2], center_a[3]);
-    std::fprintf(stderr,
-                 "[texture-probe] center pixel: B=(b=%u g=%u r=%u a=%u) expected=(b=%u g=%u r=%u a=%u)\n",
-                 got_b.b, got_b.g, got_b.r, got_b.a,
-                 center_b[0], center_b[1], center_b[2], center_b[3]);
+    std::fprintf(
+        stderr,
+        "[texture-probe] center pixel: A=(b=%u g=%u r=%u a=%u) expected=(b=%u g=%u r=%u a=%u)\n",
+        got_a.b,
+        got_a.g,
+        got_a.r,
+        got_a.a,
+        center_a[0],
+        center_a[1],
+        center_a[2],
+        center_a[3]);
+    std::fprintf(
+        stderr,
+        "[texture-probe] center pixel: B=(b=%u g=%u r=%u a=%u) expected=(b=%u g=%u r=%u a=%u)\n",
+        got_b.b,
+        got_b.g,
+        got_b.r,
+        got_b.a,
+        center_b[0],
+        center_b[1],
+        center_b[2],
+        center_b[3]);
 
     // 容差 2：纹理数据经过 UNORM 往返与最近邻采样，不应该有插值误差，
     // 但保留极小容差以免某代驱动在 sRGB/舍入上有一两级的差异。
@@ -529,32 +570,31 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     // `const auto = [](...)`，报错是 "no variable declared before '='" ——
     // 一个完全看不出与 windows.h 有关的错误。同类还有 `far`。
     // 这也是本文件顶部要把 WIN32_LEAN_AND_MEAN / NOMINMAX 放在最前面的同类问题。
-    const auto within_tolerance = [](uint8_t x, uint8_t y) {
+    const auto within_tolerance = [](uint8_t x, uint8_t y)
+    {
         const int d = static_cast<int>(x) - static_cast<int>(y);
         return (d < 0 ? -d : d) <= 2;
     };
 
-    const bool a_matches = within_tolerance(got_a.b, center_a[0]) &&
-                           within_tolerance(got_a.g, center_a[1]) &&
-                           within_tolerance(got_a.r, center_a[2]) &&
-                           within_tolerance(got_a.a, center_a[3]);
-    const bool b_matches = within_tolerance(got_b.b, center_b[0]) &&
-                           within_tolerance(got_b.g, center_b[1]) &&
-                           within_tolerance(got_b.r, center_b[2]) &&
-                           within_tolerance(got_b.a, center_b[3]);
+    const bool a_matches =
+        within_tolerance(got_a.b, center_a[0]) && within_tolerance(got_a.g, center_a[1]) &&
+        within_tolerance(got_a.r, center_a[2]) && within_tolerance(got_a.a, center_a[3]);
+    const bool b_matches =
+        within_tolerance(got_b.b, center_b[0]) && within_tolerance(got_b.g, center_b[1]) &&
+        within_tolerance(got_b.r, center_b[2]) && within_tolerance(got_b.a, center_b[3]);
 
-    const auto is_black = [](const Sample& s) {
+    const auto is_black = [](const Sample& s)
+    {
         return s.b <= 2 && s.g <= 2 && s.r <= 2;
     };
 
     // ① 采样到的就是纹理 A 的中心颜色
-    ok = Step(a_matches,
-              "texture A: sampled colour equals the uploaded centre texel "
-              "(upload + SRV + sampler + registers all correct)");
+    ok &= Step(a_matches,
+               "texture A: sampled colour equals the uploaded centre texel "
+               "(upload + SRV + sampler + registers all correct)");
 
     // ② 采样到的就是纹理 B 的中心颜色
-    ok = Step(b_matches,
-              "texture B: sampled colour equals the uploaded centre texel");
+    ok &= Step(b_matches, "texture B: sampled colour equals the uploaded centre texel");
 
     // ③ 换纹理必须换结果 —— 这是"绑定真的生效"的判据
     //
@@ -569,12 +609,12 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     // 所以这一条严格来说是冗余的。保留它的理由是**它把结论说清楚了**：
     // 读者一眼能看到"换纹理 -> 换结果"这个物理事实，
     // 而不需要自己在脑子里做上面那段推理。
-    const bool different = !(within_tolerance(got_a.b, got_b.b) &&
-                             within_tolerance(got_a.g, got_b.g) &&
-                             within_tolerance(got_a.r, got_b.r));
-    ok = Step(different && !is_black(got_a) && !is_black(got_b),
-              "binding two different textures produces two different images "
-              "(a shared SRV descriptor slot would fail this)");
+    const bool different =
+        !(within_tolerance(got_a.b, got_b.b) && within_tolerance(got_a.g, got_b.g) &&
+          within_tolerance(got_a.r, got_b.r));
+    ok &= Step(different && !is_black(got_a) && !is_black(got_b),
+               "binding two different textures produces two different images "
+               "(a shared SRV descriptor slot would fail this)");
 
     device->Destroy(quad_vb);
     device->Destroy(readback_a);
@@ -585,8 +625,9 @@ int RunTextureProbe(const char* shader_output_dir, uint32_t frames_to_render,
     Device::Destroy(device);
     window->ShutdownSystem();
 
-    std::fprintf(stderr, "\n=== texture probe %s ===\n", ok ? "DONE" : "FAILED");
-    return ok ? 0 : 1;
+    const bool all_passed = ok && g_step_failures == 0;
+    std::fprintf(stderr, "\n=== texture probe %s ===\n", all_passed ? "DONE" : "FAILED");
+    return all_passed ? 0 : 1;
 }
 
-} // namespace Daedalus::Render
+}  // namespace Daedalus::Render

@@ -15,7 +15,35 @@
 // VS 三次，参数分别是 0 / 1 / 2，着色器据此算出三个角。
 // 这也解释了为什么 D3D12 里 IA（输入装配）阶段在没有顶点缓冲时
 // 仍然必须调用 IASetPrimitiveTopology —— 拓扑不是顶点缓冲的属性。
+//
 // ─────────────────────────────────────────────────────────────────────
+// 【push constant：本项目第一个用它传递数据的着色器】
+//
+// 它承担一个具体的验证任务：**"推进入的值真的到达了着色器"**。
+// 在此之前 push constant 只在两个后端上验证到"布局能建出来"，
+// 而"值有没有到"没有任何东西在检查 —— 见审计文档缺陷 23。
+//
+// 选它的理由是这里的**可观测性最好**：三角形的位置完全由这个偏移决定，
+// 所以推一个足够大的偏移能让它整块离开屏幕 —— 而"画面里还有没有几何"
+// 是一个不可能碰巧成立的判据。若 push constant 没生效，三角形照旧在原处，
+// 断言立刻失败。
+//
+// 【两种 API 上它长什么样】
+//   D3D12 ：root constants，声明在根签名的 b 寄存器上
+//   Vulkan：push constant block
+// 同一份 HLSL 两边都能编，靠的是 `[[vk::push_constant]]` ——
+// 它是 vk 专有属性，编 DXIL 时被忽略（那边由根签名决定）。
+// **这正是抽象层把"每 draw 小数据"只表达成一个
+// SetPushConstants(data, size) 的底气：两种 API 的差异在这里被吸收掉了。**
+// ─────────────────────────────────────────────────────────────────────
+
+struct PushConstants
+{
+    // 屏幕空间偏移（NDC 单位）
+    float2 offset;
+};
+
+[[vk::push_constant]] ConstantBuffer<PushConstants> g_push : register(b0);
 
 struct VSOutput
 {
@@ -48,7 +76,7 @@ VSOutput VSMain(uint vertex_id : SV_VertexID)
     };
 
     VSOutput output;
-    output.position = float4(kPositions[vertex_id], 0.0f, 1.0f);
+    output.position = float4(kPositions[vertex_id] + g_push.offset, 0.0f, 1.0f);
     output.color    = kColors[vertex_id];
     return output;
 }

@@ -21,12 +21,10 @@
 namespace Daedalus::RHI
 {
 
-
 VulkanCommandList::VulkanCommandList(VulkanDevice* device, VkCommandBuffer buffer)
-    : m_device(device)
-    , m_buffer(buffer)
-{
-}
+    : m_device(device),
+      m_buffer(buffer)
+{}
 
 VulkanCommandList::~VulkanCommandList() = default;
 
@@ -35,7 +33,8 @@ void VulkanCommandList::NotImplemented(const char* what) const
     std::fprintf(stderr,
                  "[RHI][Vulkan] NOT IMPLEMENTED yet: CommandList::%s -- buffers, textures, "
                  "pipelines and bind groups are not available on this backend yet, so there is "
-                 "nothing to draw with.\n", what);
+                 "nothing to draw with.\n",
+                 what);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -58,7 +57,7 @@ void VulkanCommandList::Begin()
         return;
     }
 
-    VkCommandBufferBeginInfo info{ };
+    VkCommandBufferBeginInfo info{};
     info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     // ONE_TIME_SUBMIT：录制后只提交一次。允许驱动在录制期间做
     // 更激进的内存布局优化（它知道不会有第二次提交）。
@@ -72,7 +71,8 @@ void VulkanCommandList::Begin()
     const VkResult r = vkBeginCommandBuffer(m_buffer, &info);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkBeginCommandBuffer failed (%d)\n", static_cast<int>(r));
+        std::fprintf(
+            stderr, "[RHI][Vulkan] vkBeginCommandBuffer failed (%d)\n", static_cast<int>(r));
         return;
     }
     m_recording = true;
@@ -175,10 +175,9 @@ void VulkanCommandList::Transition(TextureHandle texture, ResourceState before, 
     // 而调用者用 Present 想表达的正是"我不打算读它的旧内容"。
     // 上面 barrier.oldLayout 用的仍然是真实 layout（UNDEFINED），
     // srcAccessMask 也仍然是 0，所以行为与"图真在 Present"完全一致。
-    const bool first_use_of_acquired_image =
-        resolved.is_back_buffer &&
-        resolved.layout == VK_IMAGE_LAYOUT_UNDEFINED &&
-        before == ResourceState::Present;
+    const bool first_use_of_acquired_image = resolved.is_back_buffer &&
+                                             resolved.layout == VK_IMAGE_LAYOUT_UNDEFINED &&
+                                             before == ResourceState::Present;
 
     // 【统计必须在"分支之前"记，否则计数会跟着控制流走】
     // 尤其 total：它要能与 mismatched + first_use 对得上，
@@ -210,7 +209,8 @@ void VulkanCommandList::Transition(TextureHandle texture, ResourceState before, 
         std::fprintf(stderr,
                      "[RHI][Vulkan] Transition: caller says before=%s but the image is actually "
                      "in %s. The barrier uses the REAL layout; fix the call site.\n",
-                     ToString(before), ToString(tracked));
+                     ToString(before),
+                     ToString(tracked));
     }
 
     if (before == after)
@@ -221,22 +221,22 @@ void VulkanCommandList::Transition(TextureHandle texture, ResourceState before, 
     const StateMapping src = ToVkState(before);
     const StateMapping dst = ToVkState(after);
 
-    VkImageMemoryBarrier barrier{ };
-    barrier.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     // 用**实际 layout**，不用调用者的声明 —— 见上面那段说明
-    barrier.oldLayout           = resolved.layout;
-    barrier.newLayout           = dst.layout;
+    barrier.oldLayout = resolved.layout;
+    barrier.newLayout = dst.layout;
     // 【queue family 的 -1 表示"不转移所有权"】
     // 填具体值会触发一次所有权转移，而那需要两端都同步。
     // 单队列阶段统一用 IGNORED。
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image               = resolved.image;
-    barrier.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-    barrier.subresourceRange.baseMipLevel   = 0;
-    barrier.subresourceRange.levelCount     = 1;
+    barrier.image = resolved.image;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.baseMipLevel = 0;
+    barrier.subresourceRange.levelCount = 1;
     barrier.subresourceRange.baseArrayLayer = 0;
-    barrier.subresourceRange.layerCount     = 1;
+    barrier.subresourceRange.layerCount = 1;
 
     // 【access mask 的一个陷阱：oldLayout 是 UNDEFINED 时 srcAccess 必须为 0】
     // 规范明确要求：UNDEFINED 表示"内容未定义"，所以"之前的访问"
@@ -255,10 +255,13 @@ void VulkanCommandList::Transition(TextureHandle texture, ResourceState before, 
     vkCmdPipelineBarrier(m_buffer,
                          src.src_stage,
                          dst.dst_stage,
-                         0,                       // dependencyFlags
-                         0, nullptr,              // memory barriers
-                         0, nullptr,              // buffer barriers
-                         1, &barrier);
+                         0,  // dependencyFlags
+                         0,
+                         nullptr,  // memory barriers
+                         0,
+                         nullptr,  // buffer barriers
+                         1,
+                         &barrier);
 
     // 把新的 layout 回报给设备 —— 下一帧的 Transition 会读它
     m_device->CommitImageLayout(texture, dst.layout);
@@ -272,19 +275,137 @@ TransitionStats VulkanDevice::GetTransitionStats() const
     return m_transition_stats;
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// 缓冲的屏障
+//
+// 【这是整个 Vulkan 后端里"抽象层与 API 形状差异"最干净的一个例子】
+//
+//   抽象层：Transition(handle, before, after) —— 一个方法，两个 handle 类型
+//   D3D12 ：缓冲与图像用**同一个** D3D12_RESOURCE_BARRIER，
+//          都有 StateBefore / StateAfter，只有 pResource 不同。
+//   Vulkan：两者是**两个不同的结构体**，而且差别不只是字段名：
+//
+//     VkImageMemoryBarrier   { oldLayout, newLayout, srcAccess, dstAccess, ... }
+//     VkBufferMemoryBarrier  {                 srcAccess, dstAccess, offset, size, ... }
+//
+//   **缓冲区根本没有 layout 这个概念。**
+//
+// 所以 ToVkState(state).layout 在这里是**无意义的** ——
+// 我们只取它的 src/dst stage 与 access 三段。这不是"少写了一个字段"，
+// 而是"那个字段在缓冲上不存在"。把它硬塞进 VkBufferMemoryBarrier
+// 是编译不过的，而那个编译错误恰好说明了这件事。
+//
+// 【为什么必须实现它，而不是继续报 NotImplemented】
+// 在此之前它是空实现，也就是说**缓冲的同步在 Vulkan 上完全没做**。
+// 现在没有暴露问题，只是因为当前的用法（CPU 写完 → 提交 → GPU 读）
+// 靠队列提交顺序碰巧成立。一旦出现"GPU 写、GPU 读"
+// （compute 写顶点缓冲、多 pass 之间传递中间结果 —— 都是 M6/M7 的事），
+// 缺屏障就是**静默的数据竞争**：多数帧正确，压力大时花屏。
+// 那种故障的排查成本远高于现在补上它。
+//
+// 【与 D3D12 侧的对称性】那边会校验 before，这里也必须校验 ——
+// "一个后端校验、另一个不校验"本身就是缺陷（见审计文档缺陷 7）。
+// ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::Transition(BufferHandle buffer, ResourceState before, ResourceState after)
 {
-    // 【缓冲的屏障与图像不同，而抽象层把它们写成了同一个方法】
-    // Vulkan 的缓冲区没有 layout —— 它只需要
-    // VkBufferMemoryBarrier{ srcAccessMask, dstAccessMask, offset, size }。
-    // D3D12 那边缓冲与图像用同一个 ResourceBarrier 结构（都有 StateBefore/After）。
+    if (!m_recording)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] Transition(buffer) outside Begin/End\n");
+        return;
+    }
+
+    VulkanDevice::VulkanBufferEntry* entry = m_device->GetBufferEntryMutable(buffer);
+    if (entry == nullptr || entry->buffer == VK_NULL_HANDLE)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] Transition(buffer) on an invalid handle\n");
+        return;
+    }
+
+    // 【缓冲不接受"图像专有"的状态】
     //
-    // 这是抽象层"两个 API 取交集"的一处体现：方法签名一样，
-    // 两个后端的实现形状不同。
-    (void)buffer;
-    (void)before;
-    (void)after;
-    NotImplemented("Transition(buffer)");
+    // RenderTarget / DepthWrite / DepthRead / Present 描述的是图像作为
+    // 附着点或呈现目标的角色。一个缓冲说自己"是渲染目标"是调用方的
+    // 概念错误，而不是一个可以被翻译成屏障的请求。
+    //
+    // 从前这个错误无从表达（函数是空实现），现在有了实现就必须拦 ——
+    // 否则 ToVkState 会把 RenderTarget 翻成 COLOR_ATTACHMENT_OPTIMAL
+    // 那一组 stage/access，发出一条**看起来合理但毫无意义**的屏障，
+    // 而真正的用途（比如它其实是个顶点缓冲）反而没有被同步。
+    const bool image_only_state =
+        (before == ResourceState::RenderTarget || after == ResourceState::RenderTarget ||
+         before == ResourceState::DepthWrite || after == ResourceState::DepthWrite ||
+         before == ResourceState::DepthRead || after == ResourceState::DepthRead ||
+         before == ResourceState::Present || after == ResourceState::Present);
+    if (image_only_state)
+    {
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] Transition(buffer '%s', %s -> %s): RenderTarget / Depth* / "
+                     "Present are image-only states; a buffer cannot be in them.\n",
+                     entry->name.c_str(),
+                     ToString(before),
+                     ToString(after));
+        return;
+    }
+
+    // 校验调用者的声明 —— 与 D3D12 侧同样的纪律：不符就拒绝，不静默继续。
+    // 拒绝而不是"用真实值继续"，理由与图像侧相同：让错误立刻不可忽略。
+    ++m_device->m_transition_stats.total;
+    if (entry->state != before)
+    {
+        ++m_device->m_transition_stats.mismatched_before;
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] buffer transition REJECTED -- caller says before=%s, but "
+                     "buffer '%s' is actually in %s. No barrier was emitted. Query "
+                     "Device::GetBufferInfo(current_state) to check.\n",
+                     ToString(before),
+                     entry->name.c_str(),
+                     ToString(entry->state));
+        return;
+    }
+
+    if (before == after)
+    {
+        return;
+    }
+
+    // 【src/dst 的 stage 与 access 来自 ToVkState，layout 被丢掉】
+    // 见上面的说明：缓冲区没有 layout。这一行是整段注释的落点。
+    const StateMapping src = ToVkState(before);
+    const StateMapping dst = ToVkState(after);
+
+    VkBufferMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    barrier.srcAccessMask = src.src_access;
+    barrier.dstAccessMask = dst.dst_access;
+    // 【queue family 的 -1 表示"不转移所有权"】与图像侧同一个决定，
+    // 单队列阶段统一用 IGNORED（具体值会触发一次需要两端同步的转移）。
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = entry->buffer;
+    // 整块缓冲。Vulkan 允许按 [offset, offset+size) 精确同步，
+    // 但抽象层的 Transition 是**整资源**语义（与 D3D12 的
+    // D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES 一致），
+    // 现在做子区间同步只会让两边的语义出现差异。
+    // 等 M7 需要细粒度同步时再引入——那时接口要改，而不是只改这里。
+    barrier.offset = 0;
+    barrier.size = VK_WHOLE_SIZE;
+
+    // 【stage 掩码在 vkCmdPipelineBarrier 的参数里，不在结构体里】
+    // 这是 Vulkan 屏障的一个容易记错的地方：access 在结构体里，
+    // stage 在调用参数里，而它们是配套的 —— 只对了一半的屏障
+    // 会"看起来加了同步"但实际没有。
+    vkCmdPipelineBarrier(m_buffer,
+                         src.src_stage,
+                         dst.dst_stage,
+                         0,  // dependencyFlags
+                         0,
+                         nullptr,  // memory barriers
+                         1,
+                         &barrier,  // buffer barriers
+                         0,
+                         nullptr);  // image barriers
+
+    entry->state = after;
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -333,14 +454,15 @@ void VulkanCommandList::SetRenderTargets(const RenderTargets& targets)
     m_color_attachments.clear();
     m_has_depth = false;
 
-    VkExtent2D extent{ 0, 0 };
+    VkExtent2D extent{0, 0};
 
     for (uint32_t i = 0; i < targets.color_count && i < 8; ++i)
     {
         VulkanDevice::ResolvedImage resolved;
         if (!m_device->ResolveImage(targets.color[i], resolved))
         {
-            std::fprintf(stderr, "[RHI][Vulkan] SetRenderTargets: target %u is not resolvable\n", i);
+            std::fprintf(
+                stderr, "[RHI][Vulkan] SetRenderTargets: target %u is not resolvable\n", i);
             return;
         }
 
@@ -355,18 +477,19 @@ void VulkanCommandList::SetRenderTargets(const RenderTargets& targets)
                          "[RHI][Vulkan] color target %u is in layout %d, not "
                          "COLOR_ATTACHMENT_OPTIMAL. Did you forget "
                          "Transition(..., RenderTarget) before SetRenderTargets?\n",
-                         i, static_cast<int>(resolved.layout));
+                         i,
+                         static_cast<int>(resolved.layout));
             return;
         }
 
-        VkRenderingAttachmentInfo attach{ };
-        attach.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        attach.imageView   = resolved.view;
+        VkRenderingAttachmentInfo attach{};
+        attach.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        attach.imageView = resolved.view;
         attach.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
         switch (targets.color_load[i])
         {
-            case LoadOp::Load:     attach.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;     break;
+            case LoadOp::Load: attach.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; break;
             case LoadOp::Clear:
                 attach.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
                 // 【两层 union，很容易写错】
@@ -393,14 +516,14 @@ void VulkanCommandList::SetRenderTargets(const RenderTargets& targets)
         // 在移动端 TBDR 架构上是实打实的带宽节省。
         // 这就是当初"字段必须留，D3D12 忽略它是正确翻译"那条判断的兑现。
         attach.storeOp = (targets.color_store[i] == StoreOp::DontCare)
-                       ? VK_ATTACHMENT_STORE_OP_DONT_CARE
-                       : VK_ATTACHMENT_STORE_OP_STORE;
+                           ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                           : VK_ATTACHMENT_STORE_OP_STORE;
 
         m_color_attachments.push_back(attach);
-        extent = { resolved.width, resolved.height };
+        extent = {resolved.width, resolved.height};
     }
 
-    m_pass_width  = extent.width;
+    m_pass_width = extent.width;
     m_pass_height = extent.height;
 
     // 【viewport 与 scissor 在 pass 之前设】
@@ -410,15 +533,15 @@ void VulkanCommandList::SetRenderTargets(const RenderTargets& targets)
     // 而那在 pass 开始时就已经确定。
     SetViewportAndScissor(m_pass_width, m_pass_height);
 
-    VkRenderingInfo render_info{ };
-    render_info.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    render_info.renderArea.offset    = { 0, 0 };
-    render_info.renderArea.extent    = extent;
-    render_info.layerCount           = 1;
+    VkRenderingInfo render_info{};
+    render_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    render_info.renderArea.offset = {0, 0};
+    render_info.renderArea.extent = extent;
+    render_info.layerCount = 1;
     render_info.colorAttachmentCount = static_cast<uint32_t>(m_color_attachments.size());
-    render_info.pColorAttachments    = m_color_attachments.data();
-    render_info.pDepthAttachment     = nullptr;
-    render_info.pStencilAttachment   = nullptr;
+    render_info.pColorAttachments = m_color_attachments.data();
+    render_info.pDepthAttachment = nullptr;
+    render_info.pStencilAttachment = nullptr;
 
     // ── 深度附着点 ───────────────────────────────────────────────
     //
@@ -437,29 +560,30 @@ void VulkanCommandList::SetRenderTargets(const RenderTargets& targets)
     // D3D12 的 OMSetRenderTargets 一致（RTV 数组 + 单个 DSV）。
     if (targets.has_depth)
     {
-        VulkanDevice::ResolvedImage depth{ };
+        VulkanDevice::ResolvedImage depth{};
         if (m_device->ResolveImage(targets.depth, depth))
         {
-            m_depth_attachment = VkRenderingAttachmentInfo{ };
-            m_depth_attachment.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-            m_depth_attachment.imageView   = depth.view;
+            m_depth_attachment = VkRenderingAttachmentInfo{};
+            m_depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            m_depth_attachment.imageView = depth.view;
             m_depth_attachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-            m_depth_attachment.loadOp      = (targets.depth_load == LoadOp::Clear)
-                                                 ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                                                 : VK_ATTACHMENT_LOAD_OP_LOAD;
-            m_depth_attachment.storeOp     = (targets.depth_store == StoreOp::DontCare)
-                                                 ? VK_ATTACHMENT_STORE_OP_DONT_CARE
-                                                 : VK_ATTACHMENT_STORE_OP_STORE;
-            m_depth_attachment.clearValue.depthStencil.depth   = targets.depth_clear_value;
+            m_depth_attachment.loadOp = (targets.depth_load == LoadOp::Clear)
+                                          ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                          : VK_ATTACHMENT_LOAD_OP_LOAD;
+            m_depth_attachment.storeOp = (targets.depth_store == StoreOp::DontCare)
+                                           ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                                           : VK_ATTACHMENT_STORE_OP_STORE;
+            m_depth_attachment.clearValue.depthStencil.depth = targets.depth_clear_value;
             m_depth_attachment.clearValue.depthStencil.stencil = targets.stencil_clear_value;
 
             render_info.pDepthAttachment = &m_depth_attachment;
         }
         else
         {
-            std::fprintf(stderr,
-                         "[RHI][Vulkan] SetRenderTargets: has_depth is set but the depth handle "
-                         "does not resolve to an image; the pass will run WITHOUT depth testing.\n");
+            std::fprintf(
+                stderr,
+                "[RHI][Vulkan] SetRenderTargets: has_depth is set but the depth handle "
+                "does not resolve to an image; the pass will run WITHOUT depth testing.\n");
         }
     }
 
@@ -481,23 +605,43 @@ void VulkanCommandList::EndRenderPass()
 // ─────────────────────────────────────────────────────────────────────
 // pass 外的独立清屏
 //
-// 【与 D3D12 侧完全相同的约束，理由也相同】
-// 在 pass 内调用它会被拒绝，因为 Vulkan 表达不了
-// （pass 内图像布局是附着点布局，而 vkCmdClearColorImage
-//   要求 GENERAL 或 TRANSFER_DST）。
+// 【这一处曾经被记成"抽象层尚未解决的裂缝"，而它其实不是裂缝】
 //
-// 【但这个实现本身也报未实现，原因不同】
-// 它需要把图像转到 TRANSFER_DST、调用 vkCmdClearColorImage、
-// 再转回调用者想要的状态 —— 而"调用者想要的状态"它不知道。
-// D3D12 那边没有这个问题（清屏不改变状态）。
+// 原来的说明是这样写的：
 //
-// 这是抽象层的一处**尚未解决的裂缝**：ClearRenderTarget 的
-// 语义在两个后端上并不完全等价。记在这里，不假装它不存在。
+//     它需要把图像转到 TRANSFER_DST、调用 vkCmdClearColorImage、
+//     再转回调用者想要的状态 —— 而"调用者想要的状态"它不知道。
+//     D3D12 那边没有这个问题（清屏不改变状态）。
+//
+// 前半句是对的，**但它选错了 Vulkan 的手段**。
+//
+// `vkCmdClearColorImage` 确实要求 GENERAL / TRANSFER_DST，而且执行完
+// 布局就**留在 TRANSFER_DST** —— 所以它天生会改变状态，与 D3D12 的
+// "清屏不改变状态"对不上。
+//
+// 但 Vulkan 还有另一条路：**一个 loadOp = CLEAR、没有任何绘制的
+// render pass**。附着点在 pass 开始时被清除，然后 pass 立刻结束 ——
+// 图像留在**附着点布局**，也就是它进来时的布局。
+//
+//   vkCmdClearColorImage ：要求 TRANSFER_DST，出去还是 TRANSFER_DST
+//   loadOp = CLEAR 的空 pass：要求 COLOR_ATTACHMENT_OPTIMAL，
+//                              出去还是 COLOR_ATTACHMENT_OPTIMAL
+//
+// 后者与 D3D12 的语义**逐字对应**（D3D12 侧的前置条件正是
+// "必须是 RenderTarget 状态，之后也还是"）。
+//
+// 【教训】"两个 API 语义不等价"这个结论，有时候不是语义不等价，
+// 而是**挑了一个不等价的手段**。在下结论说某件事表达不了之前，
+// 先把那个 API 里所有能达成同一效果的路径列一遍。
+// 空 pass 这条路一直在那儿，只是第一版没想到。
+//
+// 【它在 pass 内仍然不能调用】这一点没变：嵌套 pass 不合法，
+// 而且 pass 内的附着点布局由外层 pass 决定。想清附着点用
+// `RenderTargets::SetColorClear()` —— 那才是两个后端都支持的形状，
+// 也是更快的那条路径（驱动有专门的快速清除）。
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::ClearRenderTarget(TextureHandle color, const float rgba[4])
 {
-    (void)color;
-    (void)rgba;
     if (m_in_pass)
     {
         std::fprintf(stderr,
@@ -506,14 +650,63 @@ void VulkanCommandList::ClearRenderTarget(TextureHandle color, const float rgba[
                      "Use RenderTargets::SetColorClear().\n");
         return;
     }
-    NotImplemented("ClearRenderTarget");
+
+    VulkanDevice::ResolvedImage resolved{};
+    if (!m_device->ResolveImage(color, resolved))
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] ClearRenderTarget on an invalid target handle\n");
+        return;
+    }
+
+    // 【前置条件与 D3D12 侧逐字一致】必须是 RenderTarget 状态，
+    // 而且清完之后它还是 RenderTarget —— 这正是上面两条路径的差别所在。
+    if (resolved.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+    {
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] ClearRenderTarget -- target is in layout %d, not "
+                     "COLOR_ATTACHMENT_OPTIMAL (%d). A standalone clear needs the texture in "
+                     "RenderTarget state; afterwards it is still a render target.\n",
+                     static_cast<int>(resolved.layout),
+                     static_cast<int>(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL));
+        return;
+    }
+
+    // 【空 pass：只有 loadOp，没有绘制】
+    // storeOp 必须是 STORE —— DONT_CARE 会让"清除"这个动作本身失去意义
+    // （内容是未定义的，而调用方刚要求把它清成某个值）。
+    VkRenderingAttachmentInfo attachment{};
+    attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    attachment.imageView = resolved.view;
+    attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.clearValue.color.float32[0] = rgba[0];
+    attachment.clearValue.color.float32[1] = rgba[1];
+    attachment.clearValue.color.float32[2] = rgba[2];
+    attachment.clearValue.color.float32[3] = rgba[3];
+
+    VkRenderingInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    info.renderArea.offset = {0, 0};
+    // 整张纹理。与 D3D12 的 `ClearRenderTargetView(rtv, rgba, 0, nullptr)`
+    // 同义 —— 那里传 0 个矩形表示"整个视图"。
+    info.renderArea.extent = {resolved.width, resolved.height};
+    info.layerCount = 1;
+    info.colorAttachmentCount = 1;
+    info.pColorAttachments = &attachment;
+
+    vkCmdBeginRendering(m_buffer, &info);
+    // 【不发任何绘制命令】附着点的 loadOp 在 pass 开始时就执行了，
+    // 与有没有绘制无关。这两行之间是空的，而那是**正确**的。
+    vkCmdEndRendering(m_buffer);
+
+    // 【状态在进出之间不变】所以**不调用 CommitImageLayout** ——
+    // 记一次"状态变了"会让下一次 Transition 的 before 校验拒绝合法调用。
+    // D3D12 那边同样不改记账（ClearRenderTargetView 不是状态转换）。
 }
 
 void VulkanCommandList::ClearDepth(TextureHandle depth, float value, uint8_t stencil)
 {
-    (void)depth;
-    (void)value;
-    (void)stencil;
     if (m_in_pass)
     {
         std::fprintf(stderr,
@@ -521,7 +714,51 @@ void VulkanCommandList::ClearDepth(TextureHandle depth, float value, uint8_t ste
                      "Use RenderTargets::SetDepthClear().\n");
         return;
     }
-    NotImplemented("ClearDepth");
+
+    VulkanDevice::ResolvedImage resolved{};
+    if (!m_device->ResolveImage(depth, resolved))
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] ClearDepth on an invalid target handle\n");
+        return;
+    }
+
+    // 与 D3D12 侧同一条件：DepthWrite 或 DepthRead 都可以。
+    // 两者的区别是"深度测试要不要写"，而清除本身在两者上都合法。
+    if (resolved.layout != VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL &&
+        resolved.layout != VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL)
+    {
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] ClearDepth -- target is in layout %d, not "
+                     "DEPTH_ATTACHMENT_OPTIMAL (%d) / DEPTH_READ_ONLY_OPTIMAL (%d).\n",
+                     static_cast<int>(resolved.layout),
+                     static_cast<int>(VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL),
+                     static_cast<int>(VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL));
+        return;
+    }
+
+    VkRenderingAttachmentInfo attachment{};
+    attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    attachment.imageView = resolved.view;
+    // 【布局用进来时那个】DepthRead 进来的就按只读附着点清 ——
+    // 声明成 DEPTH_ATTACHMENT_OPTIMAL 会与图像的实际布局不符，
+    // 而那条校验层错误读起来像是"你写错了布局"，不是"状态不对"。
+    attachment.imageLayout = resolved.layout;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.clearValue.depthStencil.depth = value;
+    attachment.clearValue.depthStencil.stencil = stencil;
+
+    VkRenderingInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    info.renderArea.offset = {0, 0};
+    info.renderArea.extent = {resolved.width, resolved.height};
+    info.layerCount = 1;
+    info.colorAttachmentCount = 0;
+    info.pColorAttachments = nullptr;
+    info.pDepthAttachment = &attachment;
+
+    vkCmdBeginRendering(m_buffer, &info);
+    vkCmdEndRendering(m_buffer);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -553,20 +790,20 @@ void VulkanCommandList::ClearDepth(TextureHandle depth, float value, uint8_t ste
 // ─────────────────────────────────────────────────────────────────────
 void VulkanCommandList::SetViewportAndScissor(uint32_t width, uint32_t height)
 {
-    VkViewport viewport{ };
-    viewport.x        = 0.0f;
+    VkViewport viewport{};
+    viewport.x = 0.0f;
     // y 从 height 开始、高度为负 —— 见上面那段说明
-    viewport.y        = static_cast<float>(height);
-    viewport.width    = static_cast<float>(width);
-    viewport.height   = -static_cast<float>(height);
+    viewport.y = static_cast<float>(height);
+    viewport.width = static_cast<float>(width);
+    viewport.height = -static_cast<float>(height);
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
 
     vkCmdSetViewport(m_buffer, 0, 1, &viewport);
 
-    VkRect2D scissor{ };
-    scissor.offset = { 0, 0 };
-    scissor.extent = { width, height };
+    VkRect2D scissor{};
+    scissor.offset = {0, 0};
+    scissor.extent = {width, height};
     vkCmdSetScissor(m_buffer, 0, 1, &scissor);
 }
 
@@ -730,6 +967,36 @@ void VulkanCommandList::CopyTextureToBuffer(const TextureCopy& region)
         return;
     }
 
+    // 【这个守卫此前缺失，而它是被"同一段上层代码跑第二个后端"抓出来的】
+    //
+    // D3D12 侧的 CopyTextureToBuffer **一直有这个守卫**，Vulkan 侧没有。
+    // 于是同一段代码在 D3D12 上被正确拒绝、在 Vulkan 上照发命令 ——
+    // 而这个函数内部会发**两条屏障 + 一条拷贝**，三条都不允许出现在
+    // render pass 内。所以一次误用会产出 6 条校验层错误：
+    //
+    //   VUID-vkCmdPipelineBarrier-None-09553     can not be called inside
+    //                                            a dynamic rendering instance
+    //   VUID-vkCmdPipelineBarrier-None-09554     只能含 memory barrier
+    //   VUID-vkCmdPipelineBarrier-srcStageMask-09556
+    //   VUID-vkCmdCopyImageToBuffer-renderpass   must only be called outside
+    //   （两条屏障各三条，加上拷贝一条）
+    //
+    // 【它为什么一直没被发现】
+    // 因为在此之前 `--render-pass-probe` 是 **D3D12 专属**的。
+    // 它里面有一节专门在 pass 内调这三个命令，验证它们被拒绝 ——
+    // 而那一节在 Vulkan 上从来没跑过。
+    //
+    // > 把同一段上层代码跑在第二个后端上，是发现"两个后端约束不一致"
+    // > 唯一可靠的手段。这不是理论 —— 这一条就是这么被抓到的。
+    if (m_in_pass)
+    {
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] CopyTextureToBuffer is not allowed inside a render pass "
+                     "(the internal barriers and the copy all require being outside one). "
+                     "Call EndRenderPass() first.\n");
+        return;
+    }
+
     VulkanDevice::ResolvedImage resolved;
     if (!m_device->ResolveImage(region.texture, resolved))
     {
@@ -746,11 +1013,12 @@ void VulkanCommandList::CopyTextureToBuffer(const TextureCopy& region)
     }
     if (!dst->host_visible)
     {
-        std::fprintf(stderr,
-                     "[RHI][Vulkan] CopyTextureToBuffer('%s'): the destination is DEVICE_LOCAL "
-                     "memory. The copy would succeed but the CPU could never read it -- the "
-                     "symptom is identical to 'the copy never ran'. Add BufferUsage::CpuWritable.\n",
-                     dst->name.c_str());
+        std::fprintf(
+            stderr,
+            "[RHI][Vulkan] CopyTextureToBuffer('%s'): the destination is DEVICE_LOCAL "
+            "memory. The copy would succeed but the CPU could never read it -- the "
+            "symptom is identical to 'the copy never ran'. Add BufferUsage::CpuWritable.\n",
+            dst->name.c_str());
         return;
     }
 
@@ -758,7 +1026,8 @@ void VulkanCommandList::CopyTextureToBuffer(const TextureCopy& region)
     //
     // 后端决定行距（调用方不给，见 readback.hpp 的说明）。
     // Vulkan 没有 D3D12 的 256 字节约束，所以用紧凑行距。
-    const uint32_t bytes_per_pixel = [&] {
+    const uint32_t bytes_per_pixel = [&]
+    {
         switch (resolved.is_back_buffer ? TextureFormat::B8G8R8A8_UNORM : TextureFormat::Unknown)
         {
             default: return 4u;
@@ -766,8 +1035,8 @@ void VulkanCommandList::CopyTextureToBuffer(const TextureCopy& region)
     }();
 
     const uint32_t tight_pitch = region.width * bytes_per_pixel;
-    const uint32_t row_pitch_bytes = (region.desired_row_pitch != 0) ? region.desired_row_pitch
-                                                                    : tight_pitch;
+    const uint32_t row_pitch_bytes =
+        (region.desired_row_pitch != 0) ? region.desired_row_pitch : tight_pitch;
 
     // 【bufferRowLength 是纹素，不是字节】见函数头第 1 条。
     // 行距恰好等于紧凑值时填 0 —— 那是 Vulkan 表达"紧凑排布"的方式，
@@ -783,75 +1052,87 @@ void VulkanCommandList::CopyTextureToBuffer(const TextureCopy& region)
     {
         const StateMapping src_map = ToVkState(ResourceState::CopySrc);
 
-        VkImageMemoryBarrier barrier{ };
-        barrier.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        barrier.oldLayout           = original_layout;
-        barrier.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = original_layout;
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image               = resolved.image;
-        barrier.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-        barrier.subresourceRange.baseMipLevel   = region.mip_level;
-        barrier.subresourceRange.levelCount     = 1;
+        barrier.image = resolved.image;
+        barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        barrier.subresourceRange.baseMipLevel = region.mip_level;
+        barrier.subresourceRange.levelCount = 1;
         barrier.subresourceRange.baseArrayLayer = region.array_slice;
-        barrier.subresourceRange.layerCount     = 1;
+        barrier.subresourceRange.layerCount = 1;
         // 【UNDEFINED 时 srcAccessMask 必须为 0】规范要求 ——
         // "之前的访问"在逻辑上不存在。校验层会直接报错。
         barrier.srcAccessMask = (original_layout == VK_IMAGE_LAYOUT_UNDEFINED)
-                              ? 0
-                              : static_cast<VkAccessFlags>(VK_ACCESS_MEMORY_WRITE_BIT);
+                                  ? 0
+                                  : static_cast<VkAccessFlags>(VK_ACCESS_MEMORY_WRITE_BIT);
         barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 
         vkCmdPipelineBarrier(m_buffer,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              src_map.dst_stage,
-                             0, 0, nullptr, 0, nullptr, 1, &barrier);
+                             0,
+                             0,
+                             nullptr,
+                             0,
+                             nullptr,
+                             1,
+                             &barrier);
     }
 
     // ── 拷贝 ─────────────────────────────────────────────────────
-    VkBufferImageCopy copy{ };
-    copy.bufferOffset      = region.dst_offset;
-    copy.bufferRowLength   = row_length_texels;   // 纹素（0 = 紧凑）
-    copy.bufferImageHeight = 0;                   // 0 = 紧凑
-    copy.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-    copy.imageSubresource.mipLevel       = region.mip_level;
+    VkBufferImageCopy copy{};
+    copy.bufferOffset = region.dst_offset;
+    copy.bufferRowLength = row_length_texels;  // 纹素（0 = 紧凑）
+    copy.bufferImageHeight = 0;  // 0 = 紧凑
+    copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    copy.imageSubresource.mipLevel = region.mip_level;
     copy.imageSubresource.baseArrayLayer = region.array_slice;
-    copy.imageSubresource.layerCount     = 1;
-    copy.imageOffset = { static_cast<int32_t>(region.x),
-                         static_cast<int32_t>(region.y),
-                         static_cast<int32_t>(region.z) };
-    copy.imageExtent = { region.width, region.height, region.depth };
+    copy.imageSubresource.layerCount = 1;
+    copy.imageOffset = {static_cast<int32_t>(region.x),
+                        static_cast<int32_t>(region.y),
+                        static_cast<int32_t>(region.z)};
+    copy.imageExtent = {region.width, region.height, region.depth};
 
-    vkCmdCopyImageToBuffer(m_buffer, resolved.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           dst->buffer, 1, &copy);
+    vkCmdCopyImageToBuffer(
+        m_buffer, resolved.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->buffer, 1, &copy);
 
     // ── 转回原布局（状态保持）────────────────────────────────────
     if (need_transition)
     {
-        VkImageMemoryBarrier barrier{ };
-        barrier.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        barrier.oldLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        barrier.newLayout           = original_layout;
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.newLayout = original_layout;
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image               = resolved.image;
-        barrier.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-        barrier.subresourceRange.baseMipLevel   = region.mip_level;
-        barrier.subresourceRange.levelCount     = 1;
+        barrier.image = resolved.image;
+        barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        barrier.subresourceRange.baseMipLevel = region.mip_level;
+        barrier.subresourceRange.levelCount = 1;
         barrier.subresourceRange.baseArrayLayer = region.array_slice;
-        barrier.subresourceRange.layerCount     = 1;
+        barrier.subresourceRange.layerCount = 1;
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         // 【转回 UNDEFINED 时 dstAccessMask 必须为 0】与上面同理的对称情况：
         // 转入 UNDEFINED 表示"内容不再有意义"，没有任何后续访问需要可见性。
         barrier.dstAccessMask = (original_layout == VK_IMAGE_LAYOUT_UNDEFINED)
-                              ? 0
-                              : static_cast<VkAccessFlags>(VK_ACCESS_MEMORY_READ_BIT |
-                                                           VK_ACCESS_MEMORY_WRITE_BIT);
+                                  ? 0
+                                  : static_cast<VkAccessFlags>(VK_ACCESS_MEMORY_READ_BIT |
+                                                               VK_ACCESS_MEMORY_WRITE_BIT);
 
         vkCmdPipelineBarrier(m_buffer,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &barrier);
+                             0,
+                             0,
+                             nullptr,
+                             0,
+                             nullptr,
+                             1,
+                             &barrier);
     }
 
     // layout 没变，所以不需要 CommitImageLayout —— 这正是"状态保持"的好处：
@@ -931,16 +1212,120 @@ void VulkanCommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
         std::fprintf(stderr,
                      "[RHI][Vulkan] SetBindGroup: binding group '%s' was created for set %u but "
                      "is being bound at set %u.\n",
-                     entry->name.c_str(), entry->set, set);
+                     entry->name.c_str(),
+                     entry->set,
+                     set);
         return;
     }
 
-    vkCmdBindDescriptorSets(m_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+    vkCmdBindDescriptorSets(m_buffer,
+                            VK_PIPELINE_BIND_POINT_GRAPHICS,
                             layout->layout,
-                            set, 1, &entry->set_handle,
-                            0, nullptr);   // 无动态偏移
+                            set,
+                            1,
+                            &entry->set_handle,
+                            0,
+                            nullptr);  // 无动态偏移
 }
-void VulkanCommandList::SetPushConstants(const void*, uint32_t) { NotImplemented("SetPushConstants"); }
+// ─────────────────────────────────────────────────────────────────────
+// push constant
+//
+// 【与 D3D12 的 root constants 是同一个概念的两种形状】
+//
+//   D3D12 ：SetGraphicsRoot32BitConstants(rootIndex, count, data, offset)
+//           —— 按 **32 位字**计数，写进 b 寄存器，不占 RegisterSpace
+//   Vulkan：vkCmdPushConstants(layout, stageFlags, offset, size, data)
+//           —— 按**字节**计数，而且需要 layout 与 stageFlags
+//
+// 三个参数在 Vulkan 上必须由后端提供，而抽象层的签名
+// `SetPushConstants(data, size)` 一个都没有：
+//   layout       -> m_current_layout（SetPipelineLayout 已经记下来了）
+//   stageFlags   -> 布局创建时声明的掩码（存在 layout entry 里）
+//   offset       -> 恒为 0（抽象层一次写完整段）
+//
+// 【为什么抽象层不该暴露 stageFlags】
+// 因为 D3D12 那边没有这个概念 —— 它的可见性由 b 寄存器的使用决定，
+// 不由调用方声明。加进接口就等于把一个只有一个后端需要的字段
+// 推给所有后端，而那正是抽象层要挡掉的东西。
+// ─────────────────────────────────────────────────────────────────────
+void VulkanCommandList::SetPushConstants(const void* data, uint32_t size)
+{
+    if (!m_recording)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] SetPushConstants outside Begin/End\n");
+        return;
+    }
+
+    if (data == nullptr || size == 0)
+    {
+        return;
+    }
+
+    if (!m_current_layout.IsValid())
+    {
+        // 【必须先绑管线布局】与 SetBindGroup 同一个前提，理由也相同：
+        // vkCmdPushConstants 要一个 VkPipelineLayout，而它只能来自
+        // 调用方先前绑定的那个。"先设 layout 再设参数"是显式绑定模型的
+        // 直接后果，两个后端一致。
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] SetPushConstants: no pipeline layout is bound. "
+                     "Call SetPipelineLayout() first.\n");
+        return;
+    }
+
+    const VulkanDevice::VulkanPipelineLayoutEntry* layout =
+        m_device->GetPipelineLayoutEntry(m_current_layout);
+    if (layout == nullptr || layout->layout == VK_NULL_HANDLE)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] SetPushConstants: the bound layout handle is stale\n");
+        return;
+    }
+
+    if (layout->push_constant_size == 0)
+    {
+        // 【布局没声明 push constant range 就推不进去】
+        // Vulkan 要求写入的区间必须落在布局声明的范围内，否则报
+        // VUID-vkCmdPushConstants-offset-01795 一类。这里提前给出
+        // 能指出根因的报错：**是布局没声明，不是数据有问题。**
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] SetPushConstants: the bound layout '%s' declares no push "
+                     "constant range, so there is nowhere to push %u bytes into. Add a "
+                     "PushConstantRange to PipelineLayoutDesc.\n",
+                     layout->name.c_str(),
+                     size);
+        return;
+    }
+
+    if (size > layout->push_constant_size)
+    {
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] SetPushConstants: %u bytes exceeds what the bound layout "
+                     "'%s' declares (%u).\n",
+                     size,
+                     layout->name.c_str(),
+                     layout->push_constant_size);
+        return;
+    }
+
+    // 【size 必须是 4 的倍数】规范要求（Vulkan 的 push constant 按
+    // 4 字节字对齐）。抽象层在 PushConstantRange 的注释里也写了
+    // "必须是 4 的倍数"，但那是注释、不是检查 —— 所以这里必须拦。
+    if ((size % 4) != 0)
+    {
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] SetPushConstants: size %u is not a multiple of 4. Vulkan "
+                     "push constants are addressed in 4-byte words.\n",
+                     size);
+        return;
+    }
+
+    vkCmdPushConstants(m_buffer,
+                       layout->layout,
+                       layout->push_constant_stages,
+                       0,  // offset：抽象层一次写完整段
+                       size,
+                       data);
+}
 
 // ─────────────────────────────────────────────────────────────────────
 // 顶点缓冲 / 索引缓冲的绑定
@@ -991,11 +1376,12 @@ void VulkanCommandList::SetVertexBuffer(uint32_t slot, BufferHandle buffer, uint
         // 【这是硬错误，不是提示】见上面的说明：
         // 缺 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT 会让 vkCmdBindVertexBuffers
         // 直接违反 VUID-vkCmdBindVertexBuffers-pBuffers-00627。
-        std::fprintf(stderr,
-                     "[RHI][Vulkan] SetVertexBuffer: buffer '%s' was not created with "
-                     "BufferUsage::Vertex, so its VkBuffer lacks VK_BUFFER_USAGE_VERTEX_BUFFER_BIT. "
-                     "This would be a validation error, not a performance hint. Not binding it.\n",
-                     entry->name.c_str());
+        std::fprintf(
+            stderr,
+            "[RHI][Vulkan] SetVertexBuffer: buffer '%s' was not created with "
+            "BufferUsage::Vertex, so its VkBuffer lacks VK_BUFFER_USAGE_VERTEX_BUFFER_BIT. "
+            "This would be a validation error, not a performance hint. Not binding it.\n",
+            entry->name.c_str());
         return;
     }
 
@@ -1063,11 +1449,107 @@ void VulkanCommandList::SetIndexBuffer(BufferHandle buffer, uint64_t offset, boo
     vkCmdBindIndexBuffer(m_buffer, entry->buffer, offset, type);
 }
 
-void VulkanCommandList::CopyBuffer(BufferHandle, BufferHandle, const BufferCopy&) { NotImplemented("CopyBuffer"); }
+// ─────────────────────────────────────────────────────────────────────
+// 缓冲 -> 缓冲拷贝
+// ─────────────────────────────────────────────────────────────────────
+void VulkanCommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const BufferCopy& region)
+{
+    // 【拷贝不能在 pass 内 —— 这一条与 D3D12 侧逐字相同】
+    //
+    // D3D12 没有这个限制，所以漏掉检查的代码在 D3D12 上完全正常；
+    // 而 Vulkan 规定 vkCmdCopyBuffer 必须在 render pass 之外。
+    // D3D12 侧那条检查的注释里写着"现在报错，是把这个发现提前到
+    // 重构成本最低的时候" —— 这里就是那个判断的兑现处：
+    // **同一个约束在两个后端上都拦，调用方才不会写出只在一边能跑的代码。**
+    if (m_in_pass)
+    {
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] CopyBuffer is not allowed inside a render pass. "
+                     "Call EndRenderPass() first.\n");
+        return;
+    }
+
+    if (!m_recording)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] CopyBuffer outside Begin/End\n");
+        return;
+    }
+
+    const VulkanDevice::VulkanBufferEntry* dst_entry = m_device->GetBufferEntry(dst);
+    const VulkanDevice::VulkanBufferEntry* src_entry = m_device->GetBufferEntry(src);
+    if (dst_entry == nullptr || dst_entry->buffer == VK_NULL_HANDLE || src_entry == nullptr ||
+        src_entry->buffer == VK_NULL_HANDLE)
+    {
+        std::fprintf(stderr, "[RHI][Vulkan] CopyBuffer on an invalid handle\n");
+        return;
+    }
+
+    if (region.size == 0)
+    {
+        // 【与 D3D12 侧同一个判断：零字节拷贝是调用方的错误】
+        // 放行的话，它会在校验层那里变成另一条更难懂的报错
+        // （VkBufferCopy::size 必须大于 0），或者干脆什么都没有发生，
+        // 而调用方以为拷贝做了。
+        std::fprintf(stderr, "[RHI][Vulkan] CopyBuffer: size is 0 (nothing would be copied)\n");
+        return;
+    }
+
+    // 【范围检查：抽象层不做，但这里做了】
+    // 越界的拷贝在 D3D12 上由调试层报，在 Vulkan 上是
+    // VUID-vkCmdCopyBuffer-srcOffset-00113 一类的校验错误。
+    // 提前报出来的好处是能指出**是哪个缓冲、越界多少** ——
+    // 校验层只会给一个句柄。
+    if (region.src_offset + region.size > src_entry->size ||
+        region.dst_offset + region.size > dst_entry->size)
+    {
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] CopyBuffer('%s' -> '%s'): %llu bytes at src+%llu / dst+%llu "
+                     "runs past the end (src=%llu bytes, dst=%llu bytes)\n",
+                     src_entry->name.c_str(),
+                     dst_entry->name.c_str(),
+                     static_cast<unsigned long long>(region.size),
+                     static_cast<unsigned long long>(region.src_offset),
+                     static_cast<unsigned long long>(region.dst_offset),
+                     static_cast<unsigned long long>(src_entry->size),
+                     static_cast<unsigned long long>(dst_entry->size));
+        return;
+    }
+
+    VkBufferCopy vk_region{};
+    vk_region.srcOffset = region.src_offset;
+    vk_region.dstOffset = region.dst_offset;
+    vk_region.size = region.size;
+
+    // 【与 D3D12 的一处真实差异：行距对齐】
+    // D3D12 的纹理上传要求 staging 缓冲的行距按 256 字节对齐
+    // （D3D12_TEXTURE_DATA_PITCH_ALIGNMENT），所以那边有一整套
+    // 逐行重排的代码。**缓冲到缓冲的拷贝没有这个要求** ——
+    // 对齐约束属于"纹理 ↔ 缓冲"，不属于"缓冲 ↔ 缓冲"。
+    // 也就是说这块代码比 D3D12 侧短，不是因为简化，是因为约束不同。
+    vkCmdCopyBuffer(m_buffer, src_entry->buffer, dst_entry->buffer, 1, &vk_region);
+
+    // 【这里不更新 src/dst 的记账状态】
+    //
+    // 拷贝本身不改变"这个缓冲是做什么用的"——它只是往 dst 写了数据。
+    // D3D12 侧的 CopyBuffer 同样不改状态：那边改状态的是
+    // CopyTextureToBuffer 走的 Transition。**两个后端在这里一致**，
+    // 而一致是刻意的：如果一边改记账、另一边不改，
+    // 调用方按 GetBufferInfo 写的 before 就会在其中一边被拒。
+    //
+    // 代价是调用方必须自己 Transition 到 CopyDst / CopySrc 再拷 ——
+    // 而那正是抽象层"显式同步"的意图（见 device.hpp 缺陷 6 的说明）。
+}
 
 // 调试标记：VK_EXT_debug_utils 的 vkCmdBeginDebugUtilsLabelEXT。
 // 它的收益与 D3D12 的 PIX marker 一样是"在 RenderDoc 里按名字看 pass"。
-void VulkanCommandList::BeginEvent(const char* name) { (void)name; NotImplemented("BeginEvent"); }
-void VulkanCommandList::EndEvent()                   { NotImplemented("EndEvent"); }
+void VulkanCommandList::BeginEvent(const char* name)
+{
+    (void)name;
+    NotImplemented("BeginEvent");
+}
+void VulkanCommandList::EndEvent()
+{
+    NotImplemented("EndEvent");
+}
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

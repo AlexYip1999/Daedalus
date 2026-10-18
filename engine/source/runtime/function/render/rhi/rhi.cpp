@@ -12,7 +12,8 @@ namespace Daedalus::RHI
 // 所以这里不需要额外加锁。
 void InitializeRHI()
 {
-    static const bool s_registered = [] {
+    static const bool s_registered = []
+    {
 #if PLATFORM_WINDOWS
         Backend::RegisterD3D12();
 #endif
@@ -27,4 +28,4 @@ void InitializeRHI()
     (void)s_registered;
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

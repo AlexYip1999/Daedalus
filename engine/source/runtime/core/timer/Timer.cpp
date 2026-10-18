@@ -1,5 +1,4 @@
-#include"Timer.hpp"
+#include "Timer.hpp"
 
-namespace Daedalus{
-
-}
+namespace Daedalus
+{}

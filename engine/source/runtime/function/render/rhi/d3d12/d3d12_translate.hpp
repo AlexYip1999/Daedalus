@@ -47,4 +47,4 @@ namespace Daedalus::RHI
 // 逐行读一遍这张表，比看任何同步文档都直观。
 D3D12_RESOURCE_STATES ToD3D12ResourceState(ResourceState state);
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

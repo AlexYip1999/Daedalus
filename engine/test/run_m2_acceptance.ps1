@@ -330,10 +330,27 @@ if ($ProbeExe -ne '' -and (Test-Path $ProbeExe)) {
             $failed += 'transition guard'
         }
 
-        if ($rpOut -match 'current_state reflects the real tracked state\s+ok') {
-            Write-Host "  [OK]   GetTextureInfo::current_state reports the tracked state"
+        # This check used to match the *wording of an assertion inside the
+        # probe*:  'current_state reflects the real tracked state\s+ok'.
+        # Rewording that assertion (to "one of two states", because the two
+        # backends respond differently to a wrong 'before') turned this red
+        # -- and what failed was the check, not the code.
+        #
+        # Matching assertion text is brittle: rewording is a legitimate
+        # refactor, yet it either silently disables the check or, as here,
+        # fails on a change unrelated to it. The $rpFailed scan above
+        # already covers the probe's own assertions, so this one now matches
+        # a *stable print* instead. Its job is "this section ran", not
+        # "that assertion passed".
+        #
+        # NOTE: this file is read as ANSI by PowerShell 5.1. Keep it ASCII --
+        # writing this comment in Chinese produced byte sequences that 5.1
+        # mis-decoded and the script stopped parsing entirely. That trap is
+        # already recorded in engine/cmake/README.md; this is a repeat.
+        if ($rpOut -match '\[render-pass-probe\] target current_state = \w+') {
+            Write-Host "  [OK]   GetTextureInfo::current_state was queried and reported"
         } else {
-            Write-Host "  [FAIL] GetTextureInfo::current_state is not tracking"
+            Write-Host "  [FAIL] the current_state query section did not run"
             $failed += 'current_state query'
         }
     }

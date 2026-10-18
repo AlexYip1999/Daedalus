@@ -15,8 +15,8 @@
 // 这类"宏污染"是 Windows 图形编程最常见的坑之一。养成习惯：
 // 任何可能间接 include windows.h 的翻译单元，把它放在第一行。
 // ─────────────────────────────────────────────────────────────────────
-#define WIN32_LEAN_AND_MEAN   // 砍掉 winsock / mmsystem 等一大批用不到的头
-#define NOMINMAX              // 阻止 min/max 宏吃掉 std::min / std::max
+#define WIN32_LEAN_AND_MEAN  // 砍掉 winsock / mmsystem 等一大批用不到的头
+#define NOMINMAX  // 阻止 min/max 宏吃掉 std::min / std::max
 
 #include "runtime/function/render/rhi/d3d12/d3d12_device.hpp"
 // 【必须】持有 unique_ptr<D3D12CommandList> 的类，其析构必须在
@@ -34,7 +34,7 @@
 #include <stdexcept>
 #include <string>
 
-#pragma comment(lib, "dxguid.lib")   // DXGIGetDebugInterface1 / IID_IDXGIInfoQueue
+#pragma comment(lib, "dxguid.lib")  // DXGIGetDebugInterface1 / IID_IDXGIInfoQueue
 
 namespace Daedalus::RHI
 {
@@ -54,9 +54,11 @@ void Backend::EnumerateD3D12Adapters()
     std::printf("\n=== D3D12 adapters (unordered) ===\n");
     ComPtr<IDXGIAdapter1> adapter;
     for (UINT i = 0; factory->EnumAdapterByGpuPreference(
-             i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) != DXGI_ERROR_NOT_FOUND; ++i)
+                         i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) !=
+                     DXGI_ERROR_NOT_FOUND;
+         ++i)
     {
-        DXGI_ADAPTER_DESC1 desc{ };
+        DXGI_ADAPTER_DESC1 desc{};
         adapter->GetDesc1(&desc);
         std::printf("  [%u] %-52ls  type=%-10s  video=%6.2f GiB  vendor=0x%04X\n",
                     i,
@@ -84,14 +86,17 @@ ComPtr<IDXGIAdapter4> D3D12Device::ChooseAdapter(const DeviceDesc& desc, bool& o
 
     ComPtr<IDXGIAdapter1> adapter;
     for (UINT i = 0; m_factory->EnumAdapterByGpuPreference(
-             i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) != DXGI_ERROR_NOT_FOUND; ++i)
+                         i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) !=
+                     DXGI_ERROR_NOT_FOUND;
+         ++i)
     {
-        DXGI_ADAPTER_DESC1 desc1{ };
+        DXGI_ADAPTER_DESC1 desc1{};
         adapter->GetDesc1(&desc1);
         const bool is_software = (desc1.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
 
         std::printf("[RHI]   adapter[%u]: %-48ls  video=%6.2f GiB  %s\n",
-                    i, desc1.Description,
+                    i,
+                    desc1.Description,
                     double(desc1.DedicatedVideoMemory) / (1024.0 * 1024.0 * 1024.0),
                     is_software ? "(software)" : "");
 
@@ -118,7 +123,7 @@ ComPtr<IDXGIAdapter4> D3D12Device::ChooseAdapter(const DeviceDesc& desc, bool& o
 
     if (m_adapter && desc.adapter_index != 0)
     {
-        DXGI_ADAPTER_DESC1 selected{ };
+        DXGI_ADAPTER_DESC1 selected{};
         m_adapter->GetDesc1(&selected);
         out_is_software = (selected.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
     }
@@ -174,7 +179,7 @@ void D3D12Device::FillCaps(IDXGIAdapter4* adapter, const DeviceDesc& desc)
 {
     m_caps.frames_in_flight = desc.frames_in_flight;
 
-    DXGI_ADAPTER_DESC3 adapter_desc{ };
+    DXGI_ADAPTER_DESC3 adapter_desc{};
     if (adapter && SUCCEEDED(adapter->GetDesc3(&adapter_desc)))
     {
         // DXGI_ADAPTER_DESC3::Description 是宽字符，转成窄字符便于打印
@@ -182,46 +187,49 @@ void D3D12Device::FillCaps(IDXGIAdapter4* adapter, const DeviceDesc& desc)
         size_t written = 0;
         wcstombs_s(&written, m_caps.adapter_name, sizeof(m_caps.adapter_name), wide, _TRUNCATE);
 
-        m_caps.vendor_id               = adapter_desc.VendorId;
-        m_caps.device_id               = adapter_desc.DeviceId;
-        m_caps.dedicated_video_memory  = adapter_desc.DedicatedVideoMemory;
+        m_caps.vendor_id = adapter_desc.VendorId;
+        m_caps.device_id = adapter_desc.DeviceId;
+        m_caps.dedicated_video_memory = adapter_desc.DedicatedVideoMemory;
         m_caps.dedicated_system_memory = adapter_desc.DedicatedSystemMemory;
     }
 
     // ── 资源绑定层级 ───────────────────────────────────────────────
     // Tier 3 才支持无界描述符数组（bindless）。这是设计文档决策 4 里
     // set 3 能否启用的判据，所以必须探测而不是假设。
-    D3D12_FEATURE_DATA_D3D12_OPTIONS options{ };
-    if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS,
-                                                &options, sizeof(options))))
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+    if (SUCCEEDED(
+            m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))))
     {
-        m_caps.max_binding_tier       = static_cast<uint32_t>(options.ResourceBindingTier);
-        m_caps.resource_binding_tier3 = (options.ResourceBindingTier == D3D12_RESOURCE_BINDING_TIER_3);
-        m_caps.bindless               = m_caps.resource_binding_tier3;
+        m_caps.max_binding_tier = static_cast<uint32_t>(options.ResourceBindingTier);
+        m_caps.resource_binding_tier3 =
+            (options.ResourceBindingTier == D3D12_RESOURCE_BINDING_TIER_3);
+        m_caps.bindless = m_caps.resource_binding_tier3;
 
         // 描述符堆容量：bindless 数组能开多大由它决定
         if (options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_2)
         {
-            m_caps.max_sampled_descriptors        = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
-            m_caps.max_cbv_srv_uav_descriptors    = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_2;
+            m_caps.max_sampled_descriptors = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
+            m_caps.max_cbv_srv_uav_descriptors =
+                D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_2;
         }
         else
         {
-            m_caps.max_sampled_descriptors        = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
-            m_caps.max_cbv_srv_uav_descriptors    = D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1;
+            m_caps.max_sampled_descriptors = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
+            m_caps.max_cbv_srv_uav_descriptors =
+                D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1;
         }
     }
 
     // ── 着色器模型 ────────────────────────────────────────────────
-    D3D12_FEATURE_DATA_SHADER_MODEL shader_model{ D3D_SHADER_MODEL_6_0 };
-    const bool have_shader_model =
-        SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL,
-                                                &shader_model, sizeof(shader_model)));
+    D3D12_FEATURE_DATA_SHADER_MODEL shader_model{D3D_SHADER_MODEL_6_0};
+    const bool have_shader_model = SUCCEEDED(m_device->CheckFeatureSupport(
+        D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)));
     if (have_shader_model)
     {
-        std::fprintf(stderr, "[RHI][D3D12] highest shader model: 6.%u\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] highest shader model: 6.%u\n",
                      static_cast<unsigned>(shader_model.HighestShaderModel) -
-                     static_cast<unsigned>(D3D_SHADER_MODEL_6_0));
+                         static_cast<unsigned>(D3D_SHADER_MODEL_6_0));
     }
 
     // ── 【这里修过一个"能力探测问了错的问题"的缺陷】──────────────
@@ -247,16 +255,16 @@ void D3D12Device::FillCaps(IDXGIAdapter4* adapter, const DeviceDesc& desc)
     // 教训：DeviceCaps 的每个字段都需要一句"这个值到底在回答什么问题"，
     // 而那句话必须在两个后端上一致。不一致的判据比没有判据更糟 ——
     // 它给出一个看起来可信、实际不可比的数字。
-    D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7{ };
-    if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7,
-                                                &options7, sizeof(options7))))
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7{};
+    if (SUCCEEDED(m_device->CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS7, &options7, sizeof(options7))))
     {
         m_caps.mesh_shader = (options7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1);
     }
 
-    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{ };
-    if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5,
-                                                &options5, sizeof(options5))))
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
+    if (SUCCEEDED(m_device->CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))))
     {
         m_caps.raytracing = (options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_0);
     }
@@ -265,9 +273,9 @@ void D3D12Device::FillCaps(IDXGIAdapter4* adapter, const DeviceDesc& desc)
     // 需要 Agility SDK；没有就继续用老的 D3D12_RESOURCE_BARRIER。
     // 这正是「能力查询走 DeviceCaps 而不是 #if」的场景：以后加优化时
     // 渲染层只需要 if (caps.enhanced_barriers)，不需要重新编译。
-    D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{ };
-    if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12,
-                                                &options12, sizeof(options12))))
+    D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{};
+    if (SUCCEEDED(m_device->CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS12, &options12, sizeof(options12))))
     {
         m_caps.enhanced_barriers = (options12.EnhancedBarriersSupported != FALSE);
     }
@@ -279,7 +287,7 @@ void D3D12Device::FillCaps(IDXGIAdapter4* adapter, const DeviceDesc& desc)
     // 我们按 16 个 DWORD 规划。这个数字要在 Vulkan 后端做映射时重新核对 ——
     // Vulkan 保证至少 128 字节 push constant。
     m_caps.max_push_constant_size = 64;
-    m_caps.max_descriptor_sets    = 4;    // 对应设计文档决策 4 的 set 0..3
+    m_caps.max_descriptor_sets = 4;  // 对应设计文档决策 4 的 set 0..3
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -324,8 +332,9 @@ bool D3D12Device::Initialize(const DeviceDesc& desc)
         }
         if (is_software)
         {
-            std::fprintf(stderr, "[RHI] WARNING: selected a software adapter; "
-                                 "this backend may not support the required features\n");
+            std::fprintf(stderr,
+                         "[RHI] WARNING: selected a software adapter; "
+                         "this backend may not support the required features\n");
         }
     }
 
@@ -334,11 +343,12 @@ bool D3D12Device::Initialize(const DeviceDesc& desc)
     //    全部特性，且能兼容更多驱动。真正需要 12_1/12_2 特性时用 CheckFeatureSupport
     //    单独查询（这正是 DeviceCaps 的用途）。
     {
-        const HRESULT hr = D3D12CreateDevice(m_adapter.Get(), D3D_FEATURE_LEVEL_11_0,
-                                            IID_PPV_ARGS(&m_device));
+        const HRESULT hr =
+            D3D12CreateDevice(m_adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_device));
         if (FAILED(hr))
         {
-            std::fprintf(stderr, "[RHI] D3D12CreateDevice failed (hr=0x%08lX)\n",
+            std::fprintf(stderr,
+                         "[RHI] D3D12CreateDevice failed (hr=0x%08lX)\n",
                          static_cast<unsigned long>(hr));
             return false;
         }
@@ -356,10 +366,10 @@ bool D3D12Device::Initialize(const DeviceDesc& desc)
     //    这样做的代价是失去 async compute 的重叠能力，但换来了零同步复杂度 ——
     //    对学习阶段是正确取舍。引入多队列时这里扩成数组，上层接口不变。
     {
-        D3D12_COMMAND_QUEUE_DESC queue_desc{ };
-        queue_desc.Type     = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        D3D12_COMMAND_QUEUE_DESC queue_desc{};
+        queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
-        queue_desc.Flags    = D3D12_COMMAND_QUEUE_FLAG_NONE;
+        queue_desc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
         queue_desc.NodeMask = 0;
 
         if (FAILED(m_device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&m_command_queue))))
@@ -396,22 +406,18 @@ bool D3D12Device::Initialize(const DeviceDesc& desc)
     //    所以「每帧一份 + 用 fence 保护」不是优化，是正确性要求。
     //    把这个约束晚做，意味着上层每一处都要重构。
     {
-        m_command_allocators.resize(m_frames_in_flight);
-        m_command_lists.resize(m_frames_in_flight);          // 帧内有效，见头文件说明
-        m_frame_fence_values.assign(m_frames_in_flight, 0);
+        m_frame_slots.resize(m_frames_in_flight);
         m_retire_queue.resize(m_frames_in_flight);
-        m_command_list_wrappers.resize(m_frames_in_flight);
-        m_command_list_states.resize(m_frames_in_flight);
 
         for (uint32_t i = 0; i < m_frames_in_flight; ++i)
         {
-            m_command_list_states[i] = std::make_shared<D3D12CommandListState>();
+            m_frame_slots[i].state = std::make_shared<D3D12CommandListState>();
 
             // 分配器长期存在（每个 slot 一个）。命令列表不在这里创建 ——
             // 它在 GetCommandList() 里按需创建、在 EndFrame() 里释放，
             // 从而保证"分配器 ↔ 命令列表"的绑定绝不跨帧存活。
             if (FAILED(m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                       IID_PPV_ARGS(&m_command_allocators[i]))))
+                                                        IID_PPV_ARGS(&m_frame_slots[i].allocator))))
             {
                 std::fprintf(stderr, "[RHI] CreateCommandAllocator[%u] failed\n", i);
                 return false;
@@ -426,8 +432,9 @@ bool D3D12Device::Initialize(const DeviceDesc& desc)
         m_frame_fence->SetName(L"Daedalus::D3D12::FrameFence");
         for (uint32_t i = 0; i < m_frames_in_flight; ++i)
         {
-            const std::wstring alloc_name = L"Daedalus::D3D12::Allocator[" + std::to_wstring(i) + L"]";
-            m_command_allocators[i]->SetName(alloc_name.c_str());
+            const std::wstring alloc_name =
+                L"Daedalus::D3D12::Allocator[" + std::to_wstring(i) + L"]";
+            m_frame_slots[i].allocator->SetName(alloc_name.c_str());
         }
     }
 
@@ -458,7 +465,11 @@ void D3D12Device::Shutdown()
     if (!m_initialized)
     {
         // 即使初始化中途失败，也要清理已经拿到的 COM 对象
-        if (m_fence_event) { CloseHandle(m_fence_event); m_fence_event = nullptr; }
+        if (m_fence_event)
+        {
+            CloseHandle(m_fence_event);
+            m_fence_event = nullptr;
+        }
         return;
     }
 
@@ -516,18 +527,19 @@ void D3D12Device::Shutdown()
     //
     // 【当前选择】保持分配器存活并重置，把交换链的释放交给退役队列。
     // 这样渲染路径完全正常，只有进程退出时会崩 —— 对开发迭代影响最小。
-    for (uint32_t slot = 0; slot < m_frames_in_flight && slot < m_command_allocators.size(); ++slot)
+    for (uint32_t slot = 0; slot < m_frames_in_flight && slot < m_frame_slots.size(); ++slot)
     {
-        if (m_command_lists[slot] && m_command_list_states[slot]->is_open)
+        D3D12FrameSlot& s = m_frame_slots[slot];
+        if (s.list && s.state->is_open)
         {
-            m_command_lists[slot]->Close();
-            m_command_list_states[slot]->is_open = false;
+            s.list->Close();
+            s.state->is_open = false;
         }
-        m_command_list_wrappers[slot].reset();
-        m_command_lists[slot].Reset();
-        if (m_command_allocators[slot])
+        s.wrapper.reset();
+        s.list.Reset();
+        if (s.allocator)
         {
-            m_command_allocators[slot]->Reset();
+            s.allocator->Reset();
         }
     }
 
@@ -538,10 +550,13 @@ void D3D12Device::Shutdown()
     }
     m_retire_queue.clear();
 
-    // ② 清理命令列表相关的容器
-    m_command_list_wrappers.clear();
-    m_command_list_states.clear();
-    m_command_lists.clear();
+    // ② 清理帧槽
+    //
+    // 【这里从前要写三行清三个容器，现在一行】
+    // 而且顺序不再重要 —— 从前 `clear()` 三个 vector 的顺序如果写错
+    // （比如先 clear wrapper 再 clear state），理论上会在中间留下
+    // 一个"包装对象没了但状态还在"的瞬间。现在它们同生共死。
+    m_frame_slots.clear();
 
     // ③ 释放交换链。必须在窗口销毁之前 —— DXGI 在窗口没了之后
     //    还想往里画，退出时会崩。
@@ -574,8 +589,7 @@ void D3D12Device::Shutdown()
 
     // ⑤ 释放剩下的设备子对象
     m_descriptor_allocator.Shutdown();
-    m_command_allocators.clear();
-    m_frame_fence_values.clear();
+    // m_frame_slots 已经在第 ② 步清空（分配器也在里面），这里不再重复。
 
     if (m_fence_event)
     {
@@ -598,8 +612,9 @@ void D3D12Device::Shutdown()
     ComPtr<IDXGIDebug1> dxgi_debug;
     if (SUCCEEDED(DXGIGetDebugInterface1(0, IID_PPV_ARGS(&dxgi_debug))))
     {
-        dxgi_debug->ReportLiveObjects(DXGI_DEBUG_ALL,
-                                      DXGI_DEBUG_RLO_FLAGS(DXGI_DEBUG_RLO_SUMMARY | DXGI_DEBUG_RLO_IGNORE_INTERNAL));
+        dxgi_debug->ReportLiveObjects(
+            DXGI_DEBUG_ALL,
+            DXGI_DEBUG_RLO_FLAGS(DXGI_DEBUG_RLO_SUMMARY | DXGI_DEBUG_RLO_IGNORE_INTERNAL));
     }
 #endif
 }
@@ -648,7 +663,7 @@ void D3D12Device::BeginFrame()
     //
     // 注意这里比较的对象：不是等最新一帧，而是等本 slot 的上一帧。
     // 等待最新一帧会让 CPU 被 GPU 完全串行化，N-buffering 就白做了。
-    const uint64_t wait_value = m_frame_fence_values[slot];
+    const uint64_t wait_value = m_frame_slots[slot].fence_value;
     if (wait_value != 0 && m_frame_fence->GetCompletedValue() < wait_value)
     {
         if (FAILED(m_frame_fence->SetEventOnCompletion(wait_value, m_fence_event)))
@@ -674,7 +689,7 @@ void D3D12Device::BeginFrame()
     // 这一点来之不易：早期实现让命令列表跨帧存活，于是任何一次误用
     // （End() 先于 Begin()、或忘了 End()）都会让某个 slot 的分配器
     // 永久无法重置。改成"命令列表帧内存在"之后这个失败模式在结构上消失了。
-    if (FAILED(m_command_allocators[slot]->Reset()))
+    if (FAILED(m_frame_slots[slot].allocator->Reset()))
     {
         std::fprintf(stderr, "[RHI] CommandAllocator::Reset[%u] failed\n", slot);
         return;
@@ -682,14 +697,14 @@ void D3D12Device::BeginFrame()
 
     // 本帧的命令列表与包装对象在上一步已经释放，这里清空指针即可。
     // 真正的创建在 GetCommandList()（第一次被取用时）。
-    m_command_lists[slot].Reset();
-    m_command_list_wrappers[slot].reset();
+    m_frame_slots[slot].list.Reset();
+    m_frame_slots[slot].wrapper.reset();
 
     // 清掉上一帧留下的录制状态标志。
     // 放在这里而不是 EndFrame：EndFrame 需要读到上一帧结束时的 is_open
     // （用它判断"上层忘了调 End()"）。
-    m_command_list_states[slot]->is_open       = false;
-    m_command_list_states[slot]->any_recording = false;
+    m_frame_slots[slot].state->is_open = false;
+    m_frame_slots[slot].state->any_recording = false;
 
     // 重置本帧的描述符游标。
     //
@@ -723,13 +738,14 @@ void D3D12Device::EndFrame()
     //
     //    换句话说：决定"要不要提交"之前，必须先把状态收干净。
     //    这类"状态没收敛就提前返回"的错误，靠读代码很难发现，靠自检一秒暴露。
-    if (m_command_list_wrappers[slot] && m_command_list_wrappers[slot]->IsRecording())
+    if (m_frame_slots[slot].wrapper && m_frame_slots[slot].wrapper->IsRecording())
     {
         std::fprintf(stderr,
                      "[RHI] ERROR: CommandList still recording at EndFrame (frame slot %u). "
                      "You forgot to call CommandList::End(). Closing it for you, "
-                     "but fix the call site.\n", slot);
-        m_command_list_wrappers[slot]->End();
+                     "but fix the call site.\n",
+                     slot);
+        m_frame_slots[slot].wrapper->End();
     }
 
     // ② 这一帧没录任何东西 -> 不提交。
@@ -737,12 +753,12 @@ void D3D12Device::EndFrame()
     //    ExecuteCommandLists 收到一个「空命令列表」时，调试层会报
     //    "The command list is empty" —— 一个正确但无用的警告。
     //    直接跳过提交既回避了噪音，语义上也更准确。
-    const bool has_content = m_command_list_states[slot]->any_recording;
+    const bool has_content = m_frame_slots[slot].state->any_recording;
 
     // ③ 提交
     if (has_content)
     {
-        ID3D12CommandList* lists[] = { m_command_lists[slot].Get() };
+        ID3D12CommandList* lists[] = {m_frame_slots[slot].list.Get()};
         m_command_queue->ExecuteCommandLists(1, lists);
     }
 
@@ -764,7 +780,7 @@ void D3D12Device::EndFrame()
         std::fprintf(stderr, "[RHI] Queue::Signal failed\n");
         return;
     }
-    m_frame_fence_values[slot] = signal_value;
+    m_frame_slots[slot].fence_value = signal_value;
 
     // ⑤ 释放本帧的命令列表与包装对象。
     //
@@ -774,8 +790,8 @@ void D3D12Device::EndFrame()
     //    顺序刻意放在提交之后、推进 frame slot 之前 —— 提交需要列表还活着。
     //    也必须放在 Present 之前：Present 之后交换链的当前缓冲就换了，
     //    但命令列表的内容已经提交，与它无关 —— 早释放早干净。
-    m_command_lists[slot].Reset();
-    m_command_list_wrappers[slot].reset();
+    m_frame_slots[slot].list.Reset();
+    m_frame_slots[slot].wrapper.reset();
 
     // ⑥ Present
     //
@@ -799,8 +815,9 @@ void D3D12Device::DumpDebugMessages(const char* context)
 {
     if (!m_info_queue)
     {
-        std::fprintf(stderr, "[RHI][D3D12]   (no debug layer available -- install the "
-                             "'Graphics Tools' optional feature for real diagnostics)\n");
+        std::fprintf(stderr,
+                     "[RHI][D3D12]   (no debug layer available -- install the "
+                     "'Graphics Tools' optional feature for real diagnostics)\n");
         return;
     }
 
@@ -819,17 +836,22 @@ void D3D12Device::DumpDebugMessages(const char* context)
             continue;
         }
 
-        const char* severity =
-            message->Severity == D3D12_MESSAGE_SEVERITY_CORRUPTION ? "CORRUPTION" :
-            message->Severity == D3D12_MESSAGE_SEVERITY_ERROR      ? "ERROR"      :
-            message->Severity == D3D12_MESSAGE_SEVERITY_WARNING    ? "WARNING"    :
-            message->Severity == D3D12_MESSAGE_SEVERITY_MESSAGE    ? "MESSAGE"    : "INFO";
+        const char* severity = message->Severity == D3D12_MESSAGE_SEVERITY_CORRUPTION ? "CORRUPTION"
+                             : message->Severity == D3D12_MESSAGE_SEVERITY_ERROR      ? "ERROR"
+                             : message->Severity == D3D12_MESSAGE_SEVERITY_WARNING    ? "WARNING"
+                             : message->Severity == D3D12_MESSAGE_SEVERITY_MESSAGE    ? "MESSAGE"
+                                                                                      : "INFO";
 
         // DescriptionByteLength 含结尾的 NUL，所以要减 1
         const int text_length = (message->DescriptionByteLength > 0)
-                              ? static_cast<int>(message->DescriptionByteLength - 1) : 0;
-        std::fprintf(stderr, "[D3D12][%s] %s: %.*s\n",
-                     severity, context ? context : "", text_length, message->pDescription);
+                                  ? static_cast<int>(message->DescriptionByteLength - 1)
+                                  : 0;
+        std::fprintf(stderr,
+                     "[D3D12][%s] %s: %.*s\n",
+                     severity,
+                     context ? context : "",
+                     text_length,
+                     message->pDescription);
     }
 
     // 读完清空，避免下次报错时打印一堆旧消息
@@ -899,9 +921,11 @@ bool WaitForFence(ID3D12Fence* fence, HANDLE event_handle, uint64_t value, const
     return WaitForSingleObjectEx(event_handle, INFINITE, FALSE) == WAIT_OBJECT_0;
 }
 
-} // namespace
+}  // namespace
 
-bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst, uint64_t size, const void* src,
+bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst,
+                                          uint64_t size,
+                                          const void* src,
                                           D3D12_RESOURCE_STATES final_state,
                                           const char* debug_name)
 {
@@ -911,34 +935,39 @@ bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst, uint64_t size, co
     }
 
     // ── ① staging 缓冲（UPLOAD 堆，CPU 可写）──────────────────────
-    D3D12_HEAP_PROPERTIES heap_props{ };
-    heap_props.Type                 = D3D12_HEAP_TYPE_UPLOAD;
-    heap_props.CPUPageProperty      = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+    D3D12_HEAP_PROPERTIES heap_props{};
+    heap_props.Type = D3D12_HEAP_TYPE_UPLOAD;
+    heap_props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
     heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    heap_props.CreationNodeMask     = 1;
-    heap_props.VisibleNodeMask      = 1;
+    heap_props.CreationNodeMask = 1;
+    heap_props.VisibleNodeMask = 1;
 
-    D3D12_RESOURCE_DESC staging_desc{ };
-    staging_desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
-    staging_desc.Width            = size;
-    staging_desc.Height           = 1;
+    D3D12_RESOURCE_DESC staging_desc{};
+    staging_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    staging_desc.Width = size;
+    staging_desc.Height = 1;
     staging_desc.DepthOrArraySize = 1;
-    staging_desc.MipLevels        = 1;
-    staging_desc.Format           = DXGI_FORMAT_UNKNOWN;
-    staging_desc.SampleDesc       = { 1, 0 };
-    staging_desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    staging_desc.Flags            = D3D12_RESOURCE_FLAG_NONE;
+    staging_desc.MipLevels = 1;
+    staging_desc.Format = DXGI_FORMAT_UNKNOWN;
+    staging_desc.SampleDesc = {1, 0};
+    staging_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    staging_desc.Flags = D3D12_RESOURCE_FLAG_NONE;
 
     ComPtr<ID3D12Resource> staging;
     // UPLOAD 堆创建出来就是 GENERIC_READ，不需要状态转换。
-    HRESULT hr = m_device->CreateCommittedResource(
-        &heap_props, D3D12_HEAP_FLAG_NONE, &staging_desc,
-        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&staging));
+    HRESULT hr = m_device->CreateCommittedResource(&heap_props,
+                                                   D3D12_HEAP_FLAG_NONE,
+                                                   &staging_desc,
+                                                   D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                   nullptr,
+                                                   IID_PPV_ARGS(&staging));
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] upload '%s': staging CreateCommittedResource "
-                             "failed (hr=0x%08lX)\n",
-                     debug_name, static_cast<unsigned long>(hr));
+        std::fprintf(stderr,
+                     "[RHI][D3D12] upload '%s': staging CreateCommittedResource "
+                     "failed (hr=0x%08lX)\n",
+                     debug_name,
+                     static_cast<unsigned long>(hr));
         return false;
     }
 
@@ -948,7 +977,7 @@ bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst, uint64_t size, co
         // 【传 {0,0} 而不是整段范围】D3D12 用这个范围声明"CPU 不会读这里"，
         // 驱动可以据此跳过 cache 失效。对纯上传是必要的优化 ——
         // 传 nullptr 或整段会让每次上传多一次全量 invalidate。
-        const D3D12_RANGE no_read{ 0, 0 };
+        const D3D12_RANGE no_read{0, 0};
         if (FAILED(staging->Map(0, &no_read, &mapped)))
         {
             std::fprintf(stderr, "[RHI][D3D12] upload '%s': staging Map failed\n", debug_name);
@@ -956,7 +985,7 @@ bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst, uint64_t size, co
         }
         std::memcpy(mapped, src, static_cast<size_t>(size));
         // 同理：只声明"写了哪些字节"，让驱动知道要 flush 的范围。
-        const D3D12_RANGE written{ 0, static_cast<SIZE_T>(size) };
+        const D3D12_RANGE written{0, static_cast<SIZE_T>(size)};
         staging->Unmap(0, &written);
     }
 
@@ -971,13 +1000,14 @@ bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst, uint64_t size, co
     hr = m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] upload '%s': CreateCommandAllocator failed\n", debug_name);
+        std::fprintf(
+            stderr, "[RHI][D3D12] upload '%s': CreateCommandAllocator failed\n", debug_name);
         return false;
     }
 
     ComPtr<ID3D12GraphicsCommandList> list;
-    hr = m_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr,
-                                     IID_PPV_ARGS(&list));
+    hr = m_device->CreateCommandList(
+        0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
     if (FAILED(hr))
     {
         std::fprintf(stderr, "[RHI][D3D12] upload '%s': CreateCommandList failed\n", debug_name);
@@ -991,12 +1021,12 @@ bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst, uint64_t size, co
     // 一个本来就是拷贝目标的资源），跳过 —— 每次屏障都是真实的 GPU 等待。
     if (final_state != D3D12_RESOURCE_STATE_COPY_DEST)
     {
-        D3D12_RESOURCE_BARRIER to_final{ };
-        to_final.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        to_final.Transition.pResource   = dst;
+        D3D12_RESOURCE_BARRIER to_final{};
+        to_final.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        to_final.Transition.pResource = dst;
         to_final.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         to_final.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-        to_final.Transition.StateAfter  = final_state;
+        to_final.Transition.StateAfter = final_state;
         list->ResourceBarrier(1, &to_final);
     }
 
@@ -1027,7 +1057,7 @@ bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst, uint64_t size, co
     }
 
     bool ok = true;
-    ID3D12CommandList* lists[] = { list.Get() };
+    ID3D12CommandList* lists[] = {list.Get()};
     m_command_queue->ExecuteCommandLists(1, lists);
     if (FAILED(m_command_queue->Signal(fence.Get(), 1)))
     {
@@ -1059,8 +1089,10 @@ bool D3D12Device::UploadBufferInitialData(ID3D12Resource* dst, uint64_t size, co
     return ok;
 }
 
-bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst, const D3D12_RESOURCE_DESC& desc,
-                                           const void* src, D3D12_RESOURCE_STATES final_state,
+bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst,
+                                           const D3D12_RESOURCE_DESC& desc,
+                                           const void* src,
+                                           D3D12_RESOURCE_STATES final_state,
                                            const char* debug_name)
 {
     if (dst == nullptr || src == nullptr)
@@ -1077,63 +1109,69 @@ bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst, const D3D12_RESO
     // 传进来的 initial_data 是**紧凑布局**（width * bpp 字节一行），
     // 所以这里要按对齐后的行距逐行拷进 staging —— 不能整块 memcpy。
     const DXGI_FORMAT format = desc.Format;
-    const uint32_t bytes_per_pixel =
-        (format == DXGI_FORMAT_R8_UNORM) ? 1u :
-        (format == DXGI_FORMAT_R16_FLOAT) ? 2u :
-        (format == DXGI_FORMAT_R16G16_FLOAT) ? 4u :
-        (format == DXGI_FORMAT_R32_FLOAT) ? 4u : 4u;
+    const uint32_t bytes_per_pixel = (format == DXGI_FORMAT_R8_UNORM)     ? 1u
+                                   : (format == DXGI_FORMAT_R16_FLOAT)    ? 2u
+                                   : (format == DXGI_FORMAT_R16G16_FLOAT) ? 4u
+                                   : (format == DXGI_FORMAT_R32_FLOAT)    ? 4u
+                                                                          : 4u;
 
     const uint64_t tight_pitch = static_cast<uint64_t>(desc.Width) * bytes_per_pixel;
-    const uint64_t row_pitch =
-        ((tight_pitch + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) /
-         D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) * D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+    const uint64_t row_pitch = ((tight_pitch + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) /
+                                D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) *
+                               D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
 
     const uint64_t total_bytes = row_pitch * desc.Height * desc.DepthOrArraySize;
 
-    D3D12_HEAP_PROPERTIES heap_props{ };
-    heap_props.Type                 = D3D12_HEAP_TYPE_UPLOAD;
-    heap_props.CPUPageProperty      = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+    D3D12_HEAP_PROPERTIES heap_props{};
+    heap_props.Type = D3D12_HEAP_TYPE_UPLOAD;
+    heap_props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
     heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    heap_props.CreationNodeMask     = 1;
-    heap_props.VisibleNodeMask      = 1;
+    heap_props.CreationNodeMask = 1;
+    heap_props.VisibleNodeMask = 1;
 
-    D3D12_RESOURCE_DESC staging_desc{ };
-    staging_desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
-    staging_desc.Width            = total_bytes;
-    staging_desc.Height           = 1;
+    D3D12_RESOURCE_DESC staging_desc{};
+    staging_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    staging_desc.Width = total_bytes;
+    staging_desc.Height = 1;
     staging_desc.DepthOrArraySize = 1;
-    staging_desc.MipLevels        = 1;
-    staging_desc.Format           = DXGI_FORMAT_UNKNOWN;
-    staging_desc.SampleDesc       = { 1, 0 };
-    staging_desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    staging_desc.Flags            = D3D12_RESOURCE_FLAG_NONE;
+    staging_desc.MipLevels = 1;
+    staging_desc.Format = DXGI_FORMAT_UNKNOWN;
+    staging_desc.SampleDesc = {1, 0};
+    staging_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    staging_desc.Flags = D3D12_RESOURCE_FLAG_NONE;
 
     ComPtr<ID3D12Resource> staging;
-    HRESULT hr = m_device->CreateCommittedResource(
-        &heap_props, D3D12_HEAP_FLAG_NONE, &staging_desc,
-        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&staging));
+    HRESULT hr = m_device->CreateCommittedResource(&heap_props,
+                                                   D3D12_HEAP_FLAG_NONE,
+                                                   &staging_desc,
+                                                   D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                   nullptr,
+                                                   IID_PPV_ARGS(&staging));
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] texture upload '%s': staging create failed "
-                             "(hr=0x%08lX)\n", debug_name, static_cast<unsigned long>(hr));
+        std::fprintf(stderr,
+                     "[RHI][D3D12] texture upload '%s': staging create failed "
+                     "(hr=0x%08lX)\n",
+                     debug_name,
+                     static_cast<unsigned long>(hr));
         return false;
     }
 
     // 逐行拷贝：紧凑源 -> 对齐后的 staging 行距
     {
         void* mapped = nullptr;
-        const D3D12_RANGE no_read{ 0, 0 };
+        const D3D12_RANGE no_read{0, 0};
         if (FAILED(staging->Map(0, &no_read, &mapped)))
         {
-            std::fprintf(stderr, "[RHI][D3D12] texture upload '%s': staging Map failed\n",
-                         debug_name);
+            std::fprintf(
+                stderr, "[RHI][D3D12] texture upload '%s': staging Map failed\n", debug_name);
             return false;
         }
 
         const uint8_t* src_bytes = static_cast<const uint8_t*>(src);
-        uint8_t*       dst_bytes = static_cast<uint8_t*>(mapped);
-        const uint64_t slices    = static_cast<uint64_t>(desc.DepthOrArraySize);
-        const uint64_t rows      = static_cast<uint64_t>(desc.Height) * slices;
+        uint8_t* dst_bytes = static_cast<uint8_t*>(mapped);
+        const uint64_t slices = static_cast<uint64_t>(desc.DepthOrArraySize);
+        const uint64_t rows = static_cast<uint64_t>(desc.Height) * slices;
 
         for (uint64_t row = 0; row < rows; ++row)
         {
@@ -1142,7 +1180,7 @@ bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst, const D3D12_RESO
                         static_cast<size_t>(tight_pitch));
         }
 
-        const D3D12_RANGE written{ 0, static_cast<SIZE_T>(total_bytes) };
+        const D3D12_RANGE written{0, static_cast<SIZE_T>(total_bytes)};
         staging->Unmap(0, &written);
     }
 
@@ -1150,35 +1188,36 @@ bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst, const D3D12_RESO
     hr = m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] texture upload '%s': CreateCommandAllocator failed\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] texture upload '%s': CreateCommandAllocator failed\n",
                      debug_name);
         return false;
     }
 
     ComPtr<ID3D12GraphicsCommandList> list;
-    hr = m_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr,
-                                     IID_PPV_ARGS(&list));
+    hr = m_device->CreateCommandList(
+        0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&list));
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] texture upload '%s': CreateCommandList failed\n",
-                     debug_name);
+        std::fprintf(
+            stderr, "[RHI][D3D12] texture upload '%s': CreateCommandList failed\n", debug_name);
         allocator->Release();
         return false;
     }
 
-    D3D12_TEXTURE_COPY_LOCATION dst_loc{ };
-    dst_loc.pResource        = dst;
-    dst_loc.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION dst_loc{};
+    dst_loc.pResource = dst;
+    dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst_loc.SubresourceIndex = 0;
 
-    D3D12_TEXTURE_COPY_LOCATION src_loc{ };
-    src_loc.pResource                          = staging.Get();
-    src_loc.Type                               = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    src_loc.PlacedFootprint.Offset             = 0;
-    src_loc.PlacedFootprint.Footprint.Format   = format;
-    src_loc.PlacedFootprint.Footprint.Width    = static_cast<UINT>(desc.Width);
-    src_loc.PlacedFootprint.Footprint.Height   = desc.Height;
-    src_loc.PlacedFootprint.Footprint.Depth    = 1;
+    D3D12_TEXTURE_COPY_LOCATION src_loc{};
+    src_loc.pResource = staging.Get();
+    src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src_loc.PlacedFootprint.Offset = 0;
+    src_loc.PlacedFootprint.Footprint.Format = format;
+    src_loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(desc.Width);
+    src_loc.PlacedFootprint.Footprint.Height = desc.Height;
+    src_loc.PlacedFootprint.Footprint.Depth = 1;
     // 【必须是 UINT 且等于对齐后的行距】
     // 写成 tight_pitch 会直接触发调试层报错 "the row pitch is not
     // 256-byte aligned"，而那个报错信息不会提示"该对齐多少"。
@@ -1205,12 +1244,12 @@ bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst, const D3D12_RESO
     // 正确顺序与缓冲路径一致：拷贝 -> barrier -> 结束。
     if (final_state != D3D12_RESOURCE_STATE_COPY_DEST)
     {
-        D3D12_RESOURCE_BARRIER to_final{ };
-        to_final.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        to_final.Transition.pResource   = dst;
+        D3D12_RESOURCE_BARRIER to_final{};
+        to_final.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        to_final.Transition.pResource = dst;
         to_final.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         to_final.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-        to_final.Transition.StateAfter  = final_state;
+        to_final.Transition.StateAfter = final_state;
         list->ResourceBarrier(1, &to_final);
     }
 
@@ -1228,14 +1267,15 @@ bool D3D12Device::UploadTextureInitialData(ID3D12Resource* dst, const D3D12_RESO
     HANDLE event_handle = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
     if (event_handle == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] texture upload '%s': CreateEventEx failed\n", debug_name);
+        std::fprintf(
+            stderr, "[RHI][D3D12] texture upload '%s': CreateEventEx failed\n", debug_name);
         list.Reset();
         allocator->Release();
         return false;
     }
 
     bool ok = true;
-    ID3D12CommandList* lists[] = { list.Get() };
+    ID3D12CommandList* lists[] = {list.Get()};
     m_command_queue->ExecuteCommandLists(1, lists);
     if (FAILED(m_command_queue->Signal(fence.Get(), 1)))
     {
@@ -1267,9 +1307,9 @@ void D3D12Device::WaitIdle()
 
     // 找出所有 slot 里最大的 fence 值 —— 它代表最后一次提交
     uint64_t max_value = 0;
-    for (uint64_t v : m_frame_fence_values)
+    for (const D3D12FrameSlot& s : m_frame_slots)
     {
-        max_value = (v > max_value) ? v : max_value;
+        max_value = (s.fence_value > max_value) ? s.fence_value : max_value;
     }
     if (max_value == 0)
     {
@@ -1317,7 +1357,7 @@ void D3D12Device::CollectRetiredObjects(uint32_t frame_slot)
     }
 
     m_pending_retire_count -= queue.size();
-    queue.clear();   // std::function 析构时触发 COM Release
+    queue.clear();  // std::function 析构时触发 COM Release
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1335,9 +1375,9 @@ void D3D12Device::CollectRetiredObjects(uint32_t frame_slot)
 Device::MemoryStats D3D12Device::GetMemoryStats() const
 {
     MemoryStats stats;
-    stats.live_buffer_count    = m_buffers.live_count();
-    stats.live_texture_count   = m_textures.live_count();
-    stats.live_sampler_count   = m_samplers.live_count();
+    stats.live_buffer_count = m_buffers.live_count();
+    stats.live_texture_count = m_textures.live_count();
+    stats.live_sampler_count = m_samplers.live_count();
     stats.pending_retire_count = m_pending_retire_count;
     return stats;
 }
@@ -1370,16 +1410,16 @@ TransitionStats D3D12Device::GetTransitionStats() const
 // ─────────────────────────────────────────────────────────────────────
 namespace
 {
-    Device* CreateD3D12Device(const DeviceDesc& desc)
+Device* CreateD3D12Device(const DeviceDesc& desc)
+{
+    auto* device = new D3D12Device();
+    if (!device->Initialize(desc))
     {
-        auto* device = new D3D12Device();
-        if (!device->Initialize(desc))
-        {
-            delete device;
-            return nullptr;
-        }
-        return device;
+        delete device;
+        return nullptr;
     }
+    return device;
+}
 }
 
 void Backend::RegisterD3D12()
@@ -1387,4 +1427,4 @@ void Backend::RegisterD3D12()
     Device::RegisterBackend(BackendApi::D3D12, "D3D12", &CreateD3D12Device);
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

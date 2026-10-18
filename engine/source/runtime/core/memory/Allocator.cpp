@@ -2,27 +2,30 @@
 #include <cassert>
 #include <cstring>
 
-namespace Daedalus{
+namespace Daedalus
+{
 
 Allocator::Allocator(size_t data_size, size_t page_size, size_t alignment)
-    :
-    m_pPageList(nullptr),
-    m_pFreeList(nullptr){
+    : m_pPageList(nullptr),
+      m_pFreeList(nullptr)
+{
     Reset(data_size, page_size, alignment);
 }
 
-Allocator::~Allocator(){
+Allocator::~Allocator()
+{
     FreeAll();
 }
 
-void Allocator::Reset(size_t data_size, size_t page_size, size_t alignment){
+void Allocator::Reset(size_t data_size, size_t page_size, size_t alignment)
+{
     FreeAll();
 
     m_szDataSize = data_size;
     m_szPageSize = page_size;
 
 #if defined(_DEBUG)
-    assert(alignment > 0 && ((alignment & (alignment-1))) == 0);
+    assert(alignment > 0 && ((alignment & (alignment - 1))) == 0);
 #endif
 
     size_t minimal_size = sizeof(BlockHeader) > m_szDataSize ? sizeof(BlockHeader) : m_szDataSize;
@@ -34,8 +37,10 @@ void Allocator::Reset(size_t data_size, size_t page_size, size_t alignment){
     m_nBlocksPerPage = (m_szPageSize - sizeof(PageHeader)) / m_szBlockSize;
 }
 
-void* Allocator::Allocate(){
-    if (!m_pFreeList) {
+void* Allocator::Allocate()
+{
+    if (!m_pFreeList)
+    {
 
         PageHeader* pNewPage = reinterpret_cast<PageHeader*>(new uint8_t[m_szPageSize]);
         ++m_nPages;
@@ -46,7 +51,8 @@ void* Allocator::Allocate(){
         FillFreePage(pNewPage);
 #endif
 
-        if (m_pPageList) {
+        if (m_pPageList)
+        {
             pNewPage->pNext = m_pPageList;
         }
 
@@ -54,7 +60,8 @@ void* Allocator::Allocate(){
 
         BlockHeader* pBlock = pNewPage->Blocks();
 
-        for (uint32_t i = 0; i < m_nBlocksPerPage; i++) {
+        for (uint32_t i = 0; i < m_nBlocksPerPage; i++)
+        {
             pBlock->pNext = NextBlock(pBlock);
             pBlock = NextBlock(pBlock);
         }
@@ -74,7 +81,8 @@ void* Allocator::Allocate(){
     return reinterpret_cast<void*>(freeBlock);
 }
 
-void Allocator::Free(void* p){
+void Allocator::Free(void* p)
+{
 
     BlockHeader* block = reinterpret_cast<BlockHeader*>(p);
 
@@ -87,10 +95,12 @@ void Allocator::Free(void* p){
     ++m_nFreeBlocks;
 }
 
-void Allocator::FreeAll(){
+void Allocator::FreeAll()
+{
 
     PageHeader* pPage = m_pPageList;
-    while(pPage) {
+    while (pPage)
+    {
         PageHeader* _p = pPage;
         pPage = pPage->pNext;
 
@@ -100,47 +110,52 @@ void Allocator::FreeAll(){
     m_pPageList = nullptr;
     m_pFreeList = nullptr;
 
-    m_nPages        = 0;
-    m_nBlocks       = 0;
-    m_nFreeBlocks   = 0;
+    m_nPages = 0;
+    m_nBlocks = 0;
+    m_nFreeBlocks = 0;
 }
 
 #if defined(_DEBUG)
-void Allocator::FillFreePage(PageHeader *pPage){
+void Allocator::FillFreePage(PageHeader* pPage)
+{
     // page header
     pPage->pNext = nullptr;
- 
+
     // blocks
-    BlockHeader *pBlock = pPage->Blocks();
+    BlockHeader* pBlock = pPage->Blocks();
     for (uint32_t i = 0; i < m_nBlocksPerPage; i++)
     {
         FillFreeBlock(pBlock);
         pBlock = NextBlock(pBlock);
     }
 }
- 
-void Allocator::FillFreeBlock(BlockHeader *pBlock){
+
+void Allocator::FillFreeBlock(BlockHeader* pBlock)
+{
 
     // block header + data
     std::memset(pBlock, PATTERN_FREE, m_szBlockSize - m_szAlignmentSize);
- 
+
     // alignment
-    std::memset(reinterpret_cast<uint8_t*>(pBlock) + m_szBlockSize - m_szAlignmentSize, 
-                PATTERN_ALIGN, m_szAlignmentSize);
-}
- 
-void Allocator::FillAllocatedBlock(BlockHeader *pBlock){
-    // block header + data
-    std::memset(pBlock, PATTERN_ALLOC, m_szBlockSize - m_szAlignmentSize);
- 
-    // alignment
-    std::memset(reinterpret_cast<uint8_t*>(pBlock) + m_szBlockSize - m_szAlignmentSize, 
-                PATTERN_ALIGN, m_szAlignmentSize);
-}
-#endif
-BlockHeader* Allocator::NextBlock(BlockHeader *pBlock){
-    return reinterpret_cast<BlockHeader *>(reinterpret_cast<uint8_t*>(pBlock) + m_szBlockSize);
+    std::memset(reinterpret_cast<uint8_t*>(pBlock) + m_szBlockSize - m_szAlignmentSize,
+                PATTERN_ALIGN,
+                m_szAlignmentSize);
 }
 
+void Allocator::FillAllocatedBlock(BlockHeader* pBlock)
+{
+    // block header + data
+    std::memset(pBlock, PATTERN_ALLOC, m_szBlockSize - m_szAlignmentSize);
+
+    // alignment
+    std::memset(reinterpret_cast<uint8_t*>(pBlock) + m_szBlockSize - m_szAlignmentSize,
+                PATTERN_ALIGN,
+                m_szAlignmentSize);
+}
+#endif
+BlockHeader* Allocator::NextBlock(BlockHeader* pBlock)
+{
+    return reinterpret_cast<BlockHeader*>(reinterpret_cast<uint8_t*>(pBlock) + m_szBlockSize);
+}
 
 }

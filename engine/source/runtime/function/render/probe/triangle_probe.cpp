@@ -33,80 +33,111 @@ namespace Daedalus::Render
 
 namespace
 {
-    bool Step(bool ok, const char* what)
+// The exit code is derived from this counter, not from ok -- see the note above.
+int g_step_failures = 0;
+
+bool Step(bool ok, const char* what)
+{
+    if (!ok)
     {
-        // stderr 无缓冲：崩溃时不会丢进度（见 docs/known-issue-dxgi-teardown.md）
-        std::fprintf(stderr, "[triangle-probe] %-52s %s\n", what, ok ? "ok" : "FAILED");
-        return ok;
+        ++g_step_failures;
+    }
+    // stderr 无缓冲：崩溃时不会丢进度（见 docs/known-issue-dxgi-teardown.md）
+    std::fprintf(stderr, "[triangle-probe] %-52s %s\n", what, ok ? "ok" : "FAILED");
+    return ok;
+}
+
+// "这个像素算不算几何" —— 两处计数**必须用同一个判据**。
+//
+// 【为什么它被提出来成一个函数，而不是两处各写一遍】
+// 写 push constant 那一节时我在第二处用了另一个判据
+// （"任一通道 > 40"），然后打印出 "geometry pixels = 56448
+// (was 52004 before the offset)"。
+//
+// 那个 52004 **不是同一个量** —— 它是用"明显饱和"的判据数出来的，
+// 而 56448 是用"有点亮"数出来的。两个数放在一起对比，读起来像
+// "偏移之后几何变多了"，而实际上那是**两把不同的尺子**。
+//
+// 更糟的是它出现在一个**负例**里：当时 push constant 是空实现，
+// 正确的结果本应是"两个数相等"。数字不等会让人去查
+// "为什么推了偏移几何反而变多"，而那是条错的路。
+//
+// 判据：**凡是要放在一起比较的两个数，必须来自同一段代码。**
+// 复制一份表达式"看起来一样"是靠不住的 —— 改一处就会分叉。
+bool IsGeometryPixel(uint8_t r, uint8_t g, uint8_t b)
+{
+    const uint32_t brightest = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
+    const uint32_t min_channel = (r < g) ? ((r < b) ? r : b) : ((g < b) ? g : b);
+    return brightest > 90 && (brightest - min_channel) > 40;
+}
+
+// 从磁盘加载一份着色器并创建 RHI 句柄。
+//
+// 【本函数在泛化到两个后端时改过一处，值得记下来】
+//
+// 原来 format 是二选一：RawDxil -> DXIL，否则 DXBC。
+// **加进 SPIR-V 之后那个二选一就错了** —— SPIR-V 会被归到
+// "否则" 分支，于是被标成 DXBC 交给 Vulkan，而 Vulkan 只吃 SPIR-V。
+//
+// 这类"两个选项时够用、第三个出现就错"的写法在枚举上很常见，
+// 而它的危险在于改的人不会想到去看这里。所以现在写成显式三分支，
+// 且**不认识就报错**而不是猜一个。
+Daedalus::RHI::ShaderHandle LoadAndCreateShader(Daedalus::RHI::Device* device,
+                                                const char* output_dir,
+                                                const char* file_name,
+                                                Daedalus::RHI::ShaderStage stage,
+                                                const char* debug_name,
+                                                const char* entry_point)
+{
+    const std::string path = std::string(output_dir) + "/" + file_name;
+
+    Daedalus::Shader::LoadedBytecode loaded;
+    std::string error;
+    if (!Daedalus::Shader::LoadShaderBytecode(path.c_str(), loaded, error))
+    {
+        std::fprintf(stderr, "[triangle-probe] %s\n", error.c_str());
+        return {};
     }
 
-    // 从磁盘加载一份着色器并创建 RHI 句柄。
-    //
-    // 【本函数在泛化到两个后端时改过一处，值得记下来】
-    //
-    // 原来 format 是二选一：RawDxil -> DXIL，否则 DXBC。
-    // **加进 SPIR-V 之后那个二选一就错了** —— SPIR-V 会被归到
-    // "否则" 分支，于是被标成 DXBC 交给 Vulkan，而 Vulkan 只吃 SPIR-V。
-    //
-    // 这类"两个选项时够用、第三个出现就错"的写法在枚举上很常见，
-    // 而它的危险在于改的人不会想到去看这里。所以现在写成显式三分支，
-    // 且**不认识就报错**而不是猜一个。
-    Daedalus::RHI::ShaderHandle LoadAndCreateShader(Daedalus::RHI::Device* device,
-                                                 const char* output_dir,
-                                                 const char* file_name,
-                                                 Daedalus::RHI::ShaderStage stage,
-                                                 const char* debug_name,
-                                                 const char* entry_point)
+    Daedalus::RHI::ShaderBytecodeFormat rhi_format = Daedalus::RHI::ShaderBytecodeFormat::DXIL;
+    switch (loaded.format)
     {
-        const std::string path = std::string(output_dir) + "/" + file_name;
-
-        Daedalus::Shader::LoadedBytecode loaded;
-        std::string error;
-        if (!Daedalus::Shader::LoadShaderBytecode(path.c_str(), loaded, error))
-        {
-            std::fprintf(stderr, "[triangle-probe] %s\n", error.c_str());
-            return { };
-        }
-
-        Daedalus::RHI::ShaderBytecodeFormat rhi_format = Daedalus::RHI::ShaderBytecodeFormat::DXIL;
-        switch (loaded.format)
-        {
-            case Daedalus::Shader::BytecodeFormat::RawDxil:
-                rhi_format = Daedalus::RHI::ShaderBytecodeFormat::DXIL;
-                break;
-            case Daedalus::Shader::BytecodeFormat::DxcContainer:
-                rhi_format = Daedalus::RHI::ShaderBytecodeFormat::DXBC;
-                break;
-            case Daedalus::Shader::BytecodeFormat::Spirv:
-                rhi_format = Daedalus::RHI::ShaderBytecodeFormat::SPIRV;
-                break;
-            case Daedalus::Shader::BytecodeFormat::Unknown:
-                std::fprintf(stderr, "[triangle-probe] '%s' has an unrecognised format\n",
-                             path.c_str());
-                return { };
-        }
-
-        Daedalus::RHI::ShaderDesc shader_desc;
-        shader_desc.stage       = stage;
-        // 按**实际识别结果**填，不硬编码 —— 硬编码一种会在换编译参数后失效。
-        shader_desc.format      = rhi_format;
-        shader_desc.bytecode    = loaded.bytes.data();
-        shader_desc.size        = loaded.bytes.size();
-        // 【入口点名：D3D12 忽略它，Vulkan 必须靠它】
-        //
-        // 这一处是泛化到两个后端时暴露的：原来写死 "main"，
-        // 而 dxc 编 SPIR-V 时的入口名是 **HLSL 函数名**（VSMain/PSMain）。
-        // D3D12 侧完全不受影响（入口名烘在字节码里），
-        // 而 Vulkan 直接报 pName entrypoint not found。
-        //
-        // 所以现在由调用方按后端给出 —— 这是"跨后端时，
-        // 被一个后端忽略的字段是第一批要检查的"的一个实例。
-        shader_desc.entry_point = entry_point;
-        shader_desc.debug_name  = debug_name;
-
-        return device->CreateShader(shader_desc);
+        case Daedalus::Shader::BytecodeFormat::RawDxil:
+            rhi_format = Daedalus::RHI::ShaderBytecodeFormat::DXIL;
+            break;
+        case Daedalus::Shader::BytecodeFormat::DxcContainer:
+            rhi_format = Daedalus::RHI::ShaderBytecodeFormat::DXBC;
+            break;
+        case Daedalus::Shader::BytecodeFormat::Spirv:
+            rhi_format = Daedalus::RHI::ShaderBytecodeFormat::SPIRV;
+            break;
+        case Daedalus::Shader::BytecodeFormat::Unknown:
+            std::fprintf(
+                stderr, "[triangle-probe] '%s' has an unrecognised format\n", path.c_str());
+            return {};
     }
-} // namespace
+
+    Daedalus::RHI::ShaderDesc shader_desc;
+    shader_desc.stage = stage;
+    // 按**实际识别结果**填，不硬编码 —— 硬编码一种会在换编译参数后失效。
+    shader_desc.format = rhi_format;
+    shader_desc.bytecode = loaded.bytes.data();
+    shader_desc.size = loaded.bytes.size();
+    // 【入口点名：D3D12 忽略它，Vulkan 必须靠它】
+    //
+    // 这一处是泛化到两个后端时暴露的：原来写死 "main"，
+    // 而 dxc 编 SPIR-V 时的入口名是 **HLSL 函数名**（VSMain/PSMain）。
+    // D3D12 侧完全不受影响（入口名烘在字节码里），
+    // 而 Vulkan 直接报 pName entrypoint not found。
+    //
+    // 所以现在由调用方按后端给出 —— 这是"跨后端时，
+    // 被一个后端忽略的字段是第一批要检查的"的一个实例。
+    shader_desc.entry_point = entry_point;
+    shader_desc.debug_name = debug_name;
+
+    return device->CreateShader(shader_desc);
+}
+}  // namespace
 
 // 【本探针的签名在本轮改过：加了 BackendApi 与着色器目录】
 //
@@ -118,20 +149,23 @@ namespace
 // 【为什么不让探针自己按后端拼路径】
 // 那条 if 会出现在探针体内部 —— 而"探针体里出现后端判断"
 // 正是这个手法要排除的东西。放在参数里，"只换一个参数"才成立。
-int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
-                     Daedalus::RHI::BackendApi api, const char* shader_extension,
-                     const char* vs_entry, const char* ps_entry)
+int RunTriangleProbe(const char* shader_output_dir,
+                     uint32_t frames_to_render,
+                     Daedalus::RHI::BackendApi api,
+                     const char* shader_extension,
+                     const char* vs_entry,
+                     const char* ps_entry)
 {
     const char* api_name = Daedalus::RHI::ToString(api);
     std::fprintf(stderr, "\n=== triangle probe (M3) -- backend=%s ===\n", api_name);
     std::fprintf(stderr, "[triangle-probe] shader dir: %s\n", shader_output_dir);
 
     Daedalus::RHI::DeviceDesc device_desc;
-    device_desc.api               = api;
+    device_desc.api = api;
     device_desc.enable_validation = (std::getenv("Daedalus_NO_VALIDATION") == nullptr);
-    device_desc.frames_in_flight  = 2;
-    device_desc.adapter_index     = 0;
-    device_desc.debug_name        = "DaedalusTriangleProbe";
+    device_desc.frames_in_flight = 2;
+    device_desc.adapter_index = 0;
+    device_desc.debug_name = "DaedalusTriangleProbe";
 
     Daedalus::RHI::Device* device = Daedalus::RHI::Device::Create(device_desc);
     if (device == nullptr)
@@ -142,17 +176,17 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
 
     auto window = std::make_unique<Daedalus::GlfwWindow>();
     Daedalus::WindowCreateInfo window_info;
-    window_info.width      = 640;
-    window_info.height     = 360;
-    window_info.title      = "Daedalus triangle probe";
+    window_info.width = 640;
+    window_info.height = 360;
+    window_info.title = "Daedalus triangle probe";
     window_info.is_visible = (std::getenv("Daedalus_VISIBLE") != nullptr);
     window->Initialize(window_info);
 
     Daedalus::RHI::SwapChainDesc swap_desc;
     swap_desc.native_window = window->GetNativeWindowHandle();
-    swap_desc.width         = 640;
-    swap_desc.height        = 360;
-    swap_desc.vsync         = false;
+    swap_desc.width = 640;
+    swap_desc.height = 360;
+    swap_desc.vsync = false;
 
     const Daedalus::RHI::SwapChainHandle swap_chain = device->CreateSwapChain(swap_desc);
     if (!Step(swap_chain.IsValid(), "CreateSwapChain"))
@@ -195,17 +229,17 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
     //
     // 现在改成：**先问后端需要多大的缓冲**，再按它建；行距由后端决定，
     // 并通过 MappedBuffer::row_pitch 回报。
-    constexpr uint32_t kWidth  = 640;
+    constexpr uint32_t kWidth = 640;
     constexpr uint32_t kHeight = 360;
 
     Daedalus::RHI::TextureCopy readback_region;
-    readback_region.width      = kWidth;
-    readback_region.height     = kHeight;
-    readback_region.depth      = 1;
+    readback_region.width = kWidth;
+    readback_region.height = kHeight;
+    readback_region.depth = 1;
     readback_region.dst_offset = 0;
     // 【必须在这里就填源纹理】requirements 依赖源纹理的格式 ——
     // 不同的像素格式有不同的紧凑行距。漏填的话查询会失败。
-    readback_region.texture    = device->GetCurrentBackBuffer(swap_chain);
+    readback_region.texture = device->GetCurrentBackBuffer(swap_chain);
 
     // 【在 Device 上问，不是在 CommandList 上】
     // 这里是帧循环**之外**。在 BeginFrame 之前调 GetCommandList() 会创建
@@ -216,14 +250,14 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
     ok = ok && Step(requirements.row_pitch > 0 && requirements.total_bytes > 0,
                     "QueryTextureCopyRequirements returned a usable size");
 
-
     Daedalus::RHI::BufferDesc readback_desc;
     // 【堆类型由这两个标志决定】CpuWritable 让 CPU 能映射，
     // CopyDst 让它可以作为拷贝目标 —— 两者同时具备才会落到 READBACK 堆
     // （见 D3D12Device::ChooseHeapType）。只写 CpuWritable 会落到 UPLOAD 堆，
     // 而 UPLOAD 堆的 GPU 写入性能很差。
-    readback_desc.usage      = Daedalus::RHI::BufferUsage::CpuWritable | Daedalus::RHI::BufferUsage::CopyDst;
-    readback_desc.size       = requirements.total_bytes;
+    readback_desc.usage =
+        Daedalus::RHI::BufferUsage::CpuWritable | Daedalus::RHI::BufferUsage::CopyDst;
+    readback_desc.size = requirements.total_bytes;
     readback_desc.debug_name = "TriangleReadback";
 
     const Daedalus::RHI::BufferHandle readback_buffer = device->CreateBuffer(readback_desc);
@@ -236,40 +270,60 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
     const std::string vs_file = std::string("triangle.vert.hlsl.") + shader_extension;
     const std::string ps_file = std::string("triangle.frag.hlsl.") + shader_extension;
 
-    const Daedalus::RHI::ShaderHandle vs = LoadAndCreateShader(
-        device, shader_output_dir, vs_file.c_str(),
-        Daedalus::RHI::ShaderStage::Vertex, "TriangleVS", vs_entry);
+    const Daedalus::RHI::ShaderHandle vs = LoadAndCreateShader(device,
+                                                               shader_output_dir,
+                                                               vs_file.c_str(),
+                                                               Daedalus::RHI::ShaderStage::Vertex,
+                                                               "TriangleVS",
+                                                               vs_entry);
     ok = ok && Step(vs.IsValid(), "CreateShader(vertex)");
 
-    const Daedalus::RHI::ShaderHandle ps = ok ? LoadAndCreateShader(
-        device, shader_output_dir, ps_file.c_str(),
-        Daedalus::RHI::ShaderStage::Pixel, "TrianglePS", ps_entry) : Daedalus::RHI::ShaderHandle{ };
+    const Daedalus::RHI::ShaderHandle ps =
+        ok ? LoadAndCreateShader(device,
+                                 shader_output_dir,
+                                 ps_file.c_str(),
+                                 Daedalus::RHI::ShaderStage::Pixel,
+                                 "TrianglePS",
+                                 ps_entry)
+           : Daedalus::RHI::ShaderHandle{};
     ok = ok && Step(ps.IsValid(), "CreateShader(pixel)");
 
     // ── ② 绑定布局（root signature）───────────────────────────────
     //
-    // 【M3 的布局是空的，这是刻意的】
+    // 【M3 的布局里除了 push constant 什么都没有，这是刻意的】
     // triangle 着色器不引用任何资源 —— 位置从 SV_VertexID 来，
-    // 颜色是硬编码的。所以 root signature 没有任何参数。
+    // 颜色是硬编码的。所以 root signature 没有任何描述符参数。
     //
     // 这看起来"什么都没验证"，恰恰相反：它验证了
     // "root signature 与 PSO 的对接"这条路径，而把绑定模型的验证
     // 推迟到 M4。一次只引入一个变量。
+    //
+    // 【push constant 是本轮新加的，而它加在这里有一个具体理由】
+    // 它是唯一一个"值真的到达着色器"可以被**肉眼可验证地**观测到的
+    // 通道：着色器把它的 float2 偏移直接加到顶点位置上。
+    // 推一个足够大的偏移，三角形就整块离开屏幕 ——
+    // 而"画面里还有没有几何"不可能碰巧成立。
     Daedalus::RHI::PipelineLayoutDesc layout_desc;
     layout_desc.debug_name = "TriangleLayout";
+    {
+        Daedalus::RHI::PushConstantRange pc;
+        pc.offset = 0;
+        pc.size = sizeof(float) * 2;  // float2 offset
+        layout_desc.push_constants.push_back(pc);
+    }
 
-    const Daedalus::RHI::PipelineLayoutHandle layout = ok ? device->CreatePipelineLayout(layout_desc)
-                                                       : Daedalus::RHI::PipelineLayoutHandle{ };
-    ok = ok && Step(layout.IsValid(), "CreatePipelineLayout (empty root signature)");
+    const Daedalus::RHI::PipelineLayoutHandle layout =
+        ok ? device->CreatePipelineLayout(layout_desc) : Daedalus::RHI::PipelineLayoutHandle{};
+    ok = ok && Step(layout.IsValid(), "CreatePipelineLayout (push constant range only)");
 
     // ── ③ PSO ────────────────────────────────────────────────────
     Daedalus::RHI::RenderPipelineDesc pso_desc;
-    pso_desc.layout           = layout;
-    pso_desc.vs               = vs;
-    pso_desc.ps               = ps;
+    pso_desc.layout = layout;
+    pso_desc.vs = vs;
+    pso_desc.ps = ps;
     pso_desc.color_formats[0] = Daedalus::RHI::TextureFormat::B8G8R8A8_UNORM;
-    pso_desc.color_count      = 1;
-    pso_desc.depth_format     = Daedalus::RHI::TextureFormat::Unknown;   // M4 才有深度
+    pso_desc.color_count = 1;
+    pso_desc.depth_format = Daedalus::RHI::TextureFormat::Unknown;  // M4 才有深度
     // 没有顶点缓冲 —— 顶点从 SV_VertexID 来
     pso_desc.vertex_layout.stride = 0;
     // 【M3 最容易白屏的一处】关掉背面剔除。
@@ -278,13 +332,13 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
     // 而 RasterState 的默认 front_face 是 CounterClockwise + CullMode::Back
     // —— 绕序不匹配的话整个三角形会被剔掉，表现是完全黑屏，
     // 而 D3D12 调试层一句话都不说（从 API 角度看一切合法）。
-    pso_desc.raster        = Daedalus::RHI::RasterStateNoCull();
+    pso_desc.raster = Daedalus::RHI::RasterStateNoCull();
     pso_desc.depth_stencil = Daedalus::RHI::DepthStencilState::Disabled();
-    pso_desc.blend[0]      = Daedalus::RHI::BlendState::Opaque();
-    pso_desc.debug_name    = "TrianglePSO";
+    pso_desc.blend[0] = Daedalus::RHI::BlendState::Opaque();
+    pso_desc.debug_name = "TrianglePSO";
 
-    const Daedalus::RHI::PipelineHandle pipeline = ok ? device->CreateRenderPipeline(pso_desc)
-                                                   : Daedalus::RHI::PipelineHandle{ };
+    const Daedalus::RHI::PipelineHandle pipeline =
+        ok ? device->CreateRenderPipeline(pso_desc) : Daedalus::RHI::PipelineHandle{};
     ok = ok && Step(pipeline.IsValid(), "CreateRenderPipeline (PSO)");
 
     // ── ④ 渲染 ───────────────────────────────────────────────────
@@ -303,7 +357,8 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
             }
             cmd->Begin();
 
-            const Daedalus::RHI::TextureHandle back_buffer = device->GetCurrentBackBuffer(swap_chain);
+            const Daedalus::RHI::TextureHandle back_buffer =
+                device->GetCurrentBackBuffer(swap_chain);
             if (!back_buffer.IsValid())
             {
                 frames_ok = false;
@@ -311,7 +366,8 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
                 break;
             }
 
-            cmd->Transition(back_buffer, Daedalus::RHI::ResourceState::Present,
+            cmd->Transition(back_buffer,
+                            Daedalus::RHI::ResourceState::Present,
                             Daedalus::RHI::ResourceState::RenderTarget);
 
             // ── 开始 pass：一次性给出附着点与加载语义 ────────────────
@@ -324,7 +380,7 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
             // 没有"pass 开始之后再清一下"这种操作。所以清屏必须是
             // "附着点的初始化"，而不是一条独立命令。
             Daedalus::RHI::CommandList::RenderTargets targets;
-            targets.color[0]    = back_buffer;
+            targets.color[0] = back_buffer;
             targets.color_count = 1;
             targets.SetColorClear(0, 0.06f, 0.06f, 0.10f, 1.0f);
             cmd->SetRenderTargets(targets);
@@ -334,6 +390,13 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
             // root signature 必须在使用 PSO 之前设好。
             cmd->SetPipelineLayout(layout);
             cmd->SetPipeline(pipeline);
+
+            // 【push constant 必须在 layout 之后、draw 之前】
+            // 它的偏移进入顶点位置，所以这一段用 (0,0) ——
+            // 下面所有针对三角形的断言都基于"它在原位"。
+            const float kZeroOffset[2] = {0.0f, 0.0f};
+            cmd->SetPushConstants(kZeroOffset, sizeof(kZeroOffset));
+
             cmd->Draw(3, 0);
 
             // ── 结束 pass ────────────────────────────────────────────
@@ -355,15 +418,18 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
                 // 漏了这一行的症状是 CopyTextureToBuffer 报"invalid handle"。
                 readback_region.texture = back_buffer;
 
-                cmd->Transition(back_buffer, Daedalus::RHI::ResourceState::RenderTarget,
+                cmd->Transition(back_buffer,
+                                Daedalus::RHI::ResourceState::RenderTarget,
                                 Daedalus::RHI::ResourceState::CopySrc);
                 cmd->CopyTextureToBuffer(readback_region);
-                cmd->Transition(back_buffer, Daedalus::RHI::ResourceState::CopySrc,
+                cmd->Transition(back_buffer,
+                                Daedalus::RHI::ResourceState::CopySrc,
                                 Daedalus::RHI::ResourceState::Present);
             }
             else
             {
-                cmd->Transition(back_buffer, Daedalus::RHI::ResourceState::RenderTarget,
+                cmd->Transition(back_buffer,
+                                Daedalus::RHI::ResourceState::RenderTarget,
                                 Daedalus::RHI::ResourceState::Present);
             }
 
@@ -375,6 +441,13 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
     }
 
     // ── ⑤ 像素回读：把"画出来了"从假设变成事实 ────────────────────
+    //
+    // 【triangle_pixels_for_report 提到这一层，是为了给后面那节用】
+    // 它本来只活在上面的 else 块里，而 push constant 那一节要拿它做
+    // "偏移之前有多少几何像素"的对照。**对照值是判据的一部分** ——
+    // 少了它，"偏移之后是 0"这句话读起来像"什么都没画"，
+    // 而有了它才读得出"原来在那里，推了偏移之后不见了"。
+    uint32_t triangle_pixels_for_report = 0;
     if (ok)
     {
         // 【时机是硬性的】Map 之前必须等 GPU 写完回读缓冲。
@@ -392,8 +465,8 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
             // BGRA8 布局：字节顺序是 B, G, R, A
             const auto* pixels = static_cast<const uint8_t*>(mapped.data);
 
-            uint32_t clear_pixels     = 0;
-            uint32_t triangle_pixels  = 0;
+            uint32_t clear_pixels = 0;
+            uint32_t triangle_pixels = 0;
             uint32_t max_channel_seen = 0;
 
             for (uint32_t y = 0; y < kHeight; ++y)
@@ -411,18 +484,25 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
                     const uint8_t r = row[x * 4 + 2];
 
                     const uint32_t brightest = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
-                    if (brightest > max_channel_seen) { max_channel_seen = brightest; }
+                    if (brightest > max_channel_seen)
+                    {
+                        max_channel_seen = brightest;
+                    }
 
                     // 清屏色是 (0.06, 0.06, 0.10) —— 量化后约 (15, 15, 26)。
                     // 容差取 ±10 以吸收 sRGB/量化差异。
-                    const bool is_clear = (r >= 8 && r <= 30) && (g >= 8 && g <= 30) && (b >= 18 && b <= 40);
-                    if (is_clear) { ++clear_pixels; continue; }
+                    const bool is_clear =
+                        (r >= 8 && r <= 30) && (g >= 8 && g <= 30) && (b >= 18 && b <= 40);
+                    if (is_clear)
+                    {
+                        ++clear_pixels;
+                        continue;
+                    }
 
                     // 三角形内部：插值出的颜色，饱和度明显高于清屏色 ——
                     // 判据用"某个通道明显突出"，而不是匹配某一个具体颜色，
                     // 这样即便顶点颜色的插值方式与我预期不同，也仍然有效。
-                    const uint32_t min_channel = (r < g) ? ((r < b) ? r : b) : ((g < b) ? g : b);
-                    if (brightest > 90 && (brightest - min_channel) > 40)
+                    if (IsGeometryPixel(r, g, b))
                     {
                         ++triangle_pixels;
                     }
@@ -431,18 +511,23 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
 
             device->UnmapBuffer(readback_buffer);
 
+            triangle_pixels_for_report = triangle_pixels;
 
             std::fprintf(stderr,
                          "[triangle-probe] readback: clear=%u  triangle=%u  max_channel=%u\n",
-                         clear_pixels, triangle_pixels, max_channel_seen);
+                         clear_pixels,
+                         triangle_pixels,
+                         max_channel_seen);
 
             // 三个断言，各自排除一类失败：
             //   a) 一个三角形像素都没有  -> draw 没生效 / 被剔除 / PSO 不匹配
             //   b) 整屏都是三角形颜色    -> viewport 或 scissor 不对
             //   c) 最亮通道很低          -> 画面全黑，说明根本没渲染
             ok = ok && Step(triangle_pixels > 5000, "triangle actually covers pixels (not blank)");
-            ok = ok && Step(clear_pixels > 5000, "clear colour still visible around it (viewport sane)");
-            ok = ok && Step(max_channel_seen > 120, "bright pixels present (not an all-black frame)");
+            ok = ok &&
+                 Step(clear_pixels > 5000, "clear colour still visible around it (viewport sane)");
+            ok = ok &&
+                 Step(max_channel_seen > 120, "bright pixels present (not an all-black frame)");
 
             // ── 逐通道检查：确认颜色插值与朝向 ────────────────────
             //
@@ -462,43 +547,165 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
             struct ChannelProbe
             {
                 const char* label;
-                uint32_t    x, y;
-                int         dominant;   // 0=R 1=G 2=B
+                uint32_t x, y;
+                int dominant;  // 0=R 1=G 2=B
             };
 
             const uint32_t cx = kWidth / 2;
             const uint32_t cy = kHeight / 2;
-            const uint32_t ox = static_cast<uint32_t>(kWidth * 0.13f);   // 0.7 * 0.55 / 2 * width ≈ 0.19w
+            const uint32_t ox =
+                static_cast<uint32_t>(kWidth * 0.13f);  // 0.7 * 0.55 / 2 * width ≈ 0.19w
             const uint32_t oy = static_cast<uint32_t>(kHeight * 0.19f);
 
             const ChannelProbe probes[] = {
-                { "top-centre (expect RED)",   cx,      cy - oy, 0 },
-                { "bottom-right (expect GREEN)", cx + ox, cy + oy, 1 },
-                { "bottom-left (expect BLUE)", cx - ox, cy + oy, 2 },
+                {"top-centre (expect RED)", cx, cy - oy, 0},
+                {"bottom-right (expect GREEN)", cx + ox, cy + oy, 1},
+                {"bottom-left (expect BLUE)", cx - ox, cy + oy, 2},
             };
 
             uint32_t probes_passed = 0;
             for (const ChannelProbe& probe : probes)
             {
-                if (probe.x >= kWidth || probe.y >= kHeight) { continue; }
-                const uint8_t* px = pixels + static_cast<size_t>(probe.y) * mapped.row_pitch + probe.x * 4;
+                if (probe.x >= kWidth || probe.y >= kHeight)
+                {
+                    continue;
+                }
+                const uint8_t* px =
+                    pixels + static_cast<size_t>(probe.y) * mapped.row_pitch + probe.x * 4;
                 const uint8_t b = px[0];
                 const uint8_t g = px[1];
                 const uint8_t r = px[2];
                 const uint8_t dominant = (probe.dominant == 0) ? r : (probe.dominant == 1) ? g : b;
-                const uint8_t other1   = (probe.dominant == 0) ? g : (probe.dominant == 1) ? r : r;
-                const uint8_t other2   = (probe.dominant == 0) ? b : (probe.dominant == 1) ? b : g;
+                const uint8_t other1 = (probe.dominant == 0) ? g : (probe.dominant == 1) ? r : r;
+                const uint8_t other2 = (probe.dominant == 0) ? b : (probe.dominant == 1) ? b : g;
 
-                const bool passed = (dominant > 90) && (dominant > other1 + 30) && (dominant > other2 + 30);
+                const bool passed =
+                    (dominant > 90) && (dominant > other1 + 30) && (dominant > other2 + 30);
                 std::fprintf(stderr,
                              "[triangle-probe]   %-30s rgb=(%3u,%3u,%3u)  %s\n",
-                             probe.label, r, g, b, passed ? "ok" : "WRONG");
-                if (passed) { ++probes_passed; }
+                             probe.label,
+                             r,
+                             g,
+                             b,
+                             passed ? "ok" : "WRONG");
+                if (passed)
+                {
+                    ++probes_passed;
+                }
             }
 
-            ok = ok && Step(probes_passed == 3,
-                            "all 3 vertex colours land at the expected corners");
+            ok =
+                ok && Step(probes_passed == 3, "all 3 vertex colours land at the expected corners");
         }
+    }
+
+    // ── ⑥ push constant：值必须真的到达着色器 ─────────────────────
+    //
+    // 【为什么单独一节，以及为什么它是本轮的重点】
+    //
+    // 在此之前 push constant 在两个后端上只验证到"**布局能建出来**" ——
+    // 而"推进去的值有没有到着色器"没有任何东西在检查（审计文档缺陷 23
+    // 里记的就是这件事）。一个只做到一半的验证，与没有验证，
+    // 在"能不能发现故障"这个意义上是等价的。
+    //
+    // 【为什么用"移出屏幕"这个手法】
+    // 判据的可观测性最好：着色器把这个 float2 直接加到顶点位置上，
+    // 所以推一个大偏移就能让三角形整块离开视口。
+    // 而"画面里还有没有几何"这个量**不可能碰巧成立** ——
+    // 如果 push constant 没生效（比如 Vulkan 侧 SetPushConstants
+    // 还是个空实现），三角形照旧在原处，三角形像素数就不会掉到 0。
+    //
+    // 【为什么不用"移动一点点然后比对像素位置"】
+    // 那需要一个"移动了多少"的容差判断，而容差是可调的 ——
+    // 一个可调松紧的判据容易被调松到永远通过。
+    // 全有/全无没有这个问题。
+    if (ok)
+    {
+        constexpr float kOffscreenOffset[2] = {10.0f, 10.0f};  // 远在 NDC 之外
+
+        device->BeginFrame();
+        Daedalus::RHI::CommandList* cmd = device->GetCommandList();
+        const Daedalus::RHI::TextureHandle back_buffer =
+            cmd != nullptr ? device->GetCurrentBackBuffer(swap_chain)
+                           : Daedalus::RHI::TextureHandle{};
+
+        bool phase_ok = (cmd != nullptr) && back_buffer.IsValid();
+        if (phase_ok)
+        {
+            cmd->Begin();
+            cmd->Transition(back_buffer,
+                            Daedalus::RHI::ResourceState::Present,
+                            Daedalus::RHI::ResourceState::RenderTarget);
+
+            Daedalus::RHI::CommandList::RenderTargets targets;
+            targets.color[0] = back_buffer;
+            targets.color_count = 1;
+            targets.SetColorClear(0, 0.06f, 0.06f, 0.10f, 1.0f);
+            cmd->SetRenderTargets(targets);
+
+            cmd->SetPipelineLayout(layout);
+            cmd->SetPipeline(pipeline);
+            cmd->SetPushConstants(kOffscreenOffset, sizeof(kOffscreenOffset));
+            cmd->Draw(3, 0);
+            cmd->EndRenderPass();
+
+            cmd->Transition(back_buffer,
+                            Daedalus::RHI::ResourceState::RenderTarget,
+                            Daedalus::RHI::ResourceState::CopySrc);
+            readback_region.texture = back_buffer;
+            cmd->CopyTextureToBuffer(readback_region);
+            cmd->Transition(back_buffer,
+                            Daedalus::RHI::ResourceState::CopySrc,
+                            Daedalus::RHI::ResourceState::Present);
+            cmd->End();
+        }
+        device->EndFrame();
+
+        phase_ok = Step(phase_ok, "rendered the push-constant phase") && phase_ok;
+
+        // 【同一个回读缓冲被复用】它的尺寸与行距约束都没变，
+        // 所以不需要重新 Query/创建 —— 而"复用"这件事在这里是安全的，
+        // 因为上一阶段的 Map 已经 Unmap 过了。
+        device->WaitIdle();
+        const Daedalus::RHI::Device::MappedBuffer mapped = device->MapBuffer(readback_buffer);
+        if (phase_ok && mapped.is_valid)
+        {
+            const auto* pixels = static_cast<const uint8_t*>(mapped.data);
+            uint32_t geometry_after_offset = 0;
+            for (uint32_t y = 0; y < kHeight; ++y)
+            {
+                const uint8_t* row = pixels + static_cast<size_t>(y) * mapped.row_pitch;
+                for (uint32_t x = 0; x < kWidth; ++x)
+                {
+                    const uint8_t* px = row + x * 4;
+                    // 【与上面那一遍用**同一个函数**】理由见它的定义处 ——
+                    // 这两处的计数会被放在一起对比，所以必须是同一把尺子。
+                    if (IsGeometryPixel(px[2], px[1], px[0]))  // BGRA: r=px[2], g=px[1], b=px[0]
+                    {
+                        ++geometry_after_offset;
+                    }
+                }
+            }
+            device->UnmapBuffer(readback_buffer);
+
+            std::fprintf(stderr,
+                         "[triangle-probe] push constant offset (%.1f, %.1f): geometry pixels "
+                         "= %u (was %u before the offset)\n",
+                         static_cast<double>(kOffscreenOffset[0]),
+                         static_cast<double>(kOffscreenOffset[1]),
+                         geometry_after_offset,
+                         triangle_pixels_for_report);
+            phase_ok = Step(geometry_after_offset == 0,
+                            "a pushed offset actually reached the shader (triangle left the "
+                            "viewport)") &&
+                       phase_ok;
+        }
+        else if (phase_ok)
+        {
+            std::fprintf(stderr, "[triangle-probe] push-constant phase: MapBuffer failed\n");
+            phase_ok = false;
+        }
+        ok = ok && phase_ok;
     }
 
     // ── ⑦ PSO 统计 ───────────────────────────────────────────────
@@ -509,12 +716,14 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
     // 是必须被度量的东西，而不是优化细节。
     {
         const Daedalus::RHI::PipelineStats stats = device->GetPipelineStats();
-        std::fprintf(stderr,
-                     "[triangle-probe] PSO stats: created=%u  cache_hits=%u  total_create_ms=%llu\n",
-                     stats.created_count, stats.cache_hit_count,
-                     static_cast<unsigned long long>(stats.total_create_ms));
-        ok = ok && Step(stats.created_count == 1,
-                        "exactly one PSO was compiled (not one per frame)");
+        std::fprintf(
+            stderr,
+            "[triangle-probe] PSO stats: created=%u  cache_hits=%u  total_create_ms=%llu\n",
+            stats.created_count,
+            stats.cache_hit_count,
+            static_cast<unsigned long long>(stats.total_create_ms));
+        ok = ok &&
+             Step(stats.created_count == 1, "exactly one PSO was compiled (not one per frame)");
     }
 
     // ── ⑦ 状态转换的自检：正常帧必须一次不符都没有 ───────────────
@@ -548,8 +757,8 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
                      static_cast<unsigned long long>(ts.first_use_after_acquire));
         ok = ok && Step(ts.mismatched_before == 0,
                         "no frame declared a before-state that disagreed with the backend");
-        ok = ok && Step(ts.total >= frames_to_render,
-                        "every frame's transitions were actually counted");
+        ok = ok &&
+             Step(ts.total >= frames_to_render, "every frame's transitions were actually counted");
     }
 
     // ── ⑧ 故意写错 before：必须被后端发现 ────────────────────────
@@ -602,7 +811,8 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
             const Daedalus::RHI::ResourceState state_before =
                 device->GetTextureInfo(back_buffer).current_state;
 
-            cmd->Transition(back_buffer, Daedalus::RHI::ResourceState::CopyDst,
+            cmd->Transition(back_buffer,
+                            Daedalus::RHI::ResourceState::CopyDst,
                             Daedalus::RHI::ResourceState::CopyDst);
 
             const Daedalus::RHI::ResourceState state_after =
@@ -643,15 +853,16 @@ int RunTriangleProbe(const char* shader_output_dir, uint32_t frames_to_render,
 
     if (ok)
     {
-        std::fprintf(stderr,
-                     "[triangle-probe] OK: shader -> root signature -> PSO -> bind -> draw, %u frames\n",
-                     frames_to_render);
+        std::fprintf(
+            stderr,
+            "[triangle-probe] OK: shader -> root signature -> PSO -> bind -> draw, %u frames\n",
+            frames_to_render);
     }
 
     device->DestroySwapChain(swap_chain);
     Daedalus::RHI::Device::Destroy(device);
     window->ShutdownSystem();
-    return ok ? 0 : 1;
+    return (ok && g_step_failures == 0) ? 0 : 1;
 }
 
-} // namespace Daedalus::Render
+}  // namespace Daedalus::Render

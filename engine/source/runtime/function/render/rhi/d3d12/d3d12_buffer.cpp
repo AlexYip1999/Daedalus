@@ -49,7 +49,7 @@ namespace Daedalus::RHI
 D3D12_HEAP_TYPE D3D12Device::ChooseHeapType(BufferUsage usage)
 {
     const bool cpu_writable = HasFlag(usage, BufferUsage::CpuWritable);
-    const bool copy_dst     = HasFlag(usage, BufferUsage::CopyDst);
+    const bool copy_dst = HasFlag(usage, BufferUsage::CopyDst);
 
     // 回读缓冲：CPU 要读、GPU 要写，两个条件都满足才用 READBACK 堆。
     // 只判 CpuWritable 会把普通的动态常量缓冲也扔进 READBACK 堆 ——
@@ -95,60 +95,53 @@ BufferHandle D3D12Device::CreateBuffer(const BufferDesc& desc)
     if (desc.size == 0)
     {
         std::fprintf(stderr, "[RHI][D3D12] CreateBuffer: size is 0\n");
-        return { };
+        return {};
     }
 
     const D3D12_HEAP_TYPE heap_type = ChooseHeapType(desc.usage);
 
-    D3D12_RESOURCE_DESC resource_desc{ };
-    resource_desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
-    resource_desc.Alignment        = 0;
-    resource_desc.Width            = desc.size;
-    resource_desc.Height           = 1;
+    D3D12_RESOURCE_DESC resource_desc{};
+    resource_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    resource_desc.Alignment = 0;
+    resource_desc.Width = desc.size;
+    resource_desc.Height = 1;
     resource_desc.DepthOrArraySize = 1;
-    resource_desc.MipLevels        = 1;
-    resource_desc.Format           = DXGI_FORMAT_UNKNOWN;
-    resource_desc.SampleDesc       = { 1, 0 };
-    resource_desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    resource_desc.Flags            = D3D12_RESOURCE_FLAG_NONE;
+    resource_desc.MipLevels = 1;
+    resource_desc.Format = DXGI_FORMAT_UNKNOWN;
+    resource_desc.SampleDesc = {1, 0};
+    resource_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    resource_desc.Flags = D3D12_RESOURCE_FLAG_NONE;
 
-    D3D12_HEAP_PROPERTIES heap_props{ };
-    heap_props.Type                 = heap_type;
-    heap_props.CPUPageProperty      = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+    D3D12_HEAP_PROPERTIES heap_props{};
+    heap_props.Type = heap_type;
+    heap_props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
     heap_props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    heap_props.CreationNodeMask     = 1;
-    heap_props.VisibleNodeMask      = 1;
+    heap_props.CreationNodeMask = 1;
+    heap_props.VisibleNodeMask = 1;
 
     D3D12BufferEntry entry;
-    entry.size      = desc.size;
-    entry.usage     = desc.usage;
-    entry.stride    = desc.stride;
+    entry.size = desc.size;
+    entry.usage = desc.usage;
+    entry.stride = desc.stride;
     entry.heap_type = heap_type;
-    entry.name      = desc.debug_name ? desc.debug_name : "<unnamed buffer>";
+    entry.name = desc.debug_name ? desc.debug_name : "<unnamed buffer>";
 
     // 记录一个符合实际的初始状态，供 Transition 的 before 校验。
-    // 顶点/索引缓冲创建出来就是可读的，不需要屏障；
-    // READBACK 堆创建时就是 COPY_DEST。
     //
-    // 【这段计算被上移了】它原本在资源创建之后。现在必须在之前，
-    // 因为"带 initial_data 的 DEFAULT 堆资源要创建在 COPY_DEST"
-    // 这个判断依赖 heap_type，而它要在 CreateCommittedResource 之前决定。
-    if (heap_type == D3D12_HEAP_TYPE_READBACK)
-    {
-        entry.state = ResourceState::CopyDst;
-    }
-    else if (HasFlag(desc.usage, BufferUsage::Vertex))
-    {
-        entry.state = ResourceState::VertexBuffer;
-    }
-    else if (HasFlag(desc.usage, BufferUsage::Index))
-    {
-        entry.state = ResourceState::IndexBuffer;
-    }
-    else
-    {
-        entry.state = ResourceState::Common;
-    }
+    // 【这段计算从"三分支手写"改成了调用公共层的 InitialBufferState】
+    // 它原本是：
+    //     READBACK 堆 -> CopyDst / Vertex -> VertexBuffer
+    //     / Index -> IndexBuffer / 否则 Common
+    // 而 READBACK 堆的条件是 `CpuWritable && CopyDst`（见 ChooseHeapType）。
+    // Vulkan 侧写的是另一套（只看 CopyDst 位）。两者在
+    // "带 CopyDst 但不带 CpuWritable"时**答案不同** ——
+    // 那正是公共层那个函数存在的理由，完整说明在 types.hpp。
+    //
+    // 【注意这里不再提堆类型】堆类型仍然影响 creation_state（下面那段，
+    // 那是 D3D12 自己的合法性要求），但它**不该影响记账状态** ——
+    // 记账状态是抽象层对调用方的承诺，而堆类型是 D3D12 的实现细节。
+    // 把实现细节掺进承诺，就是分歧的来源。
+    entry.state = InitialBufferState(desc.usage);
 
     // ── 创建状态必须与堆类型匹配 ─────────────────────────────────
     //
@@ -186,14 +179,18 @@ BufferHandle D3D12Device::CreateBuffer(const BufferDesc& desc)
         creation_state = ToD3D12ResourceState(entry.state);
     }
 
-    const HRESULT hr = m_device->CreateCommittedResource(
-        &heap_props, D3D12_HEAP_FLAG_NONE, &resource_desc, creation_state,
-        nullptr, IID_PPV_ARGS(&entry.resource));
+    const HRESULT hr = m_device->CreateCommittedResource(&heap_props,
+                                                         D3D12_HEAP_FLAG_NONE,
+                                                         &resource_desc,
+                                                         creation_state,
+                                                         nullptr,
+                                                         IID_PPV_ARGS(&entry.resource));
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] CreateCommittedResource(buffer) failed (hr=0x%08lX)\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CreateCommittedResource(buffer) failed (hr=0x%08lX)\n",
                      static_cast<unsigned long>(hr));
-        return { };
+        return {};
     }
 
     if (desc.initial_data != nullptr)
@@ -211,11 +208,11 @@ BufferHandle D3D12Device::CreateBuffer(const BufferDesc& desc)
         if (heap_type == D3D12_HEAP_TYPE_UPLOAD)
         {
             void* mapped = nullptr;
-            const D3D12_RANGE no_read{ 0, 0 };   // 我们只写不读
+            const D3D12_RANGE no_read{0, 0};  // 我们只写不读
             if (SUCCEEDED(entry.resource->Map(0, &no_read, &mapped)))
             {
                 std::memcpy(mapped, desc.initial_data, static_cast<size_t>(desc.size));
-                const D3D12_RANGE written{ 0, static_cast<SIZE_T>(desc.size) };
+                const D3D12_RANGE written{0, static_cast<SIZE_T>(desc.size)};
                 entry.resource->Unmap(0, &written);
             }
             else
@@ -228,8 +225,11 @@ BufferHandle D3D12Device::CreateBuffer(const BufferDesc& desc)
             // 上传成功后把记录状态从 COPY_DEST 改成最终状态 ——
             // 后端内部的记账必须与 GPU 看到的转换一致，否则下一次
             // Transition 的 before 校验会拒绝合法调用。
-            if (UploadBufferInitialData(entry.resource.Get(), desc.size, desc.initial_data,
-                                        ToD3D12ResourceState(entry.state), entry.name.c_str()))
+            if (UploadBufferInitialData(entry.resource.Get(),
+                                        desc.size,
+                                        desc.initial_data,
+                                        ToD3D12ResourceState(entry.state),
+                                        entry.name.c_str()))
             {
                 // entry.state 已经是最终状态，不需要改
             }
@@ -237,8 +237,9 @@ BufferHandle D3D12Device::CreateBuffer(const BufferDesc& desc)
             {
                 std::fprintf(stderr,
                              "[RHI][D3D12] CreateBuffer: staging upload failed for '%s'; "
-                             "the buffer contents are undefined\n", entry.name.c_str());
-                return { };
+                             "the buffer contents are undefined\n",
+                             entry.name.c_str());
+                return {};
             }
         }
         else
@@ -268,10 +269,10 @@ Device::BufferInfo D3D12Device::GetBufferInfo(BufferHandle handle) const
     {
         return info;
     }
-    info.size          = entry->size;
-    info.usage         = entry->usage;
+    info.size = entry->size;
+    info.usage = entry->usage;
     info.current_state = entry->state;
-    info.is_valid      = entry->resource != nullptr;
+    info.is_valid = entry->resource != nullptr;
     return info;
 }
 
@@ -351,18 +352,20 @@ Device::MappedBuffer D3D12Device::MapBuffer(BufferHandle handle)
         // 也就是说这里隐含了一次同步，但**不要依赖它**：
         // 它只在"该资源最后一次写入已提交"时才有效，
         // 而我们可能有多个 frame slot 同时在飞。
-        const D3D12_RANGE read_range{ 0, static_cast<SIZE_T>(entry->size) };
+        const D3D12_RANGE read_range{0, static_cast<SIZE_T>(entry->size)};
         const HRESULT hr = entry->resource->Map(0, &read_range, &entry->mapped);
         if (FAILED(hr))
         {
-            std::fprintf(stderr, "[RHI][D3D12] MapBuffer: Map failed (hr=0x%08lX) for '%s'\n",
-                         static_cast<unsigned long>(hr), entry->name.c_str());
+            std::fprintf(stderr,
+                         "[RHI][D3D12] MapBuffer: Map failed (hr=0x%08lX) for '%s'\n",
+                         static_cast<unsigned long>(hr),
+                         entry->name.c_str());
             return result;
         }
     }
 
-    result.data      = entry->mapped;
-    result.size      = entry->size;
+    result.data = entry->mapped;
+    result.size = entry->size;
     // 【行距由后端回报】它来自最近一次 CopyTextureToBuffer 实际使用的值
     // （D3D12 上向上对齐到 256；Vulkan 会给更紧凑的值）。
     //
@@ -372,7 +375,7 @@ Device::MappedBuffer D3D12Device::MapBuffer(BufferHandle handle)
     // 这个字段曾经永远是 0。而"永远为 0 的字段"比没有这个字段更糟：
     // 调用方会读它、按 0 跨行、然后解出一堆垃圾。
     result.row_pitch = entry->readback_row_pitch;
-    result.is_valid  = true;
+    result.is_valid = true;
     return result;
 }
 
@@ -406,9 +409,8 @@ void D3D12Device::UnmapBuffer(BufferHandle handle)
     // 白白付出一次回写代价。这是 D3D12 上一个有名的小陷阱：
     // 对回读缓冲 Unmap 时要传 { 0, 0 }。
     const bool is_readback = (entry->heap_type == D3D12_HEAP_TYPE_READBACK);
-    const D3D12_RANGE written_range = is_readback
-        ? D3D12_RANGE{ 0, 0 }
-        : D3D12_RANGE{ 0, static_cast<SIZE_T>(entry->size) };
+    const D3D12_RANGE written_range =
+        is_readback ? D3D12_RANGE{0, 0} : D3D12_RANGE{0, static_cast<SIZE_T>(entry->size)};
 
     entry->resource->Unmap(0, &written_range);
     // 重置指针，这样下次 Map 会重新取 —— 也让"常驻映射"的生命周期
@@ -416,4 +418,4 @@ void D3D12Device::UnmapBuffer(BufferHandle handle)
     entry->mapped = nullptr;
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

@@ -27,13 +27,13 @@ public:
     virtual ~D3D12CommandList() override;
 
     void Begin() override;
-    void End()   override;
+    void End() override;
 
     void Transition(TextureHandle texture, ResourceState before, ResourceState after) override;
-    void Transition(BufferHandle  buffer,  ResourceState before, ResourceState after) override;
+    void Transition(BufferHandle buffer, ResourceState before, ResourceState after) override;
 
     void SetPipelineLayout(PipelineLayoutHandle layout) override;
-    void SetPipeline(PipelineHandle pipeline)           override;
+    void SetPipeline(PipelineHandle pipeline) override;
     void SetBindGroup(uint32_t set, BindGroupHandle group) override;
     void SetPushConstants(const void* data, uint32_t size) override;
 
@@ -59,7 +59,10 @@ public:
 
     // 本帧已录制的 draw call 数。用于"这一帧到底画了没有"的排查 ——
     // 黑屏时第一个该问的问题就是它，而它比看代码快得多。
-    uint32_t GetDrawCallCount() const { return m_draw_call_count; }
+    uint32_t GetDrawCallCount() const
+    {
+        return m_draw_call_count;
+    }
 
 private:
     // pass 收尾：应用 store 语义并清掉 pass 内状态。
@@ -78,19 +81,19 @@ private:
     // 绑定附着点集合、设置 viewport / scissor。
     void BindAttachments(const RenderTargets& targets);
 
-    D3D12Device*                            m_device { nullptr };   // 不持有所有权
-    ID3D12GraphicsCommandList*              m_list   { nullptr };   // 不持有所有权，由 Device 持有
-    std::shared_ptr<D3D12CommandListState>  m_state;
+    D3D12Device* m_device{nullptr};  // 不持有所有权
+    ID3D12GraphicsCommandList* m_list{nullptr};  // 不持有所有权，由 Device 持有
+    std::shared_ptr<D3D12CommandListState> m_state;
 
     // 记账：当前绑定的 layout 与它的 push constant 槽位。
     // 为什么要记 push constant 下标：SetPushConstants 需要它，而它由
     // layout 决定 —— 不记的话就得在每次推送时常量时重新推导 root parameter
     // 下标，那等于把"set 展开成几个 root parameter"的逻辑散到两处。
-    PipelineLayoutHandle                    m_current_layout { };
-    uint32_t                                m_push_constant_index { 0xFFFFFFFFu };
+    PipelineLayoutHandle m_current_layout{};
+    uint32_t m_push_constant_index{0xFFFFFFFFu};
 
     // 每帧的 draw call 计数，供性能统计与"这一帧真的画了东西吗"的排查
-    uint32_t                                m_draw_call_count { 0 };
+    uint32_t m_draw_call_count{0};
 
     // ── 当前 pass 的记账 ─────────────────────────────────────────
     //
@@ -102,11 +105,11 @@ private:
     //   2) 在切换目标或 End() 时知道要收尾哪个 pass
     // 这正是"抽象层比 D3D12 更严"的地方 —— 而它更严的原因不是洁癖，
     // 是另一个后端确实表达不了。
-    bool          m_in_pass { false };
-    TextureHandle m_pass_color[8] { };
-    uint32_t      m_pass_color_count { 0 };
-    TextureHandle m_pass_depth { };
-    bool          m_pass_has_depth { false };
+    bool m_in_pass{false};
+    TextureHandle m_pass_color[8]{};
+    uint32_t m_pass_color_count{0};
+    TextureHandle m_pass_depth{};
+    bool m_pass_has_depth{false};
 };
 
 // 【ToD3D12ResourceState 已经移到 d3d12_translate.hpp】
@@ -119,4 +122,4 @@ private:
 // 同一个头里还声明过 ResolveD3D12Resource(BufferHandle)，那是死代码
 // （零调用点），已一并删除。
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

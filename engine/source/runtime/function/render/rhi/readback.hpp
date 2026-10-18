@@ -48,28 +48,28 @@ namespace Daedalus::RHI
 // ─────────────────────────────────────────────────────────────────────
 struct TextureCopy
 {
-    TextureHandle texture { };
-    uint32_t      mip_level { 0 };
-    uint32_t      array_slice { 0 };
-    uint32_t      x { 0 }, y { 0 }, z { 0 };
-    uint32_t      width { 0 }, height { 1 }, depth { 1 };
+    TextureHandle texture{};
+    uint32_t mip_level{0};
+    uint32_t array_slice{0};
+    uint32_t x{0}, y{0}, z{0};
+    uint32_t width{0}, height{1}, depth{1};
 
-    BufferHandle  dst_buffer { };
-    uint64_t      dst_offset { 0 };
+    BufferHandle dst_buffer{};
+    uint64_t dst_offset{0};
 
     // 【可选】调用方**建议**的行距，0 表示"由后端决定"。
     //
     // 只有当调用方确实需要特定布局（例如把回读内容直接当成一张位图存盘）
     // 时才填它，并且必须自己保证它满足目标后端的要求。
     // 常规回读一律填 0 —— 填 0 才是可移植的写法。
-    uint32_t      desired_row_pitch { 0 };
+    uint32_t desired_row_pitch{0};
 };
 
 // 后端对一次拷贝的需求
 struct TextureCopyRequirements
 {
-    uint32_t row_pitch   { 0 };   // 后端实际会用的行距
-    uint64_t total_bytes { 0 };   // 从 dst_offset 起需要的字节数
+    uint32_t row_pitch{0};  // 后端实际会用的行距
+    uint64_t total_bytes{0};  // 从 dst_offset 起需要的字节数
 };
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

@@ -128,9 +128,9 @@ VkCullModeFlags ToVkCullMode(CullMode mode)
 {
     switch (mode)
     {
-        case CullMode::None:  return VK_CULL_MODE_NONE;
+        case CullMode::None: return VK_CULL_MODE_NONE;
         case CullMode::Front: return VK_CULL_MODE_FRONT_BIT;
-        case CullMode::Back:  return VK_CULL_MODE_BACK_BIT;
+        case CullMode::Back: return VK_CULL_MODE_BACK_BIT;
     }
     return VK_CULL_MODE_NONE;
 }
@@ -139,7 +139,7 @@ VkPolygonMode ToVkPolygonMode(FillMode mode)
 {
     switch (mode)
     {
-        case FillMode::Solid:     return VK_POLYGON_MODE_FILL;
+        case FillMode::Solid: return VK_POLYGON_MODE_FILL;
         // 【需要 fillModeNonSolid 特性】我们在 CreateLogicalDevice 里
         // 开了它（features.fillModeNonSolid = VK_TRUE）。
         // 忘了开的症状是 vkCreateGraphicsPipelines 返回
@@ -153,7 +153,7 @@ VkFrontFace ToVkFrontFace(FrontFace face)
 {
     switch (face)
     {
-        case FrontFace::Clockwise:        return VK_FRONT_FACE_CLOCKWISE;
+        case FrontFace::Clockwise: return VK_FRONT_FACE_CLOCKWISE;
         case FrontFace::CounterClockwise: return VK_FRONT_FACE_COUNTER_CLOCKWISE;
     }
     return VK_FRONT_FACE_COUNTER_CLOCKWISE;
@@ -163,14 +163,14 @@ VkCompareOp ToVkCompareOp(CompareOp op)
 {
     switch (op)
     {
-        case CompareOp::Never:        return VK_COMPARE_OP_NEVER;
-        case CompareOp::Less:         return VK_COMPARE_OP_LESS;
-        case CompareOp::Equal:        return VK_COMPARE_OP_EQUAL;
-        case CompareOp::LessEqual:    return VK_COMPARE_OP_LESS_OR_EQUAL;
-        case CompareOp::Greater:      return VK_COMPARE_OP_GREATER;
-        case CompareOp::NotEqual:     return VK_COMPARE_OP_NOT_EQUAL;
+        case CompareOp::Never: return VK_COMPARE_OP_NEVER;
+        case CompareOp::Less: return VK_COMPARE_OP_LESS;
+        case CompareOp::Equal: return VK_COMPARE_OP_EQUAL;
+        case CompareOp::LessEqual: return VK_COMPARE_OP_LESS_OR_EQUAL;
+        case CompareOp::Greater: return VK_COMPARE_OP_GREATER;
+        case CompareOp::NotEqual: return VK_COMPARE_OP_NOT_EQUAL;
         case CompareOp::GreaterEqual: return VK_COMPARE_OP_GREATER_OR_EQUAL;
-        case CompareOp::Always:       return VK_COMPARE_OP_ALWAYS;
+        case CompareOp::Always: return VK_COMPARE_OP_ALWAYS;
     }
     return VK_COMPARE_OP_ALWAYS;
 }
@@ -179,15 +179,15 @@ VkBlendFactor ToVkBlendFactor(BlendFactor f)
 {
     switch (f)
     {
-        case BlendFactor::Zero:        return VK_BLEND_FACTOR_ZERO;
-        case BlendFactor::One:         return VK_BLEND_FACTOR_ONE;
-        case BlendFactor::SrcColor:    return VK_BLEND_FACTOR_SRC_COLOR;
+        case BlendFactor::Zero: return VK_BLEND_FACTOR_ZERO;
+        case BlendFactor::One: return VK_BLEND_FACTOR_ONE;
+        case BlendFactor::SrcColor: return VK_BLEND_FACTOR_SRC_COLOR;
         case BlendFactor::InvSrcColor: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
-        case BlendFactor::SrcAlpha:    return VK_BLEND_FACTOR_SRC_ALPHA;
+        case BlendFactor::SrcAlpha: return VK_BLEND_FACTOR_SRC_ALPHA;
         case BlendFactor::InvSrcAlpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        case BlendFactor::DstColor:    return VK_BLEND_FACTOR_DST_COLOR;
+        case BlendFactor::DstColor: return VK_BLEND_FACTOR_DST_COLOR;
         case BlendFactor::InvDstColor: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
-        case BlendFactor::DstAlpha:    return VK_BLEND_FACTOR_DST_ALPHA;
+        case BlendFactor::DstAlpha: return VK_BLEND_FACTOR_DST_ALPHA;
         case BlendFactor::InvDstAlpha: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
     }
     return VK_BLEND_FACTOR_ONE;
@@ -197,11 +197,11 @@ VkBlendOp ToVkBlendOp(BlendOp op)
 {
     switch (op)
     {
-        case BlendOp::Add:             return VK_BLEND_OP_ADD;
-        case BlendOp::Subtract:        return VK_BLEND_OP_SUBTRACT;
+        case BlendOp::Add: return VK_BLEND_OP_ADD;
+        case BlendOp::Subtract: return VK_BLEND_OP_SUBTRACT;
         case BlendOp::ReverseSubtract: return VK_BLEND_OP_REVERSE_SUBTRACT;
-        case BlendOp::Min:             return VK_BLEND_OP_MIN;
-        case BlendOp::Max:             return VK_BLEND_OP_MAX;
+        case BlendOp::Min: return VK_BLEND_OP_MIN;
+        case BlendOp::Max: return VK_BLEND_OP_MAX;
     }
     return VK_BLEND_OP_ADD;
 }
@@ -212,14 +212,14 @@ const char* ShaderStageName(ShaderStage stage)
 {
     switch (stage)
     {
-        case ShaderStage::Vertex:   return "vertex";
-        case ShaderStage::Pixel:    return "pixel";
-        case ShaderStage::Compute:  return "compute";
-        default:                    return "?";
+        case ShaderStage::Vertex: return "vertex";
+        case ShaderStage::Pixel: return "pixel";
+        case ShaderStage::Compute: return "compute";
+        default: return "?";
     }
 }
 
-} // namespace
+}  // namespace
 
 // ─────────────────────────────────────────────────────────────────────
 // 着色器
@@ -244,7 +244,7 @@ ShaderHandle VulkanDevice::CreateShader(const ShaderDesc& desc)
     if (desc.bytecode == nullptr || desc.size == 0)
     {
         std::fprintf(stderr, "[RHI][Vulkan] CreateShader: empty bytecode\n");
-        return { };
+        return {};
     }
 
     // 【校验字节码的 magic】Vulkan 只吃 SPIR-V，而把 DXIL 交给
@@ -254,8 +254,7 @@ ShaderHandle VulkanDevice::CreateShader(const ShaderDesc& desc)
     if (desc.size >= 4)
     {
         const uint8_t* b = static_cast<const uint8_t*>(desc.bytecode);
-        const uint32_t magic = static_cast<uint32_t>(b[0]) |
-                               (static_cast<uint32_t>(b[1]) << 8) |
+        const uint32_t magic = static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) |
                                (static_cast<uint32_t>(b[2]) << 16) |
                                (static_cast<uint32_t>(b[3]) << 24);
         constexpr uint32_t kSpirvMagic = 0x07230203u;
@@ -265,32 +264,35 @@ ShaderHandle VulkanDevice::CreateShader(const ShaderDesc& desc)
                          "[RHI][Vulkan] CreateShader('%s'): bytecode magic is 0x%08X, not SPIR-V "
                          "(0x%08X). Did you load the .dxil file instead of the .spv one? "
                          "Vulkan cannot consume DXIL.\n",
-                         desc.debug_name ? desc.debug_name : "?", magic, kSpirvMagic);
-            return { };
+                         desc.debug_name ? desc.debug_name : "?",
+                         magic,
+                         kSpirvMagic);
+            return {};
         }
     }
 
-    VkShaderModuleCreateInfo info{ };
-    info.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    VkShaderModuleCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     info.codeSize = desc.size;
     // 【codeSize 必须能被 4 整除，而且指针必须 4 字节对齐】
     // SPIR-V 是 32 位字流，所以这条约束是格式本身的。我们读文件时
     // 用的是 vector<uint8_t>，它的分配满足最大对齐 —— 但如果
     // 哪天改成"从大缓冲里切片"，这条就会变成陷阱。
-    info.pCode    = reinterpret_cast<const uint32_t*>(desc.bytecode);
+    info.pCode = reinterpret_cast<const uint32_t*>(desc.bytecode);
 
     if ((desc.size % 4) != 0)
     {
         std::fprintf(stderr,
                      "[RHI][Vulkan] CreateShader('%s'): bytecode size %zu is not a multiple of 4 "
                      "(SPIR-V is a stream of 32-bit words)\n",
-                     desc.debug_name ? desc.debug_name : "?", desc.size);
-        return { };
+                     desc.debug_name ? desc.debug_name : "?",
+                     desc.size);
+        return {};
     }
 
     VulkanShaderEntry entry;
     entry.stage = desc.stage;
-    entry.name  = desc.debug_name ? desc.debug_name : "<unnamed shader>";
+    entry.name = desc.debug_name ? desc.debug_name : "<unnamed shader>";
     // 【入口点名必须由调用方给出，不能写死 "main"】
     //
     // 这一处是我在泛化 triangle 探针时撞到的真实错误。第一版
@@ -311,18 +313,23 @@ ShaderHandle VulkanDevice::CreateShader(const ShaderDesc& desc)
     const VkResult r = vkCreateShaderModule(m_device, &info, nullptr, &entry.module);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkCreateShaderModule('%s', %s): %s\n",
-                     entry.name.c_str(), ShaderStageName(desc.stage),
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] vkCreateShaderModule('%s', %s): %s\n",
+                     entry.name.c_str(),
+                     ShaderStageName(desc.stage),
                      // VkResultName 在 vulkan_swapchain.cpp 的匿名 namespace 里，
                      // 这里只能打数字 —— 而这正说明它也该进翻译头。
                      // 记下来，不改（它只是诊断可读性，不是正确性）。
                      "failed");
         std::fprintf(stderr, "             (VkResult = %d)\n", static_cast<int>(r));
-        return { };
+        return {};
     }
 
-    std::fprintf(stderr, "[RHI][Vulkan] shader module created: %s (%s, %zu bytes)\n",
-                 entry.name.c_str(), ShaderStageName(desc.stage), desc.size);
+    std::fprintf(stderr,
+                 "[RHI][Vulkan] shader module created: %s (%s, %zu bytes)\n",
+                 entry.name.c_str(),
+                 ShaderStageName(desc.stage),
+                 desc.size);
 
     return m_shaders.Allocate(std::move(entry));
 }
@@ -369,7 +376,7 @@ PipelineLayoutHandle VulkanDevice::CreatePipelineLayout(const PipelineLayoutDesc
     const size_t slot_count = desc.sets.empty() ? 0 : static_cast<size_t>(max_set) + 1;
 
     std::vector<VkDescriptorSetLayout> set_layouts(slot_count, VK_NULL_HANDLE);
-    std::vector<bool>                  set_present(slot_count, false);
+    std::vector<bool> set_present(slot_count, false);
 
     for (const BindingSetDesc& set_desc : desc.sets)
     {
@@ -383,7 +390,8 @@ PipelineLayoutHandle VulkanDevice::CreatePipelineLayout(const PipelineLayoutDesc
             std::fprintf(stderr,
                          "[RHI][Vulkan] CreatePipelineLayout('%s'): set %u is declared twice. "
                          "The later one overwrites the earlier one's layout.\n",
-                         layout_entry.name.c_str(), set_desc.set);
+                         layout_entry.name.c_str(),
+                         set_desc.set);
         }
         set_present[slot] = true;
 
@@ -392,21 +400,29 @@ PipelineLayoutHandle VulkanDevice::CreatePipelineLayout(const PipelineLayoutDesc
 
         for (const BindingDesc& b : set_desc.bindings)
         {
-            VkDescriptorSetLayoutBinding vb{ };
+            VkDescriptorSetLayoutBinding vb{};
             // 【binding 号就是寄存器号 —— 与 D3D12 侧同一个约定】
             // 见 common.hlsli：register(tM) 对应 binding M。
-            vb.binding         = b.binding;
+            vb.binding = b.binding;
             vb.descriptorCount = (b.count == kUnboundedArray) ? 0 : b.count;
-            vb.stageFlags      = VK_SHADER_STAGE_ALL;   // 见下
+            vb.stageFlags = VK_SHADER_STAGE_ALL;  // 见下
             vb.pImmutableSamplers = nullptr;
 
             switch (b.type)
             {
-                case BindingType::UniformBuffer:  vb.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; break;
-                case BindingType::StorageBuffer:  vb.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; break;
-                case BindingType::SampledTexture: vb.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;  break;
-                case BindingType::StorageTexture: vb.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;  break;
-                case BindingType::Sampler:        vb.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;        break;
+                case BindingType::UniformBuffer:
+                    vb.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                    break;
+                case BindingType::StorageBuffer:
+                    vb.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    break;
+                case BindingType::SampledTexture:
+                    vb.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+                    break;
+                case BindingType::StorageTexture:
+                    vb.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                    break;
+                case BindingType::Sampler: vb.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; break;
                 case BindingType::CombinedTextureSampler:
                     // 【这里有一处真实的结构差异】
                     // D3D12 里"纹理+采样器"天然是两个绑定（SRV 表 + 采样器堆），
@@ -422,9 +438,12 @@ PipelineLayoutHandle VulkanDevice::CreatePipelineLayout(const PipelineLayoutDesc
                                  "[RHI][Vulkan] CombinedTextureSampler is not supported: the "
                                  "abstraction keeps texture and sampler as separate bindings "
                                  "(D3D12 cannot combine them). Use SampledTexture + Sampler.\n");
-                    vkDestroyDescriptorSetLayout(m_device, layout_entry.set_layouts.empty()
-                                                              ? VK_NULL_HANDLE : layout_entry.set_layouts[0], nullptr);
-                    return { };
+                    vkDestroyDescriptorSetLayout(m_device,
+                                                 layout_entry.set_layouts.empty()
+                                                     ? VK_NULL_HANDLE
+                                                     : layout_entry.set_layouts[0],
+                                                 nullptr);
+                    return {};
             }
 
             // 【stageFlags 用 ALL 是刻意的保守选择】
@@ -438,18 +457,20 @@ PipelineLayoutHandle VulkanDevice::CreatePipelineLayout(const PipelineLayoutDesc
             bindings.push_back(vb);
         }
 
-        VkDescriptorSetLayoutCreateInfo set_info{ };
-        set_info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        VkDescriptorSetLayoutCreateInfo set_info{};
+        set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         set_info.bindingCount = static_cast<uint32_t>(bindings.size());
-        set_info.pBindings    = bindings.empty() ? nullptr : bindings.data();
+        set_info.pBindings = bindings.empty() ? nullptr : bindings.data();
 
         VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
         const VkResult r = vkCreateDescriptorSetLayout(m_device, &set_info, nullptr, &set_layout);
         if (r != VK_SUCCESS)
         {
-            std::fprintf(stderr, "[RHI][Vulkan] vkCreateDescriptorSetLayout(set %u) failed (%d)\n",
-                         set_desc.set, static_cast<int>(r));
-            return { };
+            std::fprintf(stderr,
+                         "[RHI][Vulkan] vkCreateDescriptorSetLayout(set %u) failed (%d)\n",
+                         set_desc.set,
+                         static_cast<int>(r));
+            return {};
         }
         // 【这里曾经是 push_back —— 而那是一个与 D3D12 侧一模一样的缺陷】
         //
@@ -483,10 +504,10 @@ PipelineLayoutHandle VulkanDevice::CreatePipelineLayout(const PipelineLayoutDesc
         {
             continue;
         }
-        VkDescriptorSetLayoutCreateInfo empty_info{ };
-        empty_info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        VkDescriptorSetLayoutCreateInfo empty_info{};
+        empty_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         empty_info.bindingCount = 0;
-        empty_info.pBindings    = nullptr;
+        empty_info.pBindings = nullptr;
         vkCreateDescriptorSetLayout(m_device, &empty_info, nullptr, &set_layouts[i]);
     }
 
@@ -513,11 +534,25 @@ PipelineLayoutHandle VulkanDevice::CreatePipelineLayout(const PipelineLayoutDesc
         {
             continue;
         }
-        VkPushConstantRange range{ };
+        VkPushConstantRange range{};
+        // 【VK_SHADER_STAGE_ALL 是有意的宽，不是偷懒】
+        // 抽象层的 PushConstantRange 里**没有 stage 字段** ——
+        // 调用方只说"这 64 字节是每 draw 变化的常量"，不说它给谁用。
+        // 于是两个选择：
+        //   a) 在抽象层加一个 stage 字段 —— 把 Vulkan 的概念推给所有后端，
+        //      而 D3D12 的 root constants 根本没有这个概念（那边按
+        //      b 寄存器可见性决定，不按阶段）
+        //   b) 布局声明成 ALL，写入时也用 ALL
+        // 选 b。代价是着色器编译器的可见性检查会宽松一些（一段声明给
+        // 顶点用的常量若被像素着色器读到，不会在这里被拦），
+        // 收益是抽象层不引入一个只有一个后端需要的字段。
+        // **这正是"抽象层取两个 API 的并集"的反面用法：这里取的是交集。**
         range.stageFlags = VK_SHADER_STAGE_ALL;
-        range.offset     = push_offset;
-        range.size       = pc.size;
+        range.offset = push_offset;
+        range.size = pc.size;
         push_ranges.push_back(range);
+        // 并集：SetPushConstants 一次写完整段，所以只需要一个掩码
+        layout_entry.push_constant_stages |= range.stageFlags;
         push_offset += pc.size;
     }
     layout_entry.push_constant_size = push_offset;
@@ -530,31 +565,39 @@ PipelineLayoutHandle VulkanDevice::CreatePipelineLayout(const PipelineLayoutDesc
         std::fprintf(stderr,
                      "[RHI][Vulkan] CreatePipelineLayout('%s'): %u bytes of push constants exceeds "
                      "the device limit (%u).\n",
-                     layout_entry.name.c_str(), push_offset, m_caps.max_push_constant_size);
-        return { };
+                     layout_entry.name.c_str(),
+                     push_offset,
+                     m_caps.max_push_constant_size);
+        return {};
     }
 
     // ── ③ VkPipelineLayout ───────────────────────────────────────
-    VkPipelineLayoutCreateInfo layout_info{ };
-    layout_info.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layout_info.setLayoutCount         = static_cast<uint32_t>(set_layouts.size());
-    layout_info.pSetLayouts            = set_layouts.empty() ? nullptr : set_layouts.data();
+    VkPipelineLayoutCreateInfo layout_info{};
+    layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layout_info.setLayoutCount = static_cast<uint32_t>(set_layouts.size());
+    layout_info.pSetLayouts = set_layouts.empty() ? nullptr : set_layouts.data();
     layout_info.pushConstantRangeCount = static_cast<uint32_t>(push_ranges.size());
-    layout_info.pPushConstantRanges    = push_ranges.empty() ? nullptr : push_ranges.data();
+    layout_info.pPushConstantRanges = push_ranges.empty() ? nullptr : push_ranges.data();
 
-    const VkResult r = vkCreatePipelineLayout(m_device, &layout_info, nullptr, &layout_entry.layout);
+    const VkResult r =
+        vkCreatePipelineLayout(m_device, &layout_info, nullptr, &layout_entry.layout);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkCreatePipelineLayout('%s') failed (%d)\n",
-                     layout_entry.name.c_str(), static_cast<int>(r));
-        return { };
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] vkCreatePipelineLayout('%s') failed (%d)\n",
+                     layout_entry.name.c_str(),
+                     static_cast<int>(r));
+        return {};
     }
 
     std::fprintf(stderr,
                  "[RHI][Vulkan] pipeline layout created: '%s' -- %zu set(s) (max set %u), "
                  "%zu push constant range(s), %u bytes\n",
-                 layout_entry.name.c_str(), desc.sets.size(),
-                 desc.sets.empty() ? 0u : max_set, push_ranges.size(), push_offset);
+                 layout_entry.name.c_str(),
+                 desc.sets.size(),
+                 desc.sets.empty() ? 0u : max_set,
+                 push_ranges.size(),
+                 push_offset);
 
     return m_pipeline_layouts.Allocate(std::move(layout_entry));
 }
@@ -592,21 +635,21 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
     if (!desc.IsValid())
     {
         std::fprintf(stderr, "[RHI][Vulkan] CreateRenderPipeline: desc is not valid\n");
-        return { };
+        return {};
     }
 
     const VulkanPipelineLayoutEntry* layout = m_pipeline_layouts.Get(desc.layout);
     if (layout == nullptr)
     {
         std::fprintf(stderr, "[RHI][Vulkan] CreateRenderPipeline: invalid layout handle\n");
-        return { };
+        return {};
     }
     const VulkanShaderEntry* vs = m_shaders.Get(desc.vs);
     const VulkanShaderEntry* ps = m_shaders.Get(desc.ps);
     if (vs == nullptr || ps == nullptr)
     {
         std::fprintf(stderr, "[RHI][Vulkan] CreateRenderPipeline: invalid shader handle\n");
-        return { };
+        return {};
     }
 
     // ── PSO 缓存查询（与 D3D12 侧同构）───────────────────────────
@@ -631,7 +674,8 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
             if (m_pipelines.Matches(it->second))
             {
                 ++m_pipeline_stats.cache_hit_count;
-                std::fprintf(stderr, "[RHI][Vulkan] pipeline cache HIT for '%s'\n",
+                std::fprintf(stderr,
+                             "[RHI][Vulkan] pipeline cache HIT for '%s'\n",
                              desc.debug_name ? desc.debug_name : "?");
                 return it->second;
             }
@@ -647,22 +691,23 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
         std::fprintf(stderr,
                      "[RHI][Vulkan] CreateRenderPipeline: shader stages are wrong "
                      "(vs=%s ps=%s). Expected Vertex + Pixel.\n",
-                     ShaderStageName(vs->stage), ShaderStageName(ps->stage));
-        return { };
+                     ShaderStageName(vs->stage),
+                     ShaderStageName(ps->stage));
+        return {};
     }
 
     // ── ① 可编程阶段 ─────────────────────────────────────────────
-    VkPipelineShaderStageCreateInfo stages[2]{ };
-    stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage  = VK_SHADER_STAGE_VERTEX_BIT;
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vs->module;
     // 【用着色器自带的入口名，不写死 "main"】见 CreateShader 里的说明。
-    stages[0].pName  = vs->entry_point.c_str();
+    stages[0].pName = vs->entry_point.c_str();
 
-    stages[1].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = ps->module;
-    stages[1].pName  = ps->entry_point.c_str();
+    stages[1].pName = ps->entry_point.c_str();
 
     // ── ② 顶点输入 ───────────────────────────────────────────────
     //
@@ -671,7 +716,7 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
     // 那时 stride = 0 且 attributes 为空 —— Vulkan 允许
     // vertexBindingDescriptionCount = 0，而且此时
     // pVertexBindingDescriptions 必须为 nullptr（不是指向空数组）。
-    std::vector<VkVertexInputBindingDescription>   vertex_bindings;
+    std::vector<VkVertexInputBindingDescription> vertex_bindings;
     std::vector<VkVertexInputAttributeDescription> vertex_attributes;
 
     if (desc.vertex_layout.stride > 0 && !desc.vertex_layout.attributes.empty())
@@ -686,19 +731,20 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
                          "VkVertexInputAttributeDescription::location as the only key, so "
                          "duplicates are a validation error -- and the shader's other inputs "
                          "would have nothing bound to them.\n",
-                         desc.debug_name ? desc.debug_name : "?", why);
-            return { };
+                         desc.debug_name ? desc.debug_name : "?",
+                         why);
+            return {};
         }
 
-        VkVertexInputBindingDescription binding{ };
-        binding.binding   = 0;
-        binding.stride    = desc.vertex_layout.stride;
+        VkVertexInputBindingDescription binding{};
+        binding.binding = 0;
+        binding.stride = desc.vertex_layout.stride;
         binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
         vertex_bindings.push_back(binding);
 
         for (const VertexAttribute& a : desc.vertex_layout.attributes)
         {
-            VkVertexInputAttributeDescription attr{ };
+            VkVertexInputAttributeDescription attr{};
             // 【location 与 semantic_index 是两件事 —— 这里只用到 location】
             // 见 d3d12_pipeline.cpp 里那处修正：D3D12 的 INPUT_ELEMENT_DESC
             // 需要**两个**字段（SemanticName + SemanticIndex），
@@ -709,28 +755,31 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
             // 我们保留了 D3D12 需要而 Vulkan 不需要的字段。
             // 代价是 Vulkan 后端忽略它；收益是接口不必猜后端。
             attr.location = a.location;
-            attr.binding  = 0;
-            attr.format   = ToVkFormat(a.format);
-            attr.offset   = a.offset;
+            attr.binding = 0;
+            attr.format = ToVkFormat(a.format);
+            attr.offset = a.offset;
 
             if (attr.format == VK_FORMAT_UNDEFINED)
             {
                 std::fprintf(stderr,
                              "[RHI][Vulkan] CreateRenderPipeline: vertex attribute at location %u "
                              "('%s') has no VkFormat mapping\n",
-                             a.location, a.semantic ? a.semantic : "?");
-                return { };
+                             a.location,
+                             a.semantic ? a.semantic : "?");
+                return {};
             }
             vertex_attributes.push_back(attr);
         }
     }
 
-    VkPipelineVertexInputStateCreateInfo vertex_input{ };
-    vertex_input.sType                           = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertex_input.vertexBindingDescriptionCount   = static_cast<uint32_t>(vertex_bindings.size());
-    vertex_input.pVertexBindingDescriptions      = vertex_bindings.empty() ? nullptr : vertex_bindings.data();
+    VkPipelineVertexInputStateCreateInfo vertex_input{};
+    vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vertex_input.vertexBindingDescriptionCount = static_cast<uint32_t>(vertex_bindings.size());
+    vertex_input.pVertexBindingDescriptions =
+        vertex_bindings.empty() ? nullptr : vertex_bindings.data();
     vertex_input.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertex_attributes.size());
-    vertex_input.pVertexAttributeDescriptions    = vertex_attributes.empty() ? nullptr : vertex_attributes.data();
+    vertex_input.pVertexAttributeDescriptions =
+        vertex_attributes.empty() ? nullptr : vertex_attributes.data();
 
     // ── ③ 输入装配 ───────────────────────────────────────────────
     //
@@ -743,8 +792,8 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
     // 所以这里同样写死 TRIANGLELIST，保持一致 ——
     // **两个后端一致地缺失同一个能力，好过各自补一半。**
     // 加拓扑支持时两个后端要一起改（那是 M6 的事）。
-    VkPipelineInputAssemblyStateCreateInfo input_assembly{ };
-    input_assembly.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    VkPipelineInputAssemblyStateCreateInfo input_assembly{};
+    input_assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     input_assembly.primitiveRestartEnable = VK_FALSE;
 
@@ -761,49 +810,50 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
     //   Vulkan 的 viewport 可以烘进 PSO（静态）或标为动态
     // 我们选动态 —— 与 D3D12 侧同一个模型，于是两个后端的
     // "viewport 从哪来"答案是同一个。
-    VkPipelineViewportStateCreateInfo viewport_state{ };
-    viewport_state.sType         = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    VkPipelineViewportStateCreateInfo viewport_state{};
+    viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
     viewport_state.viewportCount = 1;
-    viewport_state.scissorCount  = 1;
+    viewport_state.scissorCount = 1;
     // pViewports / pScissors 留空 —— 因为是动态的
 
-    VkDynamicState dynamic_states[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-    VkPipelineDynamicStateCreateInfo dynamic_state{ };
-    dynamic_state.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    VkDynamicState dynamic_states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic_state{};
+    dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dynamic_state.dynamicStateCount = 2;
-    dynamic_state.pDynamicStates    = dynamic_states;
+    dynamic_state.pDynamicStates = dynamic_states;
 
     // ── ⑤ 光栅化 ─────────────────────────────────────────────────
-    VkPipelineRasterizationStateCreateInfo raster{ };
-    raster.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    raster.depthClampEnable        = VK_FALSE;
+    VkPipelineRasterizationStateCreateInfo raster{};
+    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    raster.depthClampEnable = VK_FALSE;
     raster.rasterizerDiscardEnable = VK_FALSE;
-    raster.polygonMode             = ToVkPolygonMode(desc.raster.fill_mode);
-    raster.cullMode                = ToVkCullMode(desc.raster.cull_mode);
-    raster.frontFace               = ToVkFrontFace(desc.raster.front_face);
+    raster.polygonMode = ToVkPolygonMode(desc.raster.fill_mode);
+    raster.cullMode = ToVkCullMode(desc.raster.cull_mode);
+    raster.frontFace = ToVkFrontFace(desc.raster.front_face);
     // 【depthBiasEnable 必须显式设】Vulkan 的深度偏移是**可选特性**，
     // 而深度偏移参数只在 enable 为真时生效。D3D12 那边只要
     // DepthBias 非零就生效 —— 又一处"零值不是默认值"的差异。
-    raster.depthBiasEnable         = (desc.raster.depth_bias != 0 ||
-                                      desc.raster.slope_scaled_depth_bias != 0.0f ||
-                                      desc.raster.depth_bias_clamp != 0.0f)
-                                   ? VK_TRUE : VK_FALSE;
+    raster.depthBiasEnable =
+        (desc.raster.depth_bias != 0 || desc.raster.slope_scaled_depth_bias != 0.0f ||
+         desc.raster.depth_bias_clamp != 0.0f)
+            ? VK_TRUE
+            : VK_FALSE;
     raster.depthBiasConstantFactor = static_cast<float>(desc.raster.depth_bias);
-    raster.depthBiasClamp          = desc.raster.depth_bias_clamp;
-    raster.depthBiasSlopeFactor    = desc.raster.slope_scaled_depth_bias;
+    raster.depthBiasClamp = desc.raster.depth_bias_clamp;
+    raster.depthBiasSlopeFactor = desc.raster.slope_scaled_depth_bias;
     // lineWidth 只能为 1.0，除非开 wideLines 特性。
     // 填其它值在没开特性时是校验层错误。
-    raster.lineWidth               = 1.0f;
+    raster.lineWidth = 1.0f;
 
     // ── ⑥ 多重采样 ───────────────────────────────────────────────
-    VkPipelineMultisampleStateCreateInfo multisample{ };
-    multisample.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    VkPipelineMultisampleStateCreateInfo multisample{};
+    multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    multisample.sampleShadingEnable  = VK_FALSE;
-    multisample.minSampleShading     = 1.0f;
-    multisample.pSampleMask          = nullptr;
+    multisample.sampleShadingEnable = VK_FALSE;
+    multisample.minSampleShading = 1.0f;
+    multisample.pSampleMask = nullptr;
     multisample.alphaToCoverageEnable = VK_FALSE;
-    multisample.alphaToOneEnable      = VK_FALSE;
+    multisample.alphaToOneEnable = VK_FALSE;
     // 【sample_count 字段被忽略了】抽象层有 desc.sample_count，
     // 而目前两个后端都只支持 1（D3D12 侧的 SampleDesc 也是写死 1）。
     // 写清楚这个局限，而不是假装支持。
@@ -811,25 +861,28 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
     {
         std::fprintf(stderr,
                      "[RHI][Vulkan] CreateRenderPipeline: sample_count=%u requested but only 1 "
-                     "(no MSAA) is implemented; the value is ignored.\n", desc.sample_count);
+                     "(no MSAA) is implemented; the value is ignored.\n",
+                     desc.sample_count);
     }
 
     // ── ⑦ 深度/模板 ──────────────────────────────────────────────
-    VkPipelineDepthStencilStateCreateInfo depth_stencil{ };
-    depth_stencil.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    VkPipelineDepthStencilStateCreateInfo depth_stencil{};
+    depth_stencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     // 【这些字段的默认值陷阱】VkPipelineDepthStencilStateCreateInfo 的
     // 零初始化会把 depthCompareOp 设成 VK_COMPARE_OP_NEVER（值 0）——
     // 那是"永远不通过"，与"不测深度"的表现**看起来一样**（什么都画不出来
     // 或者什么都通过，取决于你怎么读），但原因完全不同。
     // 所以下面每个字段都显式赋值。
     const bool has_depth = (desc.depth_format != TextureFormat::Unknown);
-    depth_stencil.depthTestEnable  = (has_depth && desc.depth_stencil.depth_test_enable)  ? VK_TRUE : VK_FALSE;
-    depth_stencil.depthWriteEnable = (has_depth && desc.depth_stencil.depth_write_enable) ? VK_TRUE : VK_FALSE;
-    depth_stencil.depthCompareOp   = has_depth ? ToVkCompareOp(desc.depth_stencil.depth_compare)
-                                               : VK_COMPARE_OP_ALWAYS;
+    depth_stencil.depthTestEnable =
+        (has_depth && desc.depth_stencil.depth_test_enable) ? VK_TRUE : VK_FALSE;
+    depth_stencil.depthWriteEnable =
+        (has_depth && desc.depth_stencil.depth_write_enable) ? VK_TRUE : VK_FALSE;
+    depth_stencil.depthCompareOp =
+        has_depth ? ToVkCompareOp(desc.depth_stencil.depth_compare) : VK_COMPARE_OP_ALWAYS;
     depth_stencil.depthBoundsTestEnable = VK_FALSE;
-    depth_stencil.minDepthBounds        = 0.0f;
-    depth_stencil.maxDepthBounds        = 1.0f;
+    depth_stencil.minDepthBounds = 0.0f;
+    depth_stencil.maxDepthBounds = 1.0f;
     // 【模板测试目前不支持】抽象层有 stencil_enable 字段，但我们
     // 两个后端都没实现它。明确报出来而不是静默忽略。
     if (desc.depth_stencil.stencil_enable)
@@ -845,26 +898,26 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
     blend_attachments.reserve(desc.color_count);
     for (uint32_t i = 0; i < desc.color_count && i < 8; ++i)
     {
-        VkPipelineColorBlendAttachmentState bs{ };
-        bs.blendEnable         = desc.blend[i].enable ? VK_TRUE : VK_FALSE;
+        VkPipelineColorBlendAttachmentState bs{};
+        bs.blendEnable = desc.blend[i].enable ? VK_TRUE : VK_FALSE;
         bs.srcColorBlendFactor = ToVkBlendFactor(desc.blend[i].src_color);
         bs.dstColorBlendFactor = ToVkBlendFactor(desc.blend[i].dst_color);
-        bs.colorBlendOp        = ToVkBlendOp(desc.blend[i].color_op);
+        bs.colorBlendOp = ToVkBlendOp(desc.blend[i].color_op);
         bs.srcAlphaBlendFactor = ToVkBlendFactor(desc.blend[i].src_alpha);
         bs.dstAlphaBlendFactor = ToVkBlendFactor(desc.blend[i].dst_alpha);
-        bs.alphaBlendOp        = ToVkBlendOp(desc.blend[i].alpha_op);
+        bs.alphaBlendOp = ToVkBlendOp(desc.blend[i].alpha_op);
         // 【write_mask 必须显式给出】零初始化会让它变成"不写任何通道" ——
         // 表现是完全黑屏，而没有任何报错。抽象层的 write_mask 默认 0x0F。
-        bs.colorWriteMask      = desc.blend[i].write_mask;
+        bs.colorWriteMask = desc.blend[i].write_mask;
         blend_attachments.push_back(bs);
     }
 
-    VkPipelineColorBlendStateCreateInfo color_blend{ };
-    color_blend.sType           = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    color_blend.logicOpEnable   = VK_FALSE;
-    color_blend.logicOp         = VK_LOGIC_OP_COPY;
+    VkPipelineColorBlendStateCreateInfo color_blend{};
+    color_blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    color_blend.logicOpEnable = VK_FALSE;
+    color_blend.logicOp = VK_LOGIC_OP_COPY;
     color_blend.attachmentCount = static_cast<uint32_t>(blend_attachments.size());
-    color_blend.pAttachments    = blend_attachments.empty() ? nullptr : blend_attachments.data();
+    color_blend.pAttachments = blend_attachments.empty() ? nullptr : blend_attachments.data();
 
     // ── ⑨ dynamic rendering 的格式声明 ───────────────────────────
     //
@@ -883,35 +936,35 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
         color_formats.push_back(ToVkFormat(desc.color_formats[i]));
     }
 
-    VkPipelineRenderingCreateInfo rendering_info{ };
-    rendering_info.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-    rendering_info.colorAttachmentCount    = static_cast<uint32_t>(color_formats.size());
+    VkPipelineRenderingCreateInfo rendering_info{};
+    rendering_info.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    rendering_info.colorAttachmentCount = static_cast<uint32_t>(color_formats.size());
     rendering_info.pColorAttachmentFormats = color_formats.empty() ? nullptr : color_formats.data();
-    rendering_info.depthAttachmentFormat   = has_depth ? ToVkFormat(desc.depth_format)
-                                                       : VK_FORMAT_UNDEFINED;
+    rendering_info.depthAttachmentFormat =
+        has_depth ? ToVkFormat(desc.depth_format) : VK_FORMAT_UNDEFINED;
     rendering_info.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
 
     // ── ⑩ 组装 ───────────────────────────────────────────────────
-    VkGraphicsPipelineCreateInfo pipeline_info{ };
-    pipeline_info.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    VkGraphicsPipelineCreateInfo pipeline_info{};
+    pipeline_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     // pNext 挂上 dynamic rendering 的格式声明
-    pipeline_info.pNext               = &rendering_info;
-    pipeline_info.stageCount          = 2;
-    pipeline_info.pStages             = stages;
-    pipeline_info.pVertexInputState   = &vertex_input;
+    pipeline_info.pNext = &rendering_info;
+    pipeline_info.stageCount = 2;
+    pipeline_info.pStages = stages;
+    pipeline_info.pVertexInputState = &vertex_input;
     pipeline_info.pInputAssemblyState = &input_assembly;
-    pipeline_info.pViewportState      = &viewport_state;
+    pipeline_info.pViewportState = &viewport_state;
     pipeline_info.pRasterizationState = &raster;
-    pipeline_info.pMultisampleState   = &multisample;
-    pipeline_info.pDepthStencilState  = &depth_stencil;
-    pipeline_info.pColorBlendState    = &color_blend;
-    pipeline_info.pDynamicState       = &dynamic_state;
+    pipeline_info.pMultisampleState = &multisample;
+    pipeline_info.pDepthStencilState = &depth_stencil;
+    pipeline_info.pColorBlendState = &color_blend;
+    pipeline_info.pDynamicState = &dynamic_state;
     // 【Vulkan 的 PSO 内嵌 layout —— 见函数头的说明】
-    pipeline_info.layout              = layout->layout;
-    pipeline_info.renderPass          = VK_NULL_HANDLE;   // dynamic rendering 不用它
-    pipeline_info.subpass             = 0;
-    pipeline_info.basePipelineHandle  = VK_NULL_HANDLE;
-    pipeline_info.basePipelineIndex   = -1;
+    pipeline_info.layout = layout->layout;
+    pipeline_info.renderPass = VK_NULL_HANDLE;  // dynamic rendering 不用它
+    pipeline_info.subpass = 0;
+    pipeline_info.basePipelineHandle = VK_NULL_HANDLE;
+    pipeline_info.basePipelineIndex = -1;
 
     VulkanPipelineEntry entry;
     entry.name = desc.debug_name ? desc.debug_name : "<unnamed pipeline>";
@@ -921,8 +974,8 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
     // 可能 100ms+），所以它的耗时是一等 KPI。与 D3D12 侧同一个理由。
     const auto create_start = std::chrono::steady_clock::now();
 
-    const VkResult r = vkCreateGraphicsPipelines(m_device, VK_NULL_HANDLE, 1, &pipeline_info,
-                                                 nullptr, &entry.pipeline);
+    const VkResult r = vkCreateGraphicsPipelines(
+        m_device, VK_NULL_HANDLE, 1, &pipeline_info, nullptr, &entry.pipeline);
     if (r != VK_SUCCESS)
     {
         std::fprintf(stderr,
@@ -930,8 +983,9 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
                      "Common causes: a format has no VkFormat mapping, the layout has a binding "
                      "the shader does not declare, or a required feature was not enabled at "
                      "device creation.\n",
-                     entry.name.c_str(), static_cast<int>(r));
-        return { };
+                     entry.name.c_str(),
+                     static_cast<int>(r));
+        return {};
     }
 
     const auto create_end = std::chrono::steady_clock::now();
@@ -948,11 +1002,15 @@ PipelineHandle VulkanDevice::CreateRenderPipeline(const RenderPipelineDesc& desc
         std::fprintf(stderr,
                      "[RHI][Vulkan] PSO '%s' took %llu ms to create (>= 20 ms). "
                      "PSO creation is the usual cause of first-frame hitches.\n",
-                     entry.name.c_str(), static_cast<unsigned long long>(elapsed_ms));
+                     entry.name.c_str(),
+                     static_cast<unsigned long long>(elapsed_ms));
     }
 
-    std::fprintf(stderr, "[RHI][Vulkan] pipeline created: %s (%u color target(s), depth=%s, %llu ms)\n",
-                 entry.name.c_str(), desc.color_count, has_depth ? "yes" : "no",
+    std::fprintf(stderr,
+                 "[RHI][Vulkan] pipeline created: %s (%u color target(s), depth=%s, %llu ms)\n",
+                 entry.name.c_str(),
+                 desc.color_count,
+                 has_depth ? "yes" : "no",
                  static_cast<unsigned long long>(elapsed_ms));
 
     // 【登记进缓存 —— 顺序不能反】
@@ -1002,7 +1060,8 @@ void VulkanDevice::Destroy(ShaderHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][Vulkan] Destroy(shader): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
         return;
     }
@@ -1027,7 +1086,8 @@ void VulkanDevice::Destroy(PipelineHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][Vulkan] Destroy(pipeline): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
         return;
     }
@@ -1054,7 +1114,8 @@ void VulkanDevice::Destroy(PipelineLayoutHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][Vulkan] Destroy(pipeline layout): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
         return;
     }
@@ -1077,4 +1138,4 @@ void VulkanDevice::Destroy(PipelineLayoutHandle handle)
     }
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

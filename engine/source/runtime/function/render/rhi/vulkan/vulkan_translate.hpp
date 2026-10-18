@@ -41,11 +41,11 @@ namespace Daedalus::RHI
 // 压力大时花屏。所以这张表值得逐行核对，而不是抄一份。
 struct StateMapping
 {
-    VkImageLayout         layout;
-    VkPipelineStageFlags  src_stage;
-    VkAccessFlags         src_access;
-    VkPipelineStageFlags  dst_stage;
-    VkAccessFlags         dst_access;
+    VkImageLayout layout;
+    VkPipelineStageFlags src_stage;
+    VkAccessFlags src_access;
+    VkPipelineStageFlags dst_stage;
+    VkAccessFlags dst_access;
 };
 
 // 定义在 vulkan_swapchain.cpp（那里有完整的逐项说明）
@@ -102,12 +102,12 @@ ResourceState ToResourceState(VkImageLayout layout);
 //               VUID-VkSamplerCreateInfo-maxLod-01973。
 //
 // 拆开之后每一张表都只有几行，可以逐张 review。
-VkFilter             ToVkFilter(SamplerDesc::Filter filter);
-VkSamplerMipmapMode  ToVkMipmapMode(SamplerDesc::Filter filter);
+VkFilter ToVkFilter(SamplerDesc::Filter filter);
+VkSamplerMipmapMode ToVkMipmapMode(SamplerDesc::Filter filter);
 VkSamplerAddressMode ToVkAddressMode(SamplerDesc::AddressMode mode);
-VkCompareOp          ToVkCompareOpForSampler(SamplerDesc::CompareOp op);
+VkCompareOp ToVkCompareOpForSampler(SamplerDesc::CompareOp op);
 
 // 这个采样器是不是"阴影采样器"（要开 compareEnable）。
 bool IsCompareSampler(SamplerDesc::CompareOp op);
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

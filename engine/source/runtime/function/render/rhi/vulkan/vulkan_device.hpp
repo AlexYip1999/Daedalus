@@ -42,8 +42,14 @@ public:
     // 与 Device::Create 的约定一致：上层拿 nullptr 判断失败）。
     static Device* CreateInstance(const DeviceDesc& desc);
 
-    BackendApi        GetBackendApi() const override { return BackendApi::Vulkan; }
-    const DeviceCaps& GetCaps()       const override { return m_caps; }
+    BackendApi GetBackendApi() const override
+    {
+        return BackendApi::Vulkan;
+    }
+    const DeviceCaps& GetCaps() const override
+    {
+        return m_caps;
+    }
 
     // ── 初始化：按 Vulkan 的规定顺序分步 ─────────────────────────
     //
@@ -97,49 +103,49 @@ public:
     void NotCreatedYet(const char* what) const;
 
     uint32_t GetFrameIndex() const override;
-    void     BeginFrame() override;
-    void     EndFrame() override;
-    void     WaitIdle() override;
+    void BeginFrame() override;
+    void EndFrame() override;
+    void WaitIdle() override;
 
     SwapChainHandle CreateSwapChain(const SwapChainDesc& desc) override;
-    void            DestroySwapChain(SwapChainHandle handle) override;
-    void            ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height) override;
-    TextureHandle   GetCurrentBackBuffer(SwapChainHandle handle) override;
+    void DestroySwapChain(SwapChainHandle handle) override;
+    void ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height) override;
+    TextureHandle GetCurrentBackBuffer(SwapChainHandle handle) override;
 
-    BufferHandle         CreateBuffer(const BufferDesc& desc) override;
-    TextureHandle        CreateTexture(const TextureDesc& desc) override;
-    ShaderHandle         CreateShader(const ShaderDesc& desc) override;
+    BufferHandle CreateBuffer(const BufferDesc& desc) override;
+    TextureHandle CreateTexture(const TextureDesc& desc) override;
+    ShaderHandle CreateShader(const ShaderDesc& desc) override;
     PipelineLayoutHandle CreatePipelineLayout(const PipelineLayoutDesc& desc) override;
-    PipelineHandle       CreateRenderPipeline(const RenderPipelineDesc& desc) override;
-    BindGroupHandle      CreateBindGroup(const BindGroupDesc& desc) override;
-    FenceHandle          CreateFence(uint64_t initial_value) override;
+    PipelineHandle CreateRenderPipeline(const RenderPipelineDesc& desc) override;
+    BindGroupHandle CreateBindGroup(const BindGroupDesc& desc) override;
+    FenceHandle CreateFence(uint64_t initial_value) override;
 
-    BufferInfo  GetBufferInfo(BufferHandle handle) const override;
+    BufferInfo GetBufferInfo(BufferHandle handle) const override;
     TextureInfo GetTextureInfo(TextureHandle handle) const override;
-    void        SetResourceState(TextureHandle handle, ResourceState state) override;
+    void SetResourceState(TextureHandle handle, ResourceState state) override;
 
     TextureCopyRequirements QueryTextureCopyRequirements(const TextureCopy& region) const override;
 
     MappedBuffer MapBuffer(BufferHandle handle) override;
-    void         UnmapBuffer(BufferHandle handle) override;
+    void UnmapBuffer(BufferHandle handle) override;
 
-    void Destroy(BufferHandle handle)         override;
-    void Destroy(TextureHandle handle)        override;
-    void Destroy(SamplerHandle handle)        override;
-    void Destroy(ShaderHandle handle)         override;
-    void Destroy(PipelineHandle handle)       override;
+    void Destroy(BufferHandle handle) override;
+    void Destroy(TextureHandle handle) override;
+    void Destroy(SamplerHandle handle) override;
+    void Destroy(ShaderHandle handle) override;
+    void Destroy(PipelineHandle handle) override;
     void Destroy(PipelineLayoutHandle handle) override;
-    void Destroy(BindGroupHandle handle)      override;
-    void Destroy(FenceHandle handle)          override;
+    void Destroy(BindGroupHandle handle) override;
+    void Destroy(FenceHandle handle) override;
 
     CommandList* GetCommandList(QueueType type) override;
 
-    MemoryStats     GetMemoryStats() const override;
-    PipelineStats   GetPipelineStats() const override;
+    MemoryStats GetMemoryStats() const override;
+    PipelineStats GetPipelineStats() const override;
     TransitionStats GetTransitionStats() const override;
 
-    void SetObjectName(BufferHandle handle,   const char* name) override;
-    void SetObjectName(TextureHandle handle,  const char* name) override;
+    void SetObjectName(BufferHandle handle, const char* name) override;
+    void SetObjectName(TextureHandle handle, const char* name) override;
     void SetObjectName(PipelineHandle handle, const char* name) override;
 
     // CreateSampler 有实现（它只登记 desc，不需要 GPU 对象）——
@@ -212,20 +218,20 @@ private:
     // 与其把那个例外再放宽一次，不如让记账成真。
     struct OneTimeCommands
     {
-        VkCommandBuffer cmd { VK_NULL_HANDLE };
-        bool            ok  { false };
+        VkCommandBuffer cmd{VK_NULL_HANDLE};
+        bool ok{false};
     };
 
-    bool            EnsureOneTimeResources();
+    bool EnsureOneTimeResources();
     OneTimeCommands BeginOneTime();
-    bool            EndOneTime(OneTimeCommands batch, const char* what);
+    bool EndOneTime(OneTimeCommands batch, const char* what);
 
-    VkCommandPool m_one_time_pool  { VK_NULL_HANDLE };
-    VkFence       m_one_time_fence { VK_NULL_HANDLE };
+    VkCommandPool m_one_time_pool{VK_NULL_HANDLE};
+    VkFence m_one_time_fence{VK_NULL_HANDLE};
 
     // 经 staging 把数据搬进 device-local 缓冲。失败返回 false 并报出原因。
-    bool UploadBufferViaStaging(VkBuffer dst, uint64_t dst_offset,
-                                const void* data, uint64_t size, const char* name);
+    bool UploadBufferViaStaging(
+        VkBuffer dst, uint64_t dst_offset, const void* data, uint64_t size, const char* name);
 
     // 用一次性的提交把一张图像从 from 转到 to。
     //
@@ -240,8 +246,11 @@ private:
     // 而**标错会被校验层直接拒绝**（VUID-VkImageMemoryBarrier-image-02902）。
     // 曾经想"两个都标"来回避这个参数 —— 那是错的：对颜色图像
     // 多标 DEPTH 同样非法。所以只能由调用者给。
-    bool TransitionImageOneTime(VkImage image, VkImageLayout from, VkImageLayout to,
-                                VkImageAspectFlags aspect, const char* name);
+    bool TransitionImageOneTime(VkImage image,
+                                VkImageLayout from,
+                                VkImageLayout to,
+                                VkImageAspectFlags aspect,
+                                const char* name);
 
     // 【前向声明：第三次踩同一个坑了】
     // TextureMapEntry 的**定义**在这个头文件的更下面（它依赖
@@ -268,14 +277,14 @@ private:
 
     struct ResolvedImage
     {
-        VkImage     image  { VK_NULL_HANDLE };
-        VkImageView view   { VK_NULL_HANDLE };
-        VkImageLayout layout { VK_IMAGE_LAYOUT_UNDEFINED };
-        uint32_t    swap_chain_index { 0xFFFFFFFFu };
-        uint32_t    image_index      { 0xFFFFFFFFu };
-        uint32_t    width  { 0 };
-        uint32_t    height { 0 };
-        bool        is_back_buffer { false };
+        VkImage image{VK_NULL_HANDLE};
+        VkImageView view{VK_NULL_HANDLE};
+        VkImageLayout layout{VK_IMAGE_LAYOUT_UNDEFINED};
+        uint32_t swap_chain_index{0xFFFFFFFFu};
+        uint32_t image_index{0xFFFFFFFFu};
+        uint32_t width{0};
+        uint32_t height{0};
+        bool is_back_buffer{false};
     };
     bool ResolveImage(TextureHandle handle, ResolvedImage& out) const;
 
@@ -306,8 +315,8 @@ private:
     bool CreateFrameSlots();
     void DestroyFrameSlots();
 
-    VkInstance               m_instance        { VK_NULL_HANDLE };
-    VkDebugUtilsMessengerEXT m_debug_messenger { VK_NULL_HANDLE };
+    VkInstance m_instance{VK_NULL_HANDLE};
+    VkDebugUtilsMessengerEXT m_debug_messenger{VK_NULL_HANDLE};
 
     // vkSetDebugUtilsObjectNameEXT 的函数指针。
     //
@@ -322,17 +331,17 @@ private:
     // 这个模式（加载扩展函数指针并保存）是 Vulkan 里最常见的样板，
     // 而它容易出错的地方恰好是"忘记判空"。所以这里把判空的责任
     // 收进 setter，调用点只负责调。
-    PFN_vkSetDebugUtilsObjectNameEXT m_set_object_name_fn { nullptr };
-    VkPhysicalDevice         m_physical_device { VK_NULL_HANDLE };
-    VkDevice                 m_device          { VK_NULL_HANDLE };
-    VkQueue                  m_graphics_queue  { VK_NULL_HANDLE };
-    uint32_t                 m_graphics_family { 0 };
+    PFN_vkSetDebugUtilsObjectNameEXT m_set_object_name_fn{nullptr};
+    VkPhysicalDevice m_physical_device{VK_NULL_HANDLE};
+    VkDevice m_device{VK_NULL_HANDLE};
+    VkQueue m_graphics_queue{VK_NULL_HANDLE};
+    uint32_t m_graphics_family{0};
     // 呈现队列族。**Vulkan 不保证呈现与图形是同一个族** ——
     // 有的设备把它们分开（尤其在某些 Linux 驱动上）。
     // 单队列阶段我们假设相同，但显式查一次并在不同时报出来 ——
     // 那是一个真实的平台差异，不该靠"碰巧相同"。
-    uint32_t                 m_present_family  { 0 };
-    bool                     m_has_present_family { false };
+    uint32_t m_present_family{0};
+    bool m_has_present_family{false};
 
     // ── 交换链 ───────────────────────────────────────────────────
     //
@@ -348,19 +357,19 @@ private:
     // 交换链只留它自己独有的东西。见 TextureMapEntry 的说明。
     struct SwapChainImage
     {
-        VkImage     image { VK_NULL_HANDLE };   // 由交换链拥有，不要销毁
-        VkImageView view  { VK_NULL_HANDLE };   // 我们创建，要销毁
-        TextureHandle handle { };               // RHI 句柄（池分配）
+        VkImage image{VK_NULL_HANDLE};  // 由交换链拥有，不要销毁
+        VkImageView view{VK_NULL_HANDLE};  // 我们创建，要销毁
+        TextureHandle handle{};  // RHI 句柄（池分配）
     };
 
     struct VulkanSwapChain
     {
-        VkSwapchainKHR  swap_chain { VK_NULL_HANDLE };
-        VkSurfaceKHR    surface    { VK_NULL_HANDLE };
-        VkExtent2D      extent     { 0, 0 };
-        VkFormat        format     { VK_FORMAT_UNDEFINED };
-        VkPresentModeKHR present_mode { VK_PRESENT_MODE_FIFO_KHR };
-        bool            vsync      { true };
+        VkSwapchainKHR swap_chain{VK_NULL_HANDLE};
+        VkSurfaceKHR surface{VK_NULL_HANDLE};
+        VkExtent2D extent{0, 0};
+        VkFormat format{VK_FORMAT_UNDEFINED};
+        VkPresentModeKHR present_mode{VK_PRESENT_MODE_FIFO_KHR};
+        bool vsync{true};
 
         std::vector<SwapChainImage> images;
 
@@ -368,7 +377,7 @@ private:
         // D3D12 的 GetCurrentBackBufferIndex 是一个纯查询，
         // 而 Vulkan 的获取是**有副作用**的（它把一个图像交给你用）。
         // 所以这里必须缓存，不能每次去问。
-        uint32_t current_index { 0 };
+        uint32_t current_index{0};
 
         // 每张图像一个"渲染已完成"信号量 —— 呈现引擎要等它。
         // 【为什么每张图像一个而不是每帧一个】因为呈现引擎可能在
@@ -376,9 +385,9 @@ private:
         // 复用同一个会在校验层报 "semaphore is still in use"。
         std::vector<VkSemaphore> render_finished;
 
-        uint32_t width  { 0 };
-        uint32_t height { 0 };
-        uint32_t image_count { 0 };
+        uint32_t width{0};
+        uint32_t height{0};
+        uint32_t image_count{0};
     };
     std::vector<std::unique_ptr<VulkanSwapChain>> m_swap_chains;
 
@@ -393,16 +402,16 @@ private:
     // frames_in_flight 概念在两边都直接落地。
     struct FrameSlot
     {
-        VkCommandPool   command_pool   { VK_NULL_HANDLE };
-        VkCommandBuffer command_buffer { VK_NULL_HANDLE };
-        VkFence         in_flight      { VK_NULL_HANDLE };
-        VkSemaphore     image_available { VK_NULL_HANDLE };
-        bool            submitted      { false };
+        VkCommandPool command_pool{VK_NULL_HANDLE};
+        VkCommandBuffer command_buffer{VK_NULL_HANDLE};
+        VkFence in_flight{VK_NULL_HANDLE};
+        VkSemaphore image_available{VK_NULL_HANDLE};
+        bool submitted{false};
     };
     std::vector<FrameSlot> m_frame_slots;
-    uint32_t               m_frame_index { 0 };
-    uint32_t               m_frames_in_flight { 2 };
-    uint32_t               m_absolute_frame { 0 };
+    uint32_t m_frame_index{0};
+    uint32_t m_frames_in_flight{2};
+    uint32_t m_absolute_frame{0};
 
     // ── 两个必须分开的"这一帧有没有…"标记 ────────────────────────
     //
@@ -422,14 +431,14 @@ private:
     // 在探针那种"只 Begin/End、什么都不画"的帧上两者恰好都不成立，
     // 所以混用"能用"—— 又一个靠碰巧成立的东西。
     // 一旦某帧录了命令但没取图像（例如纯计算帧），它就会错。
-    bool m_frame_has_commands { false };   // 本帧录制过命令
-    bool m_image_acquired     { false };   // 本帧已从交换链获取图像
+    bool m_frame_has_commands{false};  // 本帧录制过命令
+    bool m_image_acquired{false};  // 本帧已从交换链获取图像
 
     // BeginFrame 与 EndFrame 之间的窗口。
     // 【为什么不复用 m_frame_open 那个名字就够】因为它还承担一个
     // D3D12 那边不需要的职责：**保护命令池不被越界使用**。
     // 见 GetCommandList 里的检查。
-    bool m_frame_open { false };
+    bool m_frame_open{false};
 
     // 命令列表包装对象。与 D3D12 侧同构：one wrapper per frame slot，
     // 每帧复用（命令缓冲本身也是每 slot 一个）。
@@ -466,14 +475,14 @@ private:
         // （VkSwapchainKHR、extent、信号量）。后备缓冲仍然
         // is_back_buffer = true，因为"不要销毁 VkImage"这条所有权
         // 事实不会因为它进了池而消失。
-        VkImage       image { VK_NULL_HANDLE };
-        VkImageView   view  { VK_NULL_HANDLE };
+        VkImage image{VK_NULL_HANDLE};
+        VkImageView view{VK_NULL_HANDLE};
 
         // 【离屏纹理的内存要自己管】后备缓冲没有这一项 ——
         // 它的内存归交换链，我们从 vkGetSwapchainImagesKHR 拿到的
         // VkImage 已经绑好了。这是"后备缓冲进池"之后唯一一处
         // 需要 is_back_buffer 区分的地方，而它只影响销毁。
-        VkDeviceMemory memory { VK_NULL_HANDLE };
+        VkDeviceMemory memory{VK_NULL_HANDLE};
 
         // 当前 layout。**这是 Vulkan 独有的一等概念**：
         // D3D12 的状态是"资源在做什么"，Vulkan 的 layout 是"内存怎么排布"，
@@ -485,13 +494,13 @@ private:
         // 事实来源，而它们的更新时机不同（CommitImageLayout 只走一条路时，
         // 另一条就陈旧了）—— 这正是 GetTextureInfo 曾经用快照而不是
         // 权威来源的那个坑。一张图像一个字段，没有第二种可能。
-        VkImageLayout layout { VK_IMAGE_LAYOUT_UNDEFINED };
+        VkImageLayout layout{VK_IMAGE_LAYOUT_UNDEFINED};
 
         Device::TextureInfo info;
-        bool     is_back_buffer   { false };
-        bool     has_view         { false };   // 后备缓冲的 view 也要销毁
-        uint32_t swap_chain_index { 0xFFFFFFFFu };
-        uint32_t image_index      { 0xFFFFFFFFu };
+        bool is_back_buffer{false};
+        bool has_view{false};  // 后备缓冲的 view 也要销毁
+        uint32_t swap_chain_index{0xFFFFFFFFu};
+        uint32_t image_index{0xFFFFFFFFu};
         std::string name;
     };
     ResourcePool<TextureMapEntry, TextureTag> m_textures;
@@ -518,8 +527,8 @@ private:
     //      必须自己维持这个分离 —— 见 SetPipelineLayout 的说明。
     struct VulkanShaderEntry
     {
-        VkShaderModule module { VK_NULL_HANDLE };
-        ShaderStage    stage  { ShaderStage::None };
+        VkShaderModule module{VK_NULL_HANDLE};
+        ShaderStage stage{ShaderStage::None};
         // 【入口点名在 Vulkan 上是必需的，在 D3D12 上是装饰性的】
         // 见 vulkan_pipeline.cpp 里那段说明 —— 这是我泛化 triangle
         // 探针时撞到的真实错误：写死 "main" 会得到
@@ -529,13 +538,13 @@ private:
         // 用 std::string 而不是 const char*：ShaderDesc 里的那个指针
         // 指向的是调用方的临时缓冲（例如加载器里的 LoadedBytecode），
         // 生命周期不覆盖到这里。
-        std::string    entry_point { "main" };
-        std::string    name;
+        std::string entry_point{"main"};
+        std::string name;
     };
 
     struct VulkanPipelineLayoutEntry
     {
-        VkPipelineLayout layout { VK_NULL_HANDLE };
+        VkPipelineLayout layout{VK_NULL_HANDLE};
         // 每个 set 一个 layout，按 set 号索引（可能有空洞 ——
         // 空位填的是"空布局"而不是 nullptr，见 CreatePipelineLayout）。
         std::vector<VkDescriptorSetLayout> set_layouts;
@@ -544,25 +553,42 @@ private:
         // 这个区别在报错信息里很重要（"你没声明这个 set" vs
         // "你声明了但它是空的"）。
         std::vector<bool> set_present;
-        uint32_t       push_constant_size { 0 };
-        std::string    name;
+        uint32_t push_constant_size{0};
+
+        // 【push constant 的 stage 掩码必须记下来】
+        //
+        // vkCmdPushConstants 要一个 stageFlags，而它**必须与建管线布局时
+        // 声明的一致**（不一致会被校验层拒绝，而且报错落在
+        // vkCmdPushConstants 上，不在布局创建处）。
+        //
+        // 抽象层的 SetPushConstants(data, size) **没有 stage 参数** ——
+        // 那是有意的：调用方不该为"这段常量给哪个阶段用"操心，
+        // 那是布局的事。所以后端必须自己记住布局声明的掩码。
+        //
+        // 【记成"并集"而不是数组】多个 range 各自带 stageFlags，
+        // 而我们的 SetPushConstants 一次写完整段（没有 offset 参数），
+        // 所以只需要一个覆盖全部的掩码。等接口出现"按 offset 分段写"
+        // 的那天，这里才需要变成数组 —— 那时改的是接口，不只是实现。
+        VkShaderStageFlags push_constant_stages{0};
+
+        std::string name;
     };
 
     struct VulkanPipelineEntry
     {
-        VkPipeline pipeline { VK_NULL_HANDLE };
+        VkPipeline pipeline{VK_NULL_HANDLE};
         // 记下建这个 PSO 用的 layout 句柄。
         // 【为什么值得记】因为 Vulkan 的 PSO 内嵌 layout，
         // 但我们的抽象层允许"换 PSO 不换 layout"。
         // 如果调用方换了一个 layout 不同的 PSO，行为会与
         // "layout 独立"的假设不一致 —— 记下来才能检测这种情况。
-        PipelineLayoutHandle layout_handle { };
+        PipelineLayoutHandle layout_handle{};
         std::string name;
     };
 
-    ResourcePool<VulkanShaderEntry, ShaderTag>                 m_shaders;
+    ResourcePool<VulkanShaderEntry, ShaderTag> m_shaders;
     ResourcePool<VulkanPipelineLayoutEntry, PipelineLayoutTag> m_pipeline_layouts;
-    ResourcePool<VulkanPipelineEntry, PipelineTag>             m_pipelines;
+    ResourcePool<VulkanPipelineEntry, PipelineTag> m_pipelines;
 
     // ── PSO 统计 ─────────────────────────────────────────────────
     //
@@ -618,9 +644,9 @@ private:
     // **类内的名字必须先声明后使用**。报错形态值得记：
     // 它不说"你用了一个还没定义的类型"，而是
     // "missing type specifier - int assumed"（看起来像语法错误）。
-    const VulkanShaderEntry*         GetShaderEntry(ShaderHandle handle) const;
+    const VulkanShaderEntry* GetShaderEntry(ShaderHandle handle) const;
     const VulkanPipelineLayoutEntry* GetPipelineLayoutEntry(PipelineLayoutHandle handle) const;
-    const VulkanPipelineEntry*       GetPipelineEntry(PipelineHandle handle) const;
+    const VulkanPipelineEntry* GetPipelineEntry(PipelineHandle handle) const;
 
     // 回读时后端实际使用的行距。
     //
@@ -632,8 +658,8 @@ private:
     // 后再 Map，拿到的会是最后一次的行距。教学阶段够用。
     void SetReadbackRowPitch(BufferHandle handle, uint32_t row_pitch);
 
-    DeviceCaps               m_caps;
-    std::string              m_adapter_name;
+    DeviceCaps m_caps;
+    std::string m_adapter_name;
 
     // ── 采样器池 ─────────────────────────────────────────────────
     //
@@ -669,7 +695,7 @@ private:
         // 因为它是描述符模型的最后一块：有了 VkSampler，
         // set = 2（每材质）那组里的 texture + sampler 才能一起写进
         // 描述符集，--texture-probe 与 --scene 才可能上 Vulkan。
-        VkSampler sampler { VK_NULL_HANDLE };
+        VkSampler sampler{VK_NULL_HANDLE};
 
         SamplerDesc desc;
         std::string name;
@@ -690,7 +716,7 @@ private:
     // --backend-probe 会断言两个后端的这一项**相等**，而它们本来
     // 就可能不等 —— 那需要先想清楚"不等时上层该怎么做"，
     // 而那是材质系统（M6）的问题。现在后端自己拒绝，信息不丢。
-    bool m_sampler_anisotropy { false };
+    bool m_sampler_anisotropy{false};
 
     // ── 缓冲 ─────────────────────────────────────────────────────
     //
@@ -711,18 +737,18 @@ private:
     //                 vkFlushMappedMemoryRanges，否则 GPU 可能读到旧数据。
     struct VulkanBufferEntry
     {
-        VkBuffer      buffer { VK_NULL_HANDLE };
-        VkDeviceMemory memory { VK_NULL_HANDLE };
-        uint64_t      size   { 0 };
-        uint32_t      stride { 0 };
-        BufferUsage   usage  { BufferUsage::None };
-        ResourceState state  { ResourceState::Common };
-        bool          host_visible { false };
-        bool          coherent     { false };
-        void*         mapped { nullptr };
+        VkBuffer buffer{VK_NULL_HANDLE};
+        VkDeviceMemory memory{VK_NULL_HANDLE};
+        uint64_t size{0};
+        uint32_t stride{0};
+        BufferUsage usage{BufferUsage::None};
+        ResourceState state{ResourceState::Common};
+        bool host_visible{false};
+        bool coherent{false};
+        void* mapped{nullptr};
         // 最近一次回读拷贝实际使用的行距。与 D3D12 侧同义。
-        uint32_t      readback_row_pitch { 0 };
-        std::string   name;
+        uint32_t readback_row_pitch{0};
+        std::string name;
     };
     ResourcePool<VulkanBufferEntry, BufferTag> m_buffers;
 
@@ -738,6 +764,18 @@ private:
     // 于是很容易把使用写在声明之前。报错形态也一样地不像顺序问题。
     const VulkanBufferEntry* GetBufferEntry(BufferHandle handle) const;
 
+    // 【为什么需要可变版本，而不是干脆只留一个非 const 的】
+    //
+    // Transition(buffer) 要在发完屏障之后**更新记账状态**
+    // （entry->state = after），否则下一次转换的 before 校验会拒绝
+    // 合法调用 —— D3D12 侧踩过这个坑，说明写在 d3d12_buffer.cpp 里。
+    //
+    // 保留 const 版本作为绝大多数调用点的选择，好处是
+    // **"谁可能改状态"在编译期就能看出来**：拿到 const 指针的地方
+    // 一定改不了。只留非 const 版本会让这个问题失去答案 ——
+    // 而那正是"一个概念两套用法"的温床。
+    VulkanBufferEntry* GetBufferEntryMutable(BufferHandle handle);
+
     // ── 描述符池与 BindGroup ─────────────────────────────────────
     //
     // 【为什么描述符池是"一个全局的"，而 D3D12 侧是"按帧分槽的"】
@@ -748,7 +786,7 @@ private:
     //
     // 按帧分槽是"每帧重写描述符"那种模型才需要的。等 M6 的材质
     // 系统需要每帧更新描述符时再引入。
-    VkDescriptorPool m_descriptor_pool { VK_NULL_HANDLE };
+    VkDescriptorPool m_descriptor_pool{VK_NULL_HANDLE};
     bool EnsureDescriptorPool();
 
     struct VulkanBindGroupEntry
@@ -760,13 +798,13 @@ private:
         //
         // 所以这里的字段比 D3D12 侧简单 —— 而那不是抽象层的简化，
         // 是后端各自的形状。
-        VkDescriptorSet set_handle { VK_NULL_HANDLE };
-        uint32_t        set { 0 };
-        std::string     name;
+        VkDescriptorSet set_handle{VK_NULL_HANDLE};
+        uint32_t set{0};
+        std::string name;
     };
     ResourcePool<VulkanBindGroupEntry, BindGroupTag> m_bind_groups;
 
     const VulkanBindGroupEntry* GetBindGroupEntry(BindGroupHandle handle) const;
 };
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

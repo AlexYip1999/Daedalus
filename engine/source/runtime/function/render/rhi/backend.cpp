@@ -19,17 +19,17 @@ namespace Daedalus::RHI
 // ─────────────────────────────────────────────────────────────────────
 namespace
 {
-    struct BackendEntry
-    {
-        BackendApi     api     { BackendApi::Null };
-        const char*    name    { nullptr };
-        Device::BackendFactory factory { nullptr };
-    };
+struct BackendEntry
+{
+    BackendApi api{BackendApi::Null};
+    const char* name{nullptr};
+    Device::BackendFactory factory{nullptr};
+};
 
-    // 后端数量很少（Null / D3D12 / Vulkan），线性数组足够，别上 map
-    constexpr uint32_t kMaxBackends = 8;
-    BackendEntry       g_backends[kMaxBackends];
-    uint32_t           g_backend_count = 0;
+// 后端数量很少（Null / D3D12 / Vulkan），线性数组足够，别上 map
+constexpr uint32_t kMaxBackends = 8;
+BackendEntry g_backends[kMaxBackends];
+uint32_t g_backend_count = 0;
 }
 
 void Device::RegisterBackend(BackendApi api, const char* name, BackendFactory factory)
@@ -50,7 +50,7 @@ void Device::RegisterBackend(BackendApi api, const char* name, BackendFactory fa
         }
     }
 
-    g_backends[g_backend_count++] = BackendEntry{ api, name, factory };
+    g_backends[g_backend_count++] = BackendEntry{api, name, factory};
 }
 
 Device* Device::Create(const DeviceDesc& desc)
@@ -82,7 +82,8 @@ void Device::LogRegisteredBackends()
     std::printf("[RHI] registered backends (%u):\n", g_backend_count);
     for (uint32_t i = 0; i < g_backend_count; ++i)
     {
-        std::printf("        [%u] %-8s api=%s\n", i,
+        std::printf("        [%u] %-8s api=%s\n",
+                    i,
                     g_backends[i].name ? g_backends[i].name : "?",
                     ToString(g_backends[i].api));
     }
@@ -96,8 +97,8 @@ const char* ToString(BackendApi api)
 {
     switch (api)
     {
-        case BackendApi::Null:   return "Null";
-        case BackendApi::D3D12:  return "D3D12";
+        case BackendApi::Null: return "Null";
+        case BackendApi::D3D12: return "D3D12";
         case BackendApi::Vulkan: return "Vulkan";
     }
     return "Unknown";
@@ -107,19 +108,19 @@ const char* ToString(ResourceState state)
 {
     switch (state)
     {
-        case ResourceState::Undefined:      return "Undefined";
-        case ResourceState::Common:         return "Common";
-        case ResourceState::VertexBuffer:   return "VertexBuffer";
-        case ResourceState::IndexBuffer:    return "IndexBuffer";
+        case ResourceState::Undefined: return "Undefined";
+        case ResourceState::Common: return "Common";
+        case ResourceState::VertexBuffer: return "VertexBuffer";
+        case ResourceState::IndexBuffer: return "IndexBuffer";
         case ResourceState::ConstantBuffer: return "ConstantBuffer";
         case ResourceState::ShaderResource: return "ShaderResource";
-        case ResourceState::UnorderedAccess:return "UnorderedAccess";
-        case ResourceState::RenderTarget:   return "RenderTarget";
-        case ResourceState::DepthWrite:     return "DepthWrite";
-        case ResourceState::DepthRead:      return "DepthRead";
-        case ResourceState::CopySrc:        return "CopySrc";
-        case ResourceState::CopyDst:        return "CopyDst";
-        case ResourceState::Present:        return "Present";
+        case ResourceState::UnorderedAccess: return "UnorderedAccess";
+        case ResourceState::RenderTarget: return "RenderTarget";
+        case ResourceState::DepthWrite: return "DepthWrite";
+        case ResourceState::DepthRead: return "DepthRead";
+        case ResourceState::CopySrc: return "CopySrc";
+        case ResourceState::CopyDst: return "CopyDst";
+        case ResourceState::Present: return "Present";
     }
     return "Unknown";
 }
@@ -130,8 +131,8 @@ const char* ToString(LoadOp op)
 {
     switch (op)
     {
-        case LoadOp::Load:     return "Load";
-        case LoadOp::Clear:    return "Clear";
+        case LoadOp::Load: return "Load";
+        case LoadOp::Clear: return "Clear";
         case LoadOp::DontCare: return "DontCare";
     }
     return "Unknown";
@@ -141,7 +142,7 @@ const char* ToString(StoreOp op)
 {
     switch (op)
     {
-        case StoreOp::Store:    return "Store";
+        case StoreOp::Store: return "Store";
         case StoreOp::DontCare: return "DontCare";
     }
     return "Unknown";
@@ -151,8 +152,8 @@ const char* ToString(SamplerDesc::Filter filter)
 {
     switch (filter)
     {
-        case SamplerDesc::Filter::Nearest:     return "Nearest";
-        case SamplerDesc::Filter::Linear:      return "Linear";
+        case SamplerDesc::Filter::Nearest: return "Nearest";
+        case SamplerDesc::Filter::Linear: return "Linear";
         case SamplerDesc::Filter::Anisotropic: return "Anisotropic";
     }
     return "Unknown";
@@ -162,21 +163,21 @@ const char* ToString(TextureFormat format)
 {
     switch (format)
     {
-        case TextureFormat::Unknown:            return "Unknown";
-        case TextureFormat::R8_UNORM:           return "R8_UNORM";
-        case TextureFormat::R8G8B8A8_UNORM:     return "R8G8B8A8_UNORM";
-        case TextureFormat::R8G8B8A8_UNORM_SRGB:return "R8G8B8A8_UNORM_SRGB";
-        case TextureFormat::B8G8R8A8_UNORM:     return "B8G8R8A8_UNORM";
-        case TextureFormat::B8G8R8A8_UNORM_SRGB:return "B8G8R8A8_UNORM_SRGB";
-        case TextureFormat::R16_FLOAT:          return "R16_FLOAT";
-        case TextureFormat::R16G16_FLOAT:       return "R16G16_FLOAT";
+        case TextureFormat::Unknown: return "Unknown";
+        case TextureFormat::R8_UNORM: return "R8_UNORM";
+        case TextureFormat::R8G8B8A8_UNORM: return "R8G8B8A8_UNORM";
+        case TextureFormat::R8G8B8A8_UNORM_SRGB: return "R8G8B8A8_UNORM_SRGB";
+        case TextureFormat::B8G8R8A8_UNORM: return "B8G8R8A8_UNORM";
+        case TextureFormat::B8G8R8A8_UNORM_SRGB: return "B8G8R8A8_UNORM_SRGB";
+        case TextureFormat::R16_FLOAT: return "R16_FLOAT";
+        case TextureFormat::R16G16_FLOAT: return "R16G16_FLOAT";
         case TextureFormat::R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
-        case TextureFormat::R32_FLOAT:          return "R32_FLOAT";
-        case TextureFormat::R32G32_FLOAT:       return "R32G32_FLOAT";
-        case TextureFormat::R32G32B32_FLOAT:    return "R32G32B32_FLOAT";
+        case TextureFormat::R32_FLOAT: return "R32_FLOAT";
+        case TextureFormat::R32G32_FLOAT: return "R32G32_FLOAT";
+        case TextureFormat::R32G32B32_FLOAT: return "R32G32B32_FLOAT";
         case TextureFormat::R32G32B32A32_FLOAT: return "R32G32B32A32_FLOAT";
-        case TextureFormat::D32_FLOAT:          return "D32_FLOAT";
-        case TextureFormat::D24_UNORM_S8_UINT:  return "D24_UNORM_S8_UINT";
+        case TextureFormat::D32_FLOAT: return "D32_FLOAT";
+        case TextureFormat::D24_UNORM_S8_UINT: return "D24_UNORM_S8_UINT";
     }
     return "Unknown";
 }
@@ -185,21 +186,21 @@ uint32_t GetFormatByteSize(TextureFormat format)
 {
     switch (format)
     {
-        case TextureFormat::R8_UNORM:            return 1;
+        case TextureFormat::R8_UNORM: return 1;
         case TextureFormat::R8G8B8A8_UNORM:
         case TextureFormat::R8G8B8A8_UNORM_SRGB:
         case TextureFormat::B8G8R8A8_UNORM:
         case TextureFormat::B8G8R8A8_UNORM_SRGB:
         case TextureFormat::R32_FLOAT:
-        case TextureFormat::D32_FLOAT:           return 4;
-        case TextureFormat::R16_FLOAT:           return 2;
-        case TextureFormat::R16G16_FLOAT:        return 4;
-        case TextureFormat::R32G32_FLOAT:        return 8;
-        case TextureFormat::D24_UNORM_S8_UINT:   return 4;
-        case TextureFormat::R16G16B16A16_FLOAT:  return 8;
-        case TextureFormat::R32G32B32_FLOAT:     return 12;
-        case TextureFormat::R32G32B32A32_FLOAT:  return 16;
-        case TextureFormat::Unknown:             return 0;
+        case TextureFormat::D32_FLOAT: return 4;
+        case TextureFormat::R16_FLOAT: return 2;
+        case TextureFormat::R16G16_FLOAT: return 4;
+        case TextureFormat::R32G32_FLOAT: return 8;
+        case TextureFormat::D24_UNORM_S8_UINT: return 4;
+        case TextureFormat::R16G16B16A16_FLOAT: return 8;
+        case TextureFormat::R32G32B32_FLOAT: return 12;
+        case TextureFormat::R32G32B32A32_FLOAT: return 16;
+        case TextureFormat::Unknown: return 0;
     }
     return 0;
 }
@@ -217,9 +218,11 @@ void LogDeviceCaps(const DeviceCaps& caps)
                 double(caps.dedicated_video_memory) / (1024.0 * 1024.0 * 1024.0),
                 double(caps.dedicated_system_memory) / (1024.0 * 1024.0 * 1024.0));
     std::printf("[RHI] binding tier   : %u  (bindless=%s)\n",
-                caps.max_binding_tier, caps.bindless ? "yes" : "no");
+                caps.max_binding_tier,
+                caps.bindless ? "yes" : "no");
     std::printf("[RHI] descriptors    : %u CBV/SRV/UAV, %u samplers\n",
-                caps.max_cbv_srv_uav_descriptors, caps.max_sampled_descriptors);
+                caps.max_cbv_srv_uav_descriptors,
+                caps.max_sampled_descriptors);
     std::printf("[RHI] frames in flight: %u, debug layer=%s, GPU validation=%s\n",
                 caps.frames_in_flight,
                 caps.debug_layer_enabled ? "on" : "off",
@@ -230,50 +233,56 @@ void LogDeviceCaps(const DeviceCaps& caps)
 // 固定功能状态预设
 // ─────────────────────────────────────────────────────────────────────
 
-BlendState BlendState::Opaque()     { return BlendState{ }; }
+BlendState BlendState::Opaque()
+{
+    return BlendState{};
+}
 BlendState BlendState::Additive()
 {
     BlendState s;
-    s.enable    = true;
+    s.enable = true;
     s.src_color = BlendFactor::One;
     s.dst_color = BlendFactor::One;
-    s.color_op  = BlendOp::Add;
+    s.color_op = BlendOp::Add;
     return s;
 }
 BlendState BlendState::AlphaBlend()
 {
     BlendState s;
-    s.enable    = true;
+    s.enable = true;
     s.src_color = BlendFactor::SrcAlpha;
     s.dst_color = BlendFactor::InvSrcAlpha;
-    s.color_op  = BlendOp::Add;
+    s.color_op = BlendOp::Add;
     s.src_alpha = BlendFactor::One;
     s.dst_alpha = BlendFactor::InvSrcAlpha;
-    s.alpha_op  = BlendOp::Add;
+    s.alpha_op = BlendOp::Add;
     return s;
 }
 
 DepthStencilState DepthStencilState::Disabled()
 {
     DepthStencilState s;
-    s.depth_test_enable  = false;
+    s.depth_test_enable = false;
     s.depth_write_enable = false;
-    s.depth_compare      = CompareOp::Always;
+    s.depth_compare = CompareOp::Always;
     return s;
 }
 DepthStencilState DepthStencilState::ReadOnly()
 {
     DepthStencilState s;
-    s.depth_test_enable  = true;
+    s.depth_test_enable = true;
     s.depth_write_enable = false;
     return s;
 }
 DepthStencilState DepthStencilState::Default()
 {
-    return DepthStencilState{ };
+    return DepthStencilState{};
 }
 
-RasterState RasterStateDefault()  { return RasterState{ }; }
+RasterState RasterStateDefault()
+{
+    return RasterState{};
+}
 RasterState RasterStateNoCull()
 {
     RasterState s;
@@ -289,18 +298,16 @@ RasterState RasterStateWireframe()
 
 bool RenderPipelineDesc::IsValid() const
 {
-    return layout.IsValid()
-        && vs.IsValid()
-        && ps.IsValid()
-        && color_count > 0
-        && color_count <= 8
-        && [this] {
-               for (uint32_t i = 0; i < color_count; ++i)
-               {
-                   if (color_formats[i] == TextureFormat::Unknown) return false;
-               }
-               return true;
-           }();
+    return layout.IsValid() && vs.IsValid() && ps.IsValid() && color_count > 0 &&
+           color_count <= 8 && [this]
+    {
+        for (uint32_t i = 0; i < color_count; ++i)
+        {
+            if (color_formats[i] == TextureFormat::Unknown)
+                return false;
+        }
+        return true;
+    }();
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

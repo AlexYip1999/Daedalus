@@ -947,3 +947,713 @@ Vulkan: geometry=28405        <- 差 18
 现在 `--scene` 的输出里直接印了这句警告，免得下一个人再读错一次。
 **一条容易被误读的判据，应该在判据旁边写明它能证明什么、不能证明什么。**
 
+---
+
+## 第四批：缓冲的同步与拷贝（缺陷 19-21）
+
+`Transition(buffer)` 与 `CopyBuffer` 在 Vulkan 上分别是**空实现**与
+**未实现**。也就是说"显式同步 + 显式拷贝"这套模型在两个后端上
+从来没有被一起跑过 —— 而它是 M7 render graph 的地基。
+
+| | 改前 | 改后 |
+|---|---|---|
+| `Transition(buffer)` / Vulkan | 空实现（什么都不做） | 真屏障 + before 校验 |
+| `CopyBuffer` / Vulkan | `NotImplemented` | 真实现 |
+| 缓冲初始状态 | 两个后端**各算各的** | 公共层 `InitialBufferState`，7 个用例全部一致 |
+| 拷贝结果 | — | 两个后端搬出**逐字节相同**的 1024 字节，且都等于源 |
+
+### 缺陷 19（中等）：缓冲转换在两个后端上"一个校验、一个什么都不做"
+
+这正是审计文档第 7 条（"同一抽象层里两条对称路径校验强度不一致"）
+的**第二次出现**，只是这次跨的是后端而不是纹理/缓冲。
+
+第 7 条的修法是"把缓冲的状态也变成可查询的"（`BufferInfo::current_state`），
+D3D12 侧照做了 —— 而 Vulkan 侧的 `Transition(buffer)` 仍然是一句
+`NotImplemented`。于是**调用方在 Vulkan 上写错 before 不会有任何反应**，
+而在 D3D12 上会被拒绝。
+
+修法照抄 D3D12 的纪律：先校验、不符就拒绝、不静默继续。
+另外加了一条 D3D12 没有的检查：**缓冲不接受图像专有的状态**
+（`RenderTarget` / `DepthWrite` / `DepthRead` / `Present`）。
+
+> 为什么这一条必须有：从前函数是空实现，这个错误**无从表达**；
+> 有了实现之后，`ToVkState(RenderTarget)` 会被翻成
+> `COLOR_ATTACHMENT_OPTIMAL` 那一组 stage/access，发出一条
+> **看起来合理但毫无意义**的屏障 —— 而缓冲真正的用途（比如它其实是
+> 个顶点缓冲）反而没有被同步。**一个能被表达但语义错误的请求，
+> 比一个无法表达的请求更危险。**
+
+### 缺陷 20（中等）：缓冲的初始状态，两个后端依据不同的输入
+
+两边各算各的，而且**输入都不一样**：
+
+```
+D3D12 ：看堆类型（READBACK 堆 -> CopyDst）
+        而堆类型由 `CpuWritable && CopyDst` 决定
+Vulkan：看 usage 里的 CopyDst 位
+```
+
+分歧出现在"带 `CopyDst` 但不带 `CpuWritable`"（设备本地的拷贝目标，
+比如计算着色器写入顶点缓冲、从 staging 拷进设备本地缓冲）：
+
+| 用例 | D3D12（原来） | Vulkan（原来） |
+|---|---|---|
+| `CopyDst` only | `Common` | `CopyDst` |
+| `Vertex \| CopyDst` | `VertexBuffer` | `CopyDst` |
+
+**危害不在状态本身，在于调用方会拿 `GetBufferInfo().current_state`
+去写 `Transition` 的 before** —— 同一段代码必然在其中一个后端上被
+"before 不符"拒绝，而那个报错指向的是调用方。
+
+【它为什么一直没暴露】因为当前所有探针的回读缓冲都恰好同时设了
+`CpuWritable | CopyDst`，而那个组合两边恰好一致。
+**"两个后端碰巧一致"和"两个后端必然一致"是两件事** ——
+后者需要把规则收进公共层，见 `types.hpp` 的 `InitialBufferState`。
+
+【它为什么现在暴露】因为缺陷 19 的修法让 Vulkan 开始**真的校验**。
+一个让检查生效的改动，会把它周围所有潜伏的不一致一起照出来 ——
+这是修检查类缺陷的常见副作用，也是它的价值。
+
+**可证伪性已验证**：把两个后端同时还原成原来的判据，
+`--backend-probe` 的 7 个用例里**恰好 2 个**报 DISAGREE ——
+正是上面表格里那两行，不多不少。
+
+> 这里返工过一次，值得记：第一次只还原了 Vulkan 一侧，
+> 看到 3 个 DISAGREE 就以为验证完了。但 D3D12 那时**已经改成
+> 统一规则**了，所以那个实验根本没重现"修复前"的状态。
+> **要重现一个分歧，必须把构成分歧的**双方**都还原。**
+> 只改一边得到的数字看着像证据，其实是另一回事。
+
+### 缺陷 21（严重）：没有交换链时 `EndFrame` 直接崩
+
+`--backend-probe` 只建缓冲、不建交换链（它比的是能力，不需要窗口）。
+在 D3D12 上完全正常，在 Vulkan 上访问违例，校验层报两条：
+
+```
+VUID-VkSubmitInfo-pSignalSemaphores-parameter   invalid VkSemaphore 0x0
+VUID-vkQueueSubmit-pWaitSemaphores-03238        no way to be signaled
+```
+
+根因：`EndFrame` **无条件**等 `slot.image_available`、无条件发
+`render_finished`。而这两个信号量都只在有交换链时存在 ——
+没有交换链就没有 acquire，`image_available` 永远不会被 signal，
+`GetRenderFinishedSemaphore()` 也取不到东西。
+
+**这是一个中立性缺口，不只是"少了点健壮性"**：
+同一段上层代码在 D3D12 上跑得好好的，在 Vulkan 上崩 ——
+而"帧生命周期"这个概念本身并不隐含"必须有交换链"
+（纯计算/传输工作、无窗口的工具都是合法用法）。
+
+修法的关键在于**判据摆在哪一侧**：
+
+```cpp
+const bool acquired_this_frame = m_image_acquired && GetRenderFinishedSemaphore() != VK_NULL_HANDLE;
+```
+
+`EndFrame` 里那段注释本来就写着"**同步原语的消费不能条件化**"，
+而那条教训针对的是"已经 acquire 了却因为没录命令就跳过提交"。
+现在的条件是**"有没有 acquire 过"** —— acquire 了就一定提交并呈现，
+没 acquire 就没有信号量需要消费。**条件摆在"获取"那一侧，
+而不是"有没有命令"那一侧。**
+
+### 顺带修掉的一处：staging 上传后没有"可见性"屏障
+
+D3D12 的 `UploadBufferInitialData` 收一个"最终状态"，在拷贝之后发一条
+`COPY_DEST -> 最终状态` 的屏障。Vulkan 侧**没有对应的一步**。
+
+缺它的症状是"看起来完全正常"：`vkWaitForFences` 只保证写入对
+**主机**可见（它是 host 侧的同步点），而后续提交里着色器读是
+**设备侧**的读取，两者之间没有建立内存依赖。多数时候驱动会兜住，
+压力大时就是花屏。
+
+现在在同一次提交里补了一条 `TRANSFER_WRITE -> ALL_COMMANDS` 的屏障。
+
+> **为什么必须发生在同一次提交里**：放到外面（靠调用方的 Transition）
+> 不行 —— 调用方拿到句柄时上传早已完成，它无从知道要补这样一条屏障。
+> **后端自己的实现细节造成的同步需求，必须由后端自己满足。**
+> 这一条与上一批"TRANSFER_DST 由后端自己加"是同一条判据的两面。
+
+### 一处"注释必须随实现更新"的实例
+
+`TransitionStats::total` 的注释原本写着"**不含缓冲**"，理由是
+"Transition(buffer) 还是 NotImplemented，计进来会让分母混进不做检查的那一半"。
+那个判断在当时是对的，现在过期了 —— 所以注释改写成"含缓冲"，
+并**保留了那段历史**：它记录了一个判断在什么时候成立、又因为什么
+不再成立。删掉它，下一个人就不知道"为什么当初只数纹理"，
+也就无从判断现在该不该改回来。
+
+---
+
+## 第五批：能力字段说的必须是"能用"（缺陷 22-23）
+
+### 缺陷 22（严重）：`DeviceCaps` 里有两个字段在撒谎
+
+```
+Vulkan 报 max_push_constant_size = 256，而 SetPushConstants 是 NotImplemented
+两个后端都报 timeline_fence = true，而 CreateFence 在**两个后端上**都是 NotImplemented
+```
+
+而 `--backend-probe` 当时的两条断言是：
+
+```cpp
+Step(ca.max_push_constant_size > 0 && cb.max_push_constant_size > 0, ...)
+Step(ca.timeline_fence && cb.timeline_fence, ...)
+```
+
+**两条都通过了。**
+
+> **一条只读字段的断言，检查的是"后端填了什么数字"，
+>   而不是"后端能不能做那件事"。**
+> 两者在"字段填对、实现缺失"时完全脱节 —— 而那正是最危险的情形，
+> 因为数字看起来是对的。
+
+这个结构体的语义从头就没定死。倒回去看，`timeline_fence` 报 true 的
+两种心态都"有道理"：
+* Vulkan 侧写的是 `= true; // Vulkan 1.2 起是核心` —— 回答的是
+  "**设备有没有**"
+* D3D12 侧**连赋值语句都没有** —— 它吃的是结构体的默认值 `true`。
+  一条默认为"能"的能力字段，就是**一条没人做过的声明**。
+
+而渲染层读这个结构体是为了**做决定**（头部注释写明的）。所以它必须
+回答"**我能不能用**"，否则它诱导渲染层去调用一个没有实现的东西。
+
+**修法分三处：**
+
+1. `timeline_fence` 的默认值改成 `false`（顺带修掉 D3D12 那个"没人做过的声明"）
+2. Vulkan 侧显式写 `false`，并把"什么情况下它会变回 true"写在旁边：
+   **接口上出现 `SignalFence` / `WaitFence` 且两个后端都实现。**
+   因为现在的问题不止是 `CreateFence` 没实现 —— 抽象层
+   **根本没有等/发 fence 的操作**，所以即使实现了它，拿到的句柄也无从使用。
+3. 探针的两条断言改成**去用一次**（见下）
+
+### 缺陷 23（严重）：探针里那两条"验证能力"的断言，改了三次才对
+
+这一节记的是**我自己写检查时踩的三个坑**，因为它们的形态各不相同。
+
+**第一坑：用错了输入。**
+
+第一版写的是"按 `ca.max_push_constant_size` 建一个布局，两个后端都建"。
+`ca` 是 **D3D12** 的 caps。于是这条断言测的是
+"D3D12 的数字（64）在两个后端上都能用"，**Vulkan 自己报的数字从来没被测过**。
+
+改成"各自用自己的数字"之后才对。
+
+**第二坑：验证被别的东西覆盖了。**
+
+为了确认断言能失败，我把 Vulkan 的上限谎报成 100000。断言照样通过。
+查下来是：那个赋值写在 `FillCaps` 早期，而后面还有一行
+`m_caps.max_push_constant_size = props.limits.maxPushConstantsSize;`
+**把谎覆盖回真值了**。也就是说那次"注入"根本没有生效。
+
+**第三坑：断言能抓的东西比它看起来少。**
+
+即使把谎写对位置，这条断言**仍然抓不到**它 —— 因为后端自己的守卫
+读的就是同一个被改过的字段（100000 不大于 100000），而
+`vkCreatePipelineLayout` 在校验层报 VUID 之后**依然返回成功**，
+于是 `IsValid()` 为真。
+
+所以最终把它诚实地写成两句话：
+
+| | |
+|---|---|
+| **能抓** | 布局路径整个坏掉（返回空句柄）。实测方式：在 Vulkan 上改成"有 push constant range 就返回空"，断言立刻失败 |
+| **抓不到** | 后端谎报一个比自己真实上限更大的数字 |
+
+> **一条只能证明"没坏"的检查，不能拿来证明"数字是对的"。**
+> 要真正验证它，需要一条读 push constant 的着色器：推一个值进去，
+> 让它影响可见输出。**那件事没有做** —— 而这段话就写在断言旁边，
+> 不让上面那句 `ok` 冒充它。
+
+### 这一批的净结果
+
+| | 改前 | 改后 |
+|---|---|---|
+| `SetPushConstants` / Vulkan | `NotImplemented` | 真实现（含 4 字节对齐、布局未声明、超长三种检查） |
+| `timeline_fence` | 两个后端都 `true`（一个是默认值） | 两个后端都 `false`，并写明何时变回 true |
+| 能力断言 | 读字段 | 去调用 API，并按各自报的数字 |
+| `--backend-probe` | 通过（在撒谎的同时） | 能抓到其中一类谎 |
+
+【`SetPushConstants` 的一个设计点】抽象层签名是
+`SetPushConstants(data, size)` —— **没有 stageFlags**。而
+`vkCmdPushConstants` 必须要它。这个参数由后端从布局里取
+（`VulkanPipelineLayoutEntry::push_constant_stages`），
+因为 **D3D12 没有这个概念**（那边按 b 寄存器的使用决定可见性，
+不由调用方声明）。把它加进接口就等于把一个只有一个后端需要的字段
+推给所有后端 —— 而那正是抽象层要挡掉的东西。
+
+---
+
+## 第六批：把 push constant 从"layout 能建"验到"值真的到了"
+
+上一批的结尾写着这样一句：
+
+> 判据只能证明"没坏"，不能拿来证明"数字是对的"。要真正验证它，
+> 需要一条读 push constant 的着色器：推一个值进去，让它影响可见输出。
+> **那件事没有做。**
+
+这一批就是去把它做掉。
+
+### 手法：用"移出视口"作为判据
+
+`triangle.vert.hlsl` 本来就把顶点位置写死在一个表里、不读任何资源。
+加一个 push constant 偏移之后，三角形的位置**完全由它决定** ——
+于是推一个足够大的偏移（`(10, 10)`，远在 NDC 之外）就能让它整块
+离开视口。
+
+```
+推 (0,0)：  readback: clear=173952  triangle=52004
+推 (10,10)：geometry pixels = 0  (was 52004)
+```
+
+**为什么用全有/全无，而不是"移动了多少然后比对位置"**：
+后者需要一个容差，而容差是可调的 —— 一个可调松紧的判据容易被调松到
+永远通过。全有/全无没有这个问题。
+
+**为什么基线数字也必须断言**：`52004 -> 0` 里的 `52004` 是判据的一部分。
+少了它，"偏移之后是 0"读起来像"什么都没画"，而有了它才读得出
+"本来在那里，推了偏移之后不见了"。
+
+### 可证伪性：把 Vulkan 的 `SetPushConstants` 改回空实现
+
+```
+push constant offset (10.0, 10.0): geometry pixels = 52004 (was 52004 ...)
+a pushed offset actually reached the shader (triangle left the viewport)  FAILED
+```
+
+**两个数相等** —— 这正是"推了但没生效"的正确签名。断言失败，退出码 1。
+
+### 顺带修掉的一处：我自己写的两个数用了两把尺子
+
+第一次跑负例时打印的是：
+
+```
+geometry pixels = 56448 (was 52004 before the offset)
+```
+
+而当时 push constant 是空实现，**正确结果本应是两个数相等**。
+差 4444 让我去查"为什么推了偏移几何反而变多" —— 那是条错的路。
+
+根因：第一处计数用的是原判据（`brightest > 90 && 饱和度 > 40`），
+我在第二处写的是另一个（`任一通道 > 40`）。**两个数不是同一个量。**
+
+> **凡是要放在一起比较的两个数，必须来自同一段代码。**
+> 复制一份表达式"看起来一样"是靠不住的 —— 改一处就会分叉。
+
+修法是把判据提成一个 `IsGeometryPixel(r, g, b)`，两处都调它。
+修完之后负例打印的就是 `52004 (was 52004)`。
+
+### 一个前提失效时，唯一能指向根因的是当初写下的那句话
+
+给 triangle 着色器加上 `register(b0)` 之后，`--shader-probe` 立刻红了：
+
+```
+[shader-probe] FAILED: CreateGraphicsPipelineState returned hr=0x80070057
+```
+
+它用的是**一个完全空的根签名**，而那段代码的注释写着：
+
+> 一个完全空的 root signature：没有任何参数、没有静态采样器。
+> **之所以能是空的，是因为 triangle 着色器不引用任何资源** ——
+> 这是 M3 刻意设计的。
+
+前提变了，那句话就是唯一指向根因的线索。修法是把根签名改成
+"一个 b0 的 32 位常量参数"，**按 `d3d12_pipeline.cpp` 里
+`CreatePipelineLayout` 的同一套写法构造** —— 探针不该用与引擎
+不同的方式表达同一个东西，否则它验证的就不再是引擎会走的那条路径。
+
+> **把前提写下来，前提失效时才有东西可查。**
+> 这也解释了为什么本仓库的注释里到处是"之所以…是因为…"。
+
+### 这一批的净结果
+
+| | 改前 | 改后 |
+|---|---|---|
+| push constant / 两个后端 | 只验到"布局能建" | **值真的到达着色器**（52004 → 0，两个后端数字相同） |
+| `--shader-probe` | 空根签名（前提已失效） | 一个 b0 常量参数，与引擎同一套写法 |
+| `IsGeometryPixel` | 两处各写一遍判据 | 一处，两处共用 |
+
+---
+
+## 第七批：并行数组的第二次出现（缺陷 24）
+
+### 缺陷 24（中等）：D3D12 侧有**五个**按 frame slot 对齐的并行数组
+
+```cpp
+std::vector<ComPtr<ID3D12CommandAllocator>>         m_command_allocators;
+std::vector<ComPtr<ID3D12GraphicsCommandList>>      m_command_lists;
+std::vector<std::unique_ptr<D3D12CommandList>>      m_command_list_wrappers;
+std::vector<std::shared_ptr<D3D12CommandListState>> m_command_list_states;
+std::vector<uint64_t>                               m_frame_fence_values;
+```
+
+**这与缺陷 9（后备缓冲的五个并行数组）是同一个形状。** 那次修法是把它们
+并进池条目，顺手删掉了 `FindBackBufferIndex` —— 而同一形状在帧槽这里
+一直留着。
+
+**危害与缺陷 9 相同、也相同地不显眼**：五个数组必须保持下标对齐，
+而"必须一起改"的地方有五处（创建 / 两处清理 / `BeginFrame` / `EndFrame`）。
+漏掉一处的症状**不报错** —— 某个 slot 的包装对象还是上一帧的。
+
+> 判据不是"现在对不对"，而是"**加第六个字段时会不会漏**"。
+
+修法是并成一个 `D3D12FrameSlot`。Vulkan 侧的 `FrameSlot` 早就是这个形状，
+两个后端现在用同一种方式表达同一个概念。
+
+### 这次修的价值立刻就显形了：编译器抓到了 grep 漏掉的两个文件
+
+我改之前 grep 的是 `d3d12_device.cpp`，以为使用点都在那里。
+编译立刻报了另外**两个文件**：
+
+```
+d3d12_swapchain.cpp(314)  m_command_allocators: undeclared identifier
+d3d12_resources.cpp(410)  m_command_allocators: undeclared identifier
+```
+
+`d3d12_swapchain.cpp` 在 `ResizeSwapChain` 与设备销毁路径里也要走
+同一套"关列表 → Reset 分配器"的序列；`d3d12_resources.cpp` 的
+`GetCommandList()` 要用分配器创建列表。
+
+**这就是这次重构真正买到的东西**：从前"还有哪些地方碰这五个数组"
+要靠人 grep（而人 grep 会漏，比如我这次就漏了两个文件）；
+现在它是编译错误。
+
+> **grep 找的是"我记得要找的名字"，编译器找的是"所有真实存在的引用"。**
+> 把一个隐式约定（"这五个数组要一起改"）变成一个类型之后，
+> 那个约定就再也无法被违反 —— 不是因为它被记住了，是因为它不可能被写出来。
+
+### 另一处顺带消失的写法陷阱
+
+原来是 `std::vector<ComPtr<T>>`，注释里提醒过：
+
+> 注意这一行必须写成 `vector<ComPtr<T>>`，**不能**写成 `ComPtr<vector<T>>`。
+> ComPtr 删除了拷贝赋值，而 `std::vector` 需要它。
+
+`ComPtr` 变成结构体成员之后，那个陷阱**连可以写错的形状都没有了** ——
+写不出 `std::vector<D3D12FrameSlot>` 之外的任何东西。
+
+> **附带的好处往往比主要的那个更耐用。**
+
+### 验证方式
+
+这是一次纯重构，所以判据是"行为逐字节不变"：
+
+| 检查 | 结果 |
+|---|---|
+| `--cube-probe` 两个后端 | `clear=173756 geometry=56644 all_zero=0`，与重构前相同 |
+| `--triangle-probe` 两个后端 | `clear=173952 triangle=52004`，与重构前相同 |
+| `--texture-probe` 两个后端 | `A=(b=240 g=30 r=90 a=255)`，与上传纹素相同 |
+| `--selftest`（专测帧生命周期误用） | 三个误用用例仍被检出，退出 0 |
+| 验收脚本 `no allocator reset failure` | 通过 —— **这正是本次最可能弄坏的那条** |
+| 五个旧数组名 | 全仓库只剩注释里的历史说明 |
+
+最后一条值得单独说：`--selftest` 与验收里那条"分配器重置没有失败"
+是这次重构**唯一真正可能弄坏的东西**（分配器与命令列表的生命周期
+被搬动了），而它们都专门覆盖那条路径。
+
+---
+
+## 第八批：把最后一个 D3D12 专属探针搬上双后端（缺陷 25-28）
+
+这一批的起点是一个小改动：给 `--render-pass-probe` 加 `BackendApi`
+参数（它是最后一个 D3D12 专属的渲染类探针，而且全程不用着色器，
+最容易跨后端）。
+
+**然后它一次报出四个互不相关的问题。** 这正是"证伪点"该有的产出 ——
+把同一段上层代码跑在第二个后端上，是发现"两个后端的约束不一致"
+唯一可靠的手段（这一批里有两处就是这么来的）。
+
+### 缺陷 25（中等）：`CopyTextureToBuffer` 的 pass 内守卫，Vulkan 侧缺失
+
+D3D12 侧的 `CopyTextureToBuffer` **一直有** `m_in_pass` 守卫；
+Vulkan 侧没有。于是同一段误用代码在 D3D12 上被正确拒绝、
+在 Vulkan 上照发命令 —— 而这个函数内部会发**两条屏障 + 一条拷贝**，
+三条都不允许出现在 render pass 内。一次误用产出 **6 条校验层错误**：
+
+```
+VUID-vkCmdPipelineBarrier-None-09553        can not be called inside
+                                            a dynamic rendering instance
+VUID-vkCmdPipelineBarrier-None-09554        只能含 memory barrier
+VUID-vkCmdPipelineBarrier-srcStageMask-09556
+VUID-vkCmdCopyImageToBuffer-renderpass      must only be called outside
+（两条屏障各三条，加上拷贝一条）
+```
+
+**它是被 `--render-pass-probe` 上双后端抓到的** —— 那条探针里本来就
+有一节专门在 pass 内调这三个命令验证它们被拒绝，而那一节在 Vulkan 上
+从来没跑过。
+
+### 缺陷 26（中等）：Vulkan 的 `GetMemoryStats` 有两处硬编码的谎
+
+```cpp
+stats.live_buffer_count  = 0;  // 缓冲池尚未实现，所以确实是 0
+stats.live_texture_count = 0;  // 同上
+```
+
+那句注释在写下时是对的，但**缓冲池与纹理池此后都实现了**，而这两行
+没有跟着改 —— 于是它们变成了一条谎：池里明明有活的缓冲与纹理，
+查询却报 0。
+
+抓它的正是同一条探针：它断言
+`live_*_count is non-zero while resources exist`，在 D3D12 上一直通过，
+在 Vulkan 上第一次跑就失败：`before destroy: live_buffers=0 live_textures=0`
+—— 而那时池里确实有 2 个缓冲、2 张纹理。
+
+> **探针是对的，后端是错的。**
+
+这是"能力/统计字段说'能用'不说'硬件有'"那条规矩的第二次实例
+（第一次是缺陷 22 的 `timeline_fence` 与 `max_push_constant_size`）。
+
+### 缺陷 27（严重）：两个探针的 `ok` 是覆盖式赋值 —— 打了 FAILED 却退出 0
+
+`render_pass_probe.cpp` 15 处、`texture_probe.cpp` 16 处，全都是：
+
+```cpp
+ok = Step(condition, "message");     // 覆盖
+```
+
+而不是：
+
+```cpp
+ok = ok && Step(condition, "message");   // 累加
+```
+
+后果是**一个靠后的断言只要通过，就会把前面失败的记录擦掉**。
+它立刻显形了 —— 注入缺陷 26 之后：
+
+```
+live_*_count is non-zero while resources exist            FAILED
+live_*_count decreases by exactly one per Destroy          FAILED
+exactly the swap chain's 3 back buffers remain             FAILED
+=== render pass probe FAILED ===
+（而进程退出码 = 0）
+```
+
+**三行 FAILED，退出码 0。** 任何按退出码判断的脚本都会把它当成通过。
+
+【为什么修成 `&=` 而不是与 cube_probe 一致的 `ok = ok && Step(...)`】
+后者**短路**：一旦 ok 变假，后面的 Step 调用整个不执行。而 Step 的条件
+里可能有副作用（如 `Step(device->CreateTexture(...).IsValid(), ...)`），
+于是"一个断言失败"会级联成"后面什么都没做"。
+
+`&=` 无条件求值，所以它是一次**纯粹**的累加修复 ——
+除了 ok 不再被擦掉，执行路径一个字节都没变。附带好处是一次运行
+能看到全部失败，而不是修一个跑一次。
+
+修完立刻验证：注入同一个缺陷，退出码从 0 变成 1。
+
+> **判据**：一个"报告了 FAILED 却退出 0"的检查，与一个从不失败的检查
+> 在脚本眼里完全一样。这与元教训第 10 条同源 ——
+> 检查的结论必须真的能到达做决定的那一处。
+
+### 缺陷 28（轻微）：验收脚本按**断言原文**匹配
+
+验收脚本里有一条：
+
+```powershell
+if ($rpOut -match 'current_state reflects the real tracked state\s+ok')
+```
+
+它匹配的是探针里那条**断言消息的原文**。本轮把那条断言的措辞改了
+（改成"两者之一"，理由见下），于是这一条红了 —— **而失败的是检查，
+不是代码**。
+
+改成匹配一条**稳定的打印**（`target current_state = \w+`）：它的作用是
+"这一节确实跑了"，而"那条断言是否通过"由上面那句 `$rpFailed` 扫描覆盖。
+
+> 按断言原文匹配是脆的：改措辞是一次合法重构，却会静默地让检查失效，
+> 或者像这次一样红在一个与它无关的改动上。
+
+### 顺带：两条只在 D3D12 上成立的断言被改成断言"性质"
+
+**① `current_state` 的具体值。** 探针在那之前做了一次**故意的** before
+误用，而两个后端的善后动作不同：
+
+| | 动作 | 结果状态 |
+|---|---|---|
+| D3D12 | 拒绝 | 仍是 `RenderTarget` |
+| Vulkan | 报告但仍发屏障 | 变成 `ShaderResource` |
+
+所以断言某个具体值等于断言某个后端。改成"两者之一"——
+仍能抓到"状态变成垃圾"，又不会让探针只在一个后端上成立。
+**断言越具体，能覆盖的后端越少。**
+
+**② `pending_retire_count >= 2`。** 契约是"销毁的资源不会在 GPU 还可能
+用到它时被释放"，而两个后端用不同手段达成：D3D12 交给按 frame slot
+分槽的退役队列，Vulkan 直接 `WaitIdle` 之后立即释放。
+断言"被排队"等于**把一个实现手段当成了契约**。
+
+它降级成了打印。这不是"懒得断言"，而是承认：剩下的"资源何时真正释放"
+在单队列 + 无退役队列的后端上**没有跨后端的可观测量** ——
+写成断言只能写成 `pending_retire >= 0`，那是一个恒真的检查。
+
+契约的两个可观测后果探针里都已经有了：句柄立刻失效、跑够帧数后一切归位。
+
+### 顺带：给 Vulkan 补上最后一个**能工作**的缺口
+
+`ClearRenderTarget` / `ClearDepth` 在 D3D12 上有实现、Vulkan 是
+`NotImplemented`。而 Vulkan 侧的注释把它记成"抽象层尚未解决的裂缝"：
+
+> 它需要把图像转到 TRANSFER_DST、调用 vkCmdClearColorImage、再转回
+> 调用者想要的状态 —— 而"调用者想要的状态"它不知道。
+
+**前半句是对的，但它选错了手段。** `vkCmdClearColorImage` 确实要求
+GENERAL / TRANSFER_DST，而且执行完布局**留在 TRANSFER_DST** ——
+所以它天生会改变状态，与 D3D12 的"清屏不改变状态"对不上。
+
+Vulkan 还有另一条路：**一个 `loadOp = CLEAR`、没有任何绘制的
+render pass**。附着点在 pass 开始时被清除，然后 pass 立刻结束 ——
+图像留在**附着点布局**，也就是它进来时的布局。
+
+| | 要求 | 出去时 |
+|---|---|---|
+| `vkCmdClearColorImage` | TRANSFER_DST | 还是 TRANSFER_DST |
+| `loadOp = CLEAR` 的空 pass | COLOR_ATTACHMENT_OPTIMAL | 还是 COLOR_ATTACHMENT_OPTIMAL |
+
+后者与 D3D12 的语义**逐字对应**。
+
+> **教训**：在下结论说"两个 API 语义不等价"之前，先把那个 API 里
+> 所有能达成同一效果的路径列一遍。空 pass 这条路一直在那儿，
+> 只是第一版没想到。
+
+### 这一批的净结果
+
+| | 改前 | 改后 |
+|---|---|---|
+| `--render-pass-probe` | D3D12 专属 | **两个后端**（`--backend` 白名单因此空了） |
+| Vulkan 校验层错误 | 16 条 | **0** |
+| `ClearRenderTarget` / Vulkan | `NotImplemented` | 真实现（空 pass） |
+| pass 外的独立清屏 | **两个后端都没有测试** | 有正向测试：清颜色 B，回读 9/9 |
+| `live_*_count` / Vulkan | 硬编码 0 | 真实值，且与 D3D12 口径一致 |
+| 探针 `ok` 累加 | 两处文件共 31 处覆盖式 | `&=`，退出码可信 |
+
+**一个此前从未被验证的行为**：pass 外的独立清屏。本探针原来只用它做过
+一件事 —— 在 pass 内调用、验证被拒绝。也就是说一个**什么都不做直接
+return** 的实现能让此前每一处断言都通过。新加的判据是"清一个与 A 明显
+不同的颜色 B，回读必须全部是 B"，两个颜色互相钉住。
+
+### 一个重复踩到的坑
+
+改验收脚本时给 `.ps1` 加了中文注释，脚本**直接解析失败**：
+
+```
+Unexpected token '}' in expression or statement.
+```
+
+原因是 PowerShell 5.1 把无 BOM 的文件按 ANSI 读，中文的 UTF-8 字节
+被误解码，产出打乱括号/引号的垃圾。**这正是 `engine/cmake/README.md`
+里第 2 条已经记过的坑，而我又踩了一次。**
+
+现在文件里非 ASCII 字节回到原来的 12 个（只在第 1 行），
+并且在那段注释旁写明了"这个文件按 ANSI 读，保持 ASCII"。
+
+---
+
+## 第九批：把"失败进不了退出码"这一类堵死（缺陷 29）
+
+### 缺陷 29（严重）：上一批只治了症，没有断根
+
+上一批把 `render_pass_probe` 与 `texture_probe` 里 31 处 `ok = Step(...)`
+改成了 `ok &= Step(...)`。那修好了**当前这份代码**，但没让这类错误
+不可能再发生 —— 下一个人新写一行 `ok = Step(...)` 就复发。
+
+而且"失败进不了 ok"其实有**两个**机制，改 `&=` 只堵住了一个：
+
+| 机制 | 形态 | 上一批之后 |
+|---|---|---|
+| ① 覆盖 | `ok = Step(...)` —— 擦掉之前的失败 | 已修（31 处） |
+| ② 丢弃 | `Step(...)` —— 返回值根本没接 | **没查过** |
+
+② 在本仓库里**真实存在**：`scene.cpp` 有三处
+`Probe::Step("scene", ...)` 丢掉了返回值。它们恰好被
+`scene_ok = not_blank && has_geometry && many_colors;` 覆盖了，所以没出事 ——
+但那是"碰巧"，与缺陷 9/24 那两次是同一句话。
+
+### 修法：把记账从 `ok` 里搬出来
+
+六个探针的 `Step` 现在自己累计失败次数，**退出码由计数决定**：
+
+```cpp
+// 退出码不看 ok，看这个计数
+int g_step_failures = 0;
+
+bool Step(bool ok, const char* what)
+{
+    if (!ok) { ++g_step_failures; }
+    ...
+    return ok;
+}
+...
+const bool all_passed = ok && g_step_failures == 0;
+std::fprintf(stderr, "\n=== x probe %s ===\n", all_passed ? "DONE" : "FAILED");
+return all_passed ? 0 : 1;
+```
+
+于是上面两个机制**同时失效**：不管 `ok` 怎么写，失败都进过计数器。
+
+这不是新发明的形状 —— `contract_test.cpp` 从第一天起就用
+`g_failures` 计数，从来没这个毛病。**现在六个探针都是那个形状了。**
+
+### 可证伪性：把覆盖式写法和一个真失败同时放回去
+
+注入两处：
+1. 把最后一条断言改回 `ok = Step(...)`（覆盖式）
+2. 把 Vulkan 的 `GetMemoryStats` 还原成硬编码 0（制造 3 个真失败）
+
+结果：
+
+```
+live_*_count is non-zero while resources exist          FAILED
+live_*_count decreases by exactly one per Destroy        FAILED
+exactly the swap chain's 3 back buffers remain           FAILED
+=== render pass probe DONE ===        <- ok 被最后那条覆盖回了 true
+（退出码 = 1）
+```
+
+**退出码对了，而总结行错了。** 这暴露出一处新的不一致：总结行还在看 `ok`。
+所以顺带把两者统一成同一个值（`all_passed`）——
+**一个程序里同一个判断有两处来源，就迟早会给出两个答案。**
+
+### 顺带：我自己在批量替换时改错了一处
+
+把六个探针的最终返回改成看计数时，我用了一个**过于通用的模式**：
+
+```
+替换 "return ok;"  ->  "return (ok && g_step_failures == 0) ? 0 : 1;"
+```
+
+而 `swapchain_probe.cpp` 里 `return ok;` **只出现一次** ——
+它是 **`Step` 函数自己的返回**，不是探针的最终返回（那个是 `return 0;`）。
+替换之后：
+
+```cpp
+bool Step(bool ok, const char* what) { ...; return (ok && g_step_failures == 0) ? 0 : 1; }
+```
+
+`Step` 返回 `int` 被转成 `bool`，而**含义反了**：断言通过时返回 0（false），
+于是每个 `if (!Step(...))` 都触发早退。症状是探针在第一条断言之后
+就静默返回，退出码 1，而**一行 FAILED 都没有**。
+
+抓到它的是全量回归里那条反常的记录：
+
+```
+--swapchain-probe    exit=1     failed=0      <- 退出 1 却没有失败
+```
+
+> **"退出 1 但没有失败"和"退出 0 但有失败"是同一类问题的两面：
+> 退出码与失败记录不一致。** 上一批修的是后者，这一批自己造出了前者，
+> 而两者都是靠**同时看这两个数**发现的。
+
+教训：**批量替换的模式要匹配"它是什么"，不是"它长什么样"。**
+`return ok;` 与 `return ok ? 0 : 1;` 长得完全不同，而前者是 `Step` 的、
+后者才是探针的 —— 用文本模式去区分它们，就是在赌它只出现一次。
+（同一族的历史：`push_back` → `Allocate` 的批量替换曾让 PSO 缓存注册
+变成不可达的死代码，编译器只说"index 未声明"。）
+
+### 这一批的净结果
+
+| | 改前 | 改后 |
+|---|---|---|
+| 失败进退出码的机制 | 靠每处 `ok` 写对 | **由计数决定**，两种机制都失效 |
+| 总结行与退出码 | 两处各自看 `ok` | 同一个 `all_passed` |
+| 六个探针 | 形状不一（3 种写法） | 与 `contract_test` 同一种形状 |
+

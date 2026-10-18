@@ -1,0 +1,212 @@
+---
+# ═══════════════════════════════════════════════════════════════════════
+# Daedalus 引擎 C++ 代码格式
+#
+# 【这份配置的写法原则：贴着现有代码写，而不是重新发明一套】
+#
+# 它不是"我喜欢的风格"，而是**把仓库里已经占绝对多数的写法固定下来**。
+# 依据是实测的（扫 62 个文件 / 24106 行）：
+#
+#   缩进 4 空格        9344 行用 4 空格（第二名 8 空格，是嵌套层）
+#   列宽 ~100          超过 100 列的行只有 197 行，超过 120 列的 13 行
+#   指针靠左           323 处 `Type* name`，0 处 `Type *name`
+#   namespace 不缩进  0 处缩进的 namespace
+#   访问修饰符顶格     15 处顶格，0 处缩进（在 render/ 下）
+#
+# 换句话说：**只有"大括号换行"这一条是本次真正改变的规则**，
+# 其余都是把现状写下来。这样 diff 才读得懂 ——
+# 一份把全仓库重排一遍的格式化提交，等于把真实改动淹掉。
+#
+# 【为什么用 Custom 而不是 BreakBeforeBraces: Allman】
+# Allman 是"全部换行"的简写，但它对 BeforeLambdaBody 的处理
+# 由 clang-format 版本决定，而这里**明确要求 lambda 也换行**。
+# 逐项列出来还顺带起到了文档作用：读的人能看到究竟管了哪些结构。
+# ═══════════════════════════════════════════════════════════════════════
+Language: Cpp
+BasedOnStyle: LLVM
+
+# ── 缩进 ──────────────────────────────────────────────────────────────
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+# 顶格。注意这个值是**相对类体缩进**的偏移：类体内容在 4 列，
+# 所以 -4 得到 `public:` 在第 0 列。
+AccessModifierOffset: -4
+# namespace 内容不缩进 —— 否则每层 namespace 都吃掉 4 列，
+# 而这个项目用 `Daedalus::RHI` 这样的两层命名空间。
+NamespaceIndentation: None
+# 【case 标签要缩进 —— 与现有代码一致】
+# 我第一版写的是 false（LLVM 默认），实测会把仓库里**每一处 switch
+# 的每个 case** 都往左移 4 列，纯噪音。
+IndentCaseLabels: true
+
+# ── 列宽 ──────────────────────────────────────────────────────────────
+# 实测最长行 133，99.2% 的行在 100 列以内。定 100 而不是 120：
+# 120 会让本来就该拆开的行继续膨胀。
+ColumnLimit: 100
+
+# ── 大括号：全部换行 ──────────────────────────────────────────────────
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: true
+  AfterClass: true
+  AfterControlStatement: true      # if / for / while / switch
+  AfterEnum: true
+  AfterFunction: true              # ← 本次要加的规则
+  AfterNamespace: true
+  AfterStruct: true
+  AfterUnion: true
+  AfterExternBlock: false
+  BeforeCatch: true
+  BeforeElse: true
+  BeforeLambdaBody: true           # ← lambda 的 { 也换行
+  BeforeWhile: true                # do-while 的 while
+  IndentBraces: false
+  # 空函数 / 空类体不拆成两行 —— `{}` 保持紧凑。
+  # 注意这与"左括号换行"不矛盾：`void Clear()\n{\n}` 会多出两行噪音，
+  # 而空体里没有内容需要"换行来区分"。
+  SplitEmptyFunction: false
+  SplitEmptyRecord: false
+  SplitEmptyNamespace: false
+
+# ── 短结构不允许挤在一行（与 Allman 一致）────────────────────────────
+#
+# 【为什么这几个必须是 None/Never，而不是"保持现状"】
+# `if (x) { return; }` 这种写法里，左括号**没有换行** ——
+# 它违反的正是本次要建立的规则。留一个例外，规则就变成
+# "大多数情况下换行"，而那与"换行"是两条不同的规则。
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+# 【这一条与上面几条是**不同性质**的，不能一起禁掉】
+#
+# `case SamplerDesc::Filter::Nearest: return VK_FILTER_NEAREST;`
+# 里**没有大括号**，所以它根本不违反"左括号换行"这条规则。
+# 而它正是那些翻译表能一眼核对完的原因 —— 把每一行拆成两行，
+# 表格就变成了流水账，读的人再也看不出"哪个枚举映到哪个常量"。
+#
+# 我第一版把它设成 false（LLVM 默认），实测会把仓库里所有
+# switch 翻译表全部拆开。**那不是在执行规则，是在扩大规则。**
+# 规则是"大括号换行"，不是"所有东西都拆成一行一件事"。
+AllowShortCaseLabelsOnASingleLine: true
+# 【这一条与 BeforeLambdaBody 是配合关系，不是矛盾】
+# BeforeLambdaBody 管的是"有实体的 lambda 把 { 换到下一行"；
+# 这一条管的是"整个 lambda 短到能塞进一行时，就不要拆"。
+# 两者一起的效果：`[]{ return c.vendor_id; }` 保持紧凑，
+# 而多行 lambda 的 { 独占一行。
+AllowShortLambdasOnASingleLine: Empty
+
+# ── 指针与引用 ────────────────────────────────────────────────────────
+# `const char* name` / `VkBuffer& out` —— 与全仓库 323:0 的现状一致
+PointerAlignment: Left
+ReferenceAlignment: Pointer
+DerivePointerAlignment: false
+
+# ── 不许"改写内容"的几项 ─────────────────────────────────────────────
+#
+# 【这一组是本配置文件里最值得解释的部分】
+#
+# clang-format 的 LLVM 默认里有几项不是在挪空白，而是在**增删字符**。
+# 它们都是好习惯，但它们让"格式化"这个动作不再可验证 ——
+# 而本次的目标只是"大括号换行"。
+#
+# 实测抓到的那一个：
+#   FixNamespaceComments: true
+#   -> 在每个 `}` 后面补 `// namespace Daedalus`
+#   -> 22 个文件因此多了 19 个非空白字符
+# 我就是靠"把文件去掉所有空白后逐字符比对"发现的 ——
+# 格式化**只应该挪空白**，所以那个比对必须完全相等。
+# 一旦它不等，就说明工具改的不只是格式。
+#
+# 判据很干脆：**格式化前后，去掉全部空白之后的文本必须逐字符相同。**
+# 这条不变量可以用来验收任何格式化工具的配置。
+FixNamespaceComments: false
+SortUsingDeclarations: false
+# ReflowComments 会重排注释的行宽。这个仓库的注释是**刻意分行**的
+# （短句一行一个论点），重排会把它们揉成一段。
+ReflowComments: false
+InsertNewlineAtEOF: true          # 这一项只加一个换行，属于空白
+
+# ── 空格 ──────────────────────────────────────────────────────────────
+SpaceBeforeParens: ControlStatements      # `if (` 有空格，`Foo(` 没有
+SpaceInEmptyParentheses: false
+SpacesInParentheses: false
+SpacesInAngles: false
+SpaceAfterTemplateKeyword: false
+SpaceBeforeInheritanceColon: true
+SpaceBeforeCtorInitializerColon: true
+SpaceBeforeAssignmentOperators: true
+# 一元运算符与操作数之间不留空格：`!valid`、`*ptr`、`&ref`
+SpaceAfterCStyleCast: false
+Cpp11BracedListStyle: true
+SpaceBeforeCpp11BracedList: false
+
+# ── 一处 clang-format 做不到的：空花括号 { } ──────────────────────────
+#
+# 仓库现在的写法是 `VkSamplerCreateInfo info{ };`（317 处），
+# 而 `{}` 只有 28 处。但 **clang-format 没有保留这个空格的选项**
+# （没有 SpaceInEmptyBraces 这个键，实测报 unknown key），
+# 所以格式化之后 `{ }` 一律变成 `{}`。
+#
+# 这是选择 clang-format 的**已知代价**，不是疏漏，写在这里免得
+# 下次有人看到那一大片 `{ }` -> `{}` 的 diff 以为是配置写错了。
+# 反过来，如果哪天想保留 `{ }`，唯一的路是弃用 clang-format
+# 改用手写检查脚本 —— 那就是另一个取舍了。
+
+# ── 对齐 ──────────────────────────────────────────────────────────────
+# 连续赋值 / 声明**不**对齐。
+# 【为什么】对齐会让"改一个名字"变成"改一整段"的 diff，
+# 而那样一来 review 就再也看不出哪一行是真的变了。
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+AlignConsecutiveMacros: false
+AlignEscapedNewlines: Left
+AlignTrailingComments: false
+AlignOperands: AlignAfterOperator
+# 行尾注释保持至少两个空格
+SpacesBeforeTrailingComments: 2
+
+# ── 换行策略 ──────────────────────────────────────────────────────────
+BinPackArguments: false           # 每个实参各占一行，而不是"塞满为止"
+BinPackParameters: false
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: true
+ConstructorInitializerAllOnOneLineOrOnePerLine: true
+BreakConstructorInitializers: BeforeColon
+BreakInheritanceList: BeforeColon
+PackConstructorInitializers: Never
+AlwaysBreakTemplateDeclarations: Yes
+BreakStringLiterals: false        # 不拆字符串字面量（会改变内容语义）
+
+# ── include 顺序 ──────────────────────────────────────────────────────
+# 【不排序 —— 这一条是刻意的，理由是"它不属于格式"】
+#
+# 第一版开了 SortIncludes，实测把 d3d12_device.hpp 的 include 重排了：
+#   device.hpp / resource_pool.hpp / d3d12_descriptor_allocator.hpp
+#   -> d3d12_descriptor_allocator.hpp / device.hpp / resource_pool.hpp
+# 而那个文件里的注释恰好写着每一条 include **为什么在那个位置**
+# （"Device 的接口里有 MapBuffer…"）。重排之后注释与代码就对不上了。
+#
+# 更根本的理由：include 的顺序可以是**语义**的（谁依赖谁、谁先声明
+# 前置宏），而排序器只看字符串。一条"按字母排"的规则在这类文件上
+# 一定是错的，而它错的时候不会报错，只会让人读不懂。
+SortIncludes: Never
+IncludeBlocks: Preserve
+
+# ═══════════════════════════════════════════════════════════════════════
+# 用法
+#
+#   检查（不改文件，有差异则退出码非 0）：
+#       clang-format --dry-run --Werror <files>
+#
+#   就地格式化：
+#       clang-format -i <files>
+#
+#   只格式化改动过的文件（推荐，避免整仓重排的巨型 diff）：
+#       git diff --name-only --diff-filter=ACM | clang-format -i --files=/dev/stdin
+#
+# 【为什么排除 3rdparty】那里面每个库自带 .clang-format，
+# 而"统一风格"不该覆盖第三方代码 —— 那会让升级库变成冲突。
+# ═══════════════════════════════════════════════════════════════════════

@@ -42,8 +42,8 @@ public:
     static void LogRegisteredBackends();
 
     // ── 基本信息 ────────────────────────────────────────────────
-    virtual BackendApi        GetBackendApi() const = 0;
-    virtual const DeviceCaps& GetCaps()       const = 0;
+    virtual BackendApi GetBackendApi() const = 0;
+    virtual const DeviceCaps& GetCaps() const = 0;
 
     // ── 帧生命周期（顺序固定，不要打乱）──────────────────────────
     //
@@ -56,9 +56,9 @@ public:
     // 退役队列的判据就是 frame slot 的 fence：第 N 帧请求销毁的资源，
     // 在第 N + frames_in_flight 帧的 fence 通过后真正释放。
     // 不建全局 MPMC 收尸队列（UE 那条路实测每帧 >5ms）——见决策 1、2。
-    virtual void     BeginFrame() = 0;
-    virtual void     EndFrame()   = 0;
-    virtual uint32_t GetFrameIndex() const = 0;   // [0, frames_in_flight)
+    virtual void BeginFrame() = 0;
+    virtual void EndFrame() = 0;
+    virtual uint32_t GetFrameIndex() const = 0;  // [0, frames_in_flight)
 
     // 阻塞直到 GPU 空闲。仅用于：初始化、resize、截图、退出。
     // 绝不要每帧调用它 —— 那等于放弃 CPU/GPU 重叠。
@@ -66,22 +66,22 @@ public:
 
     // ── 交换链 ──────────────────────────────────────────────────
     virtual SwapChainHandle CreateSwapChain(const SwapChainDesc& desc) = 0;
-    virtual void            DestroySwapChain(SwapChainHandle handle)   = 0;
-    virtual void            ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height) = 0;
+    virtual void DestroySwapChain(SwapChainHandle handle) = 0;
+    virtual void ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height) = 0;
 
     // 当前帧应该渲染到哪张后备缓冲。BeginFrame 之后调用有效。
-    virtual TextureHandle   GetCurrentBackBuffer(SwapChainHandle handle) = 0;
+    virtual TextureHandle GetCurrentBackBuffer(SwapChainHandle handle) = 0;
 
     // ── 资源创建 ────────────────────────────────────────────────
     // 这里允许调用 Create*。CommandList 上不允许 —— 见 command_list.hpp 顶部说明。
-    virtual BufferHandle         CreateBuffer(const BufferDesc& desc) = 0;
-    virtual TextureHandle        CreateTexture(const TextureDesc& desc) = 0;
-    virtual SamplerHandle        CreateSampler(const SamplerDesc& desc) = 0;
-    virtual ShaderHandle         CreateShader(const ShaderDesc& desc) = 0;
+    virtual BufferHandle CreateBuffer(const BufferDesc& desc) = 0;
+    virtual TextureHandle CreateTexture(const TextureDesc& desc) = 0;
+    virtual SamplerHandle CreateSampler(const SamplerDesc& desc) = 0;
+    virtual ShaderHandle CreateShader(const ShaderDesc& desc) = 0;
     virtual PipelineLayoutHandle CreatePipelineLayout(const PipelineLayoutDesc& desc) = 0;
-    virtual PipelineHandle       CreateRenderPipeline(const RenderPipelineDesc& desc) = 0;
-    virtual BindGroupHandle      CreateBindGroup(const BindGroupDesc& desc) = 0;
-    virtual FenceHandle          CreateFence(uint64_t initial_value = 0) = 0;
+    virtual PipelineHandle CreateRenderPipeline(const RenderPipelineDesc& desc) = 0;
+    virtual BindGroupHandle CreateBindGroup(const BindGroupDesc& desc) = 0;
+    virtual FenceHandle CreateFence(uint64_t initial_value = 0) = 0;
 
     // ── 资源查询 ────────────────────────────────────────────────
     //
@@ -106,24 +106,24 @@ public:
     // 拼屏障"用的。状态转换的唯一入口仍然是 CommandList::Transition。
     struct BufferInfo
     {
-        uint64_t      size { 0 };
-        BufferUsage   usage { BufferUsage::None };
-        ResourceState current_state { ResourceState::Undefined };
-        bool          is_valid { false };
+        uint64_t size{0};
+        BufferUsage usage{BufferUsage::None};
+        ResourceState current_state{ResourceState::Undefined};
+        bool is_valid{false};
     };
     struct TextureInfo
     {
-        uint32_t width { 0 }, height { 0 }, depth { 0 };
-        uint16_t mip_levels { 0 }, array_size { 0 };
-        TextureFormat format { TextureFormat::Unknown };
-        ResourceState current_state { ResourceState::Undefined };
-        bool          is_valid { false };
+        uint32_t width{0}, height{0}, depth{0};
+        uint16_t mip_levels{0}, array_size{0};
+        TextureFormat format{TextureFormat::Unknown};
+        ResourceState current_state{ResourceState::Undefined};
+        bool is_valid{false};
     };
-    virtual BufferInfo  GetBufferInfo(BufferHandle handle)   const = 0;
+    virtual BufferInfo GetBufferInfo(BufferHandle handle) const = 0;
     virtual TextureInfo GetTextureInfo(TextureHandle handle) const = 0;
 
     // 把资源留在某个状态。用于跨帧的初始状态设定，不要在帧中间随意调用。
-    virtual void        SetResourceState(TextureHandle handle, ResourceState state) = 0;
+    virtual void SetResourceState(TextureHandle handle, ResourceState state) = 0;
 
     // ── 回读所需大小的查询 ──────────────────────────────────────
     //
@@ -138,8 +138,8 @@ public:
     // 通用规则：**属于帧生命周期的东西才放在 CommandList 上。**
     // （TextureCopy 与 TextureCopyRequirements 定义在 readback.hpp ——
     //   Device 与 CommandList 双方都要用，放任一方都会循环包含）
-    virtual TextureCopyRequirements QueryTextureCopyRequirements(
-        const TextureCopy& region) const = 0;
+    virtual TextureCopyRequirements
+    QueryTextureCopyRequirements(const TextureCopy& region) const = 0;
 
     // ── 回读用的映射 ────────────────────────────────────────────
     //
@@ -155,8 +155,8 @@ public:
     //      （WaitIdle，或等对应的 fence）
     struct MappedBuffer
     {
-        void*    data      { nullptr };
-        uint64_t size      { 0 };
+        void* data{nullptr};
+        uint64_t size{0};
         // 【这个字段在修正缺陷 1 之后才有真值】
         // 它由**后端的回读路径**设置（见 CommandList::CopyTextureToBuffer），
         // 因为行距是后端决定的布局细节。
@@ -164,21 +164,21 @@ public:
         // 曾经它永远是 0 —— 而一个永远为 0 的字段比没有这个字段更糟：
         // 调用方会读它、按 0 跨行、然后解码出一堆垃圾。
         // 这与"调用方自己记住传进去的 row_pitch"是同一个问题的两面。
-        uint32_t row_pitch { 0 };
-        bool     is_valid  { false };
+        uint32_t row_pitch{0};
+        bool is_valid{false};
     };
     virtual MappedBuffer MapBuffer(BufferHandle handle) = 0;
-    virtual void         UnmapBuffer(BufferHandle handle) = 0;
+    virtual void UnmapBuffer(BufferHandle handle) = 0;
 
     // ── 销毁（进退役队列，不是立即释放）──────────────────────────
-    virtual void Destroy(BufferHandle handle)         = 0;
-    virtual void Destroy(TextureHandle handle)        = 0;
-    virtual void Destroy(SamplerHandle handle)        = 0;
-    virtual void Destroy(ShaderHandle handle)         = 0;
-    virtual void Destroy(PipelineHandle handle)       = 0;
+    virtual void Destroy(BufferHandle handle) = 0;
+    virtual void Destroy(TextureHandle handle) = 0;
+    virtual void Destroy(SamplerHandle handle) = 0;
+    virtual void Destroy(ShaderHandle handle) = 0;
+    virtual void Destroy(PipelineHandle handle) = 0;
     virtual void Destroy(PipelineLayoutHandle handle) = 0;
-    virtual void Destroy(BindGroupHandle handle)      = 0;
-    virtual void Destroy(FenceHandle handle)          = 0;
+    virtual void Destroy(BindGroupHandle handle) = 0;
+    virtual void Destroy(FenceHandle handle) = 0;
 
     // ── 命令录制 ────────────────────────────────────────────────
     // 单队列阶段三类 queue 返回同一个列表；等到真正引入多队列时接口不变。
@@ -187,19 +187,19 @@ public:
     // ── 描述符与内存现状（用于 --dump-caps / 泄漏排查）────────────
     struct MemoryStats
     {
-        uint64_t total_allocated_bytes { 0 };
+        uint64_t total_allocated_bytes{0};
 
         // 【M4 之前这两个恒为 0】
         // 为什么现在不"先填个有效值"：真正权威的存活对象统计来自 M4 的
         // 句柄池（ResourcePool<T>），在它存在之前，这两个字段只能是假的。
         // 填一个看起来合理的数字比返回 0 更糟 —— 它会让泄漏检测
         // 在不知不觉中失效，而"泄漏检测失效"比"暂时没有泄漏检测"危险得多。
-        uint64_t live_buffer_count     { 0 };
-        uint64_t live_texture_count    { 0 };
+        uint64_t live_buffer_count{0};
+        uint64_t live_texture_count{0};
 
         // pending_retire_count 现在就是真实的：退役队列已经工作
         // （RetireObject / CollectRetiredObjects）。
-        uint64_t pending_retire_count  { 0 };
+        uint64_t pending_retire_count{0};
 
         // ── 采样器 ───────────────────────────────────────────────
         //
@@ -212,7 +212,7 @@ public:
         // 唯一可对照对象。把这个数暴露出来，跨后端探针就能用**返回值**
         // 而不是解析日志来验证资源生命周期 ——
         // 前者是可证伪的判据，后者只是"看起来对"。
-        uint64_t live_sampler_count    { 0 };
+        uint64_t live_sampler_count{0};
     };
     virtual MemoryStats GetMemoryStats() const = 0;
 
@@ -226,8 +226,8 @@ public:
     virtual TransitionStats GetTransitionStats() const = 0;
 
     // ── 调试标记 ────────────────────────────────────────────────
-    virtual void SetObjectName(BufferHandle handle,   const char* name) = 0;
-    virtual void SetObjectName(TextureHandle handle,  const char* name) = 0;
+    virtual void SetObjectName(BufferHandle handle, const char* name) = 0;
+    virtual void SetObjectName(TextureHandle handle, const char* name) = 0;
     virtual void SetObjectName(PipelineHandle handle, const char* name) = 0;
 };
 
@@ -247,19 +247,19 @@ void InitializeRHI();
 namespace Backend
 {
 #if PLATFORM_WINDOWS
-    void RegisterD3D12();   // d3d12/d3d12_device.cpp
+void RegisterD3D12();  // d3d12/d3d12_device.cpp
 #endif
-    // 【Vulkan 没有摆在 #if PLATFORM_WINDOWS 里面】
-    // 它不像 D3D12 那样只在 Windows 上存在 —— Vulkan 是跨平台的，
-    // 所以声明无条件存在。真正的"这个后端有没有被编进来"由 CMake 的
-    // Daedalus_RHI_HAS_VULKAN 决定，而那是**构建配置**，与平台是两个维度。
-    //
-    // 把这两个维度混在一起（例如用 #if PLATFORM_WINDOWS 保护 Vulkan）
-    // 会在往 Linux 移植时立刻出问题：声明没了，而实现还在。
-    void RegisterVulkan();  // vulkan/vulkan_device.cpp
+// 【Vulkan 没有摆在 #if PLATFORM_WINDOWS 里面】
+// 它不像 D3D12 那样只在 Windows 上存在 —— Vulkan 是跨平台的，
+// 所以声明无条件存在。真正的"这个后端有没有被编进来"由 CMake 的
+// Daedalus_RHI_HAS_VULKAN 决定，而那是**构建配置**，与平台是两个维度。
+//
+// 把这两个维度混在一起（例如用 #if PLATFORM_WINDOWS 保护 Vulkan）
+// 会在往 Linux 移植时立刻出问题：声明没了，而实现还在。
+void RegisterVulkan();  // vulkan/vulkan_device.cpp
 
-    // 打印可枚举的适配器。用于 --probe 与排查「选错显卡」。
-    void EnumerateD3D12Adapters();
+// 打印可枚举的适配器。用于 --probe 与排查「选错显卡」。
+void EnumerateD3D12Adapters();
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

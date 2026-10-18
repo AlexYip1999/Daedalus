@@ -18,7 +18,7 @@
 // 【这个包含是必需的，原因值得记下来】
 //
 // 本文件在 ResizeSwapChain / 设备销毁路径里有
-// `m_command_list_wrappers[slot].reset()` —— 而 reset() 一个
+// `m_frame_slots[slot].wrapper.reset()` —— 而 reset() 一个
 // unique_ptr<D3D12CommandList> **需要完整类型**（否则 MSVC 报
 // "can't delete an incomplete type"）。
 //
@@ -39,32 +39,32 @@ namespace Daedalus::RHI
 
 namespace
 {
-    // DXGI 格式映射。目前只覆盖交换链与常见渲染目标用得到的。
-    // 【陷阱】flip model 不支持 B8G8R8A8 以外的 8 位格式作为后备缓冲；
-    // 用 R8G8B8A8_UNORM 会得到 DXGI_ERROR_INVALID_CALL，且不提示原因。
-    DXGI_FORMAT ToDXGIFormat(TextureFormat format)
+// DXGI 格式映射。目前只覆盖交换链与常见渲染目标用得到的。
+// 【陷阱】flip model 不支持 B8G8R8A8 以外的 8 位格式作为后备缓冲；
+// 用 R8G8B8A8_UNORM 会得到 DXGI_ERROR_INVALID_CALL，且不提示原因。
+DXGI_FORMAT ToDXGIFormat(TextureFormat format)
+{
+    switch (format)
     {
-        switch (format)
-        {
-            case TextureFormat::R8_UNORM:             return DXGI_FORMAT_R8_UNORM;
-            case TextureFormat::R8G8B8A8_UNORM:       return DXGI_FORMAT_R8G8B8A8_UNORM;
-            case TextureFormat::R8G8B8A8_UNORM_SRGB:  return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-            case TextureFormat::B8G8R8A8_UNORM:       return DXGI_FORMAT_B8G8R8A8_UNORM;
-            case TextureFormat::B8G8R8A8_UNORM_SRGB:  return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-            case TextureFormat::R16_FLOAT:            return DXGI_FORMAT_R16_FLOAT;
-            case TextureFormat::R16G16_FLOAT:         return DXGI_FORMAT_R16G16_FLOAT;
-            case TextureFormat::R16G16B16A16_FLOAT:   return DXGI_FORMAT_R16G16B16A16_FLOAT;
-            case TextureFormat::R32_FLOAT:            return DXGI_FORMAT_R32_FLOAT;
-            case TextureFormat::R32G32_FLOAT:         return DXGI_FORMAT_R32G32_FLOAT;
-            case TextureFormat::R32G32B32_FLOAT:      return DXGI_FORMAT_R32G32B32_FLOAT;
-            case TextureFormat::R32G32B32A32_FLOAT:   return DXGI_FORMAT_R32G32B32A32_FLOAT;
-            case TextureFormat::D32_FLOAT:            return DXGI_FORMAT_D32_FLOAT;
-            case TextureFormat::D24_UNORM_S8_UINT:    return DXGI_FORMAT_D24_UNORM_S8_UINT;
-            case TextureFormat::Unknown:              return DXGI_FORMAT_UNKNOWN;
-        }
-        return DXGI_FORMAT_UNKNOWN;
+        case TextureFormat::R8_UNORM: return DXGI_FORMAT_R8_UNORM;
+        case TextureFormat::R8G8B8A8_UNORM: return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case TextureFormat::R8G8B8A8_UNORM_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        case TextureFormat::B8G8R8A8_UNORM: return DXGI_FORMAT_B8G8R8A8_UNORM;
+        case TextureFormat::B8G8R8A8_UNORM_SRGB: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        case TextureFormat::R16_FLOAT: return DXGI_FORMAT_R16_FLOAT;
+        case TextureFormat::R16G16_FLOAT: return DXGI_FORMAT_R16G16_FLOAT;
+        case TextureFormat::R16G16B16A16_FLOAT: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+        case TextureFormat::R32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+        case TextureFormat::R32G32_FLOAT: return DXGI_FORMAT_R32G32_FLOAT;
+        case TextureFormat::R32G32B32_FLOAT: return DXGI_FORMAT_R32G32B32_FLOAT;
+        case TextureFormat::R32G32B32A32_FLOAT: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+        case TextureFormat::D32_FLOAT: return DXGI_FORMAT_D32_FLOAT;
+        case TextureFormat::D24_UNORM_S8_UINT: return DXGI_FORMAT_D24_UNORM_S8_UINT;
+        case TextureFormat::Unknown: return DXGI_FORMAT_UNKNOWN;
     }
-} // namespace
+    return DXGI_FORMAT_UNKNOWN;
+}
+}  // namespace
 
 // ─────────────────────────────────────────────────────────────────────
 // 交换链创建
@@ -74,16 +74,16 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
     if (desc.native_window == nullptr)
     {
         std::fprintf(stderr, "[RHI][D3D12] CreateSwapChain: native_window is null\n");
-        return { };
+        return {};
     }
 
     auto chain = std::make_shared<D3D12SwapChain>();
-    chain->hwnd         = static_cast<HWND>(desc.native_window);
-    chain->width        = desc.width;
-    chain->height       = desc.height;
+    chain->hwnd = static_cast<HWND>(desc.native_window);
+    chain->width = desc.width;
+    chain->height = desc.height;
     chain->buffer_count = (desc.buffer_count < 2) ? 2 : desc.buffer_count;
-    chain->format       = desc.format;
-    chain->vsync        = desc.vsync;
+    chain->format = desc.format;
+    chain->vsync = desc.vsync;
 
     // ── ① 检查是否支持 tearing ────────────────────────────────────
     //
@@ -105,21 +105,21 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
     }
 
     // ── ② 描述交换链 ──────────────────────────────────────────────
-    DXGI_SWAP_CHAIN_DESC1 swap_desc{ };
-    swap_desc.Width            = desc.width;
-    swap_desc.Height           = desc.height;
-    swap_desc.Format           = ToDXGIFormat(desc.format);
-    swap_desc.Stereo           = FALSE;
+    DXGI_SWAP_CHAIN_DESC1 swap_desc{};
+    swap_desc.Width = desc.width;
+    swap_desc.Height = desc.height;
+    swap_desc.Format = ToDXGIFormat(desc.format);
+    swap_desc.Stereo = FALSE;
     // flip model 不支持 MSAA —— 采样数必须是 1。多重采样要靠离屏目标自己做。
-    swap_desc.SampleDesc       = { 1, 0 };
-    swap_desc.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    swap_desc.BufferCount      = chain->buffer_count;
+    swap_desc.SampleDesc = {1, 0};
+    swap_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    swap_desc.BufferCount = chain->buffer_count;
     // FLIP_DISCARD 是现代唯一正确选择：不保留上一帧内容，且没有旧的
     // DXGI_SWAP_EFFECT_DISCARD 那次隐式拷贝。
-    swap_desc.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    swap_desc.AlphaMode        = DXGI_ALPHA_MODE_UNSPECIFIED;
-    swap_desc.Scaling          = DXGI_SCALING_STRETCH;
-    swap_desc.Flags            = 0;
+    swap_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    swap_desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+    swap_desc.Scaling = DXGI_SCALING_STRETCH;
+    swap_desc.Flags = 0;
     if (chain->allow_tearing && !desc.vsync)
     {
         swap_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
@@ -128,7 +128,7 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
     if (swap_desc.Format == DXGI_FORMAT_UNKNOWN)
     {
         std::fprintf(stderr, "[RHI][D3D12] CreateSwapChain: unsupported format\n");
-        return { };
+        return {};
     }
 
     // ── ③ 创建交换链 ──────────────────────────────────────────────
@@ -142,17 +142,17 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
         if (FAILED(m_factory.As(&factory2)))
         {
             std::fprintf(stderr, "[RHI][D3D12] CreateSwapChain: factory has no IDXGIFactory2\n");
-            return { };
+            return {};
         }
 
         ComPtr<IDXGISwapChain1> swap_chain1;
-        const HRESULT hr = factory2->CreateSwapChainForHwnd(
-            m_command_queue.Get(),      // ← 命令队列
-            chain->hwnd,
-            &swap_desc,
-            nullptr,                    // 全屏描述，窗口模式传 nullptr
-            nullptr,                    // 输出限制，传 nullptr 用默认
-            &swap_chain1);
+        const HRESULT hr =
+            factory2->CreateSwapChainForHwnd(m_command_queue.Get(),  // ← 命令队列
+                                             chain->hwnd,
+                                             &swap_desc,
+                                             nullptr,  // 全屏描述，窗口模式传 nullptr
+                                             nullptr,  // 输出限制，传 nullptr 用默认
+                                             &swap_chain1);
 
         if (FAILED(hr))
         {
@@ -161,13 +161,13 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
                          "             Most likely causes: format not supported by flip model\n"
                          "             (only B8G8R8A8_* works), or an invalid HWND.\n",
                          static_cast<unsigned long>(hr));
-            return { };
+            return {};
         }
 
         if (FAILED(swap_chain1.As(&chain->swap_chain)))
         {
             std::fprintf(stderr, "[RHI][D3D12] CreateSwapChain: no IDXGISwapChain3\n");
-            return { };
+            return {};
         }
     }
 
@@ -193,22 +193,22 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
     // flip model 下 GetCurrentBackBufferIndex() 每帧可能不同（轮转）。
     // RTV 是按缓冲下标建的，渲染时用当前下标的那个。
     {
-        D3D12_DESCRIPTOR_HEAP_DESC heap_desc{ };
+        D3D12_DESCRIPTOR_HEAP_DESC heap_desc{};
         // 非着色器可见：RTV 只被命令列表的 OM 阶段使用，不需要被着色器采样。
         // 开成 SHADER_VISIBLE 会白白占用一个描述符堆名额。
-        heap_desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
         heap_desc.NumDescriptors = chain->buffer_count;
-        heap_desc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-        heap_desc.NodeMask       = 0;
+        heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        heap_desc.NodeMask = 0;
 
         if (FAILED(m_device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&chain->rtv_heap))))
         {
             std::fprintf(stderr, "[RHI][D3D12] CreateSwapChain: RTV heap creation failed\n");
-            return { };
+            return {};
         }
 
-        const UINT rtv_size = m_device->GetDescriptorHandleIncrementSize(
-            D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        const UINT rtv_size =
+            m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
         D3D12_CPU_DESCRIPTOR_HANDLE handle = chain->rtv_heap->GetCPUDescriptorHandleForHeapStart();
 
@@ -232,25 +232,25 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
             if (FAILED(chain->swap_chain->GetBuffer(i, IID_PPV_ARGS(&entry.resource))))
             {
                 std::fprintf(stderr, "[RHI][D3D12] CreateSwapChain: GetBuffer(%u) failed\n", i);
-                return { };
+                return {};
             }
 
             entry.rtvs.push_back(handle);
             m_device->CreateRenderTargetView(entry.resource.Get(), nullptr, handle);
             handle.ptr += rtv_size;
 
-            entry.info.width      = desc.width;
-            entry.info.height     = desc.height;
-            entry.info.depth      = 1;
+            entry.info.width = desc.width;
+            entry.info.height = desc.height;
+            entry.info.depth = 1;
             entry.info.mip_levels = 1;
             entry.info.array_size = 1;
-            entry.info.format     = desc.format;
-            entry.info.is_valid   = true;
+            entry.info.format = desc.format;
+            entry.info.is_valid = true;
             entry.info.current_state = ResourceState::Present;
 
-            entry.state            = ResourceState::Present;
-            entry.name             = "SwapChain::BackBuffer[" + std::to_string(i) + "]";
-            entry.is_back_buffer   = true;
+            entry.state = ResourceState::Present;
+            entry.name = "SwapChain::BackBuffer[" + std::to_string(i) + "]";
+            entry.is_back_buffer = true;
             entry.swap_chain_index = swap_chain_index;
 
             chain->back_buffer_handles[i] = AddTexture(std::move(entry));
@@ -261,7 +261,8 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
     {
         for (uint32_t i = 0; i < chain->buffer_count; ++i)
         {
-            const std::wstring name = L"Daedalus::SwapChain::BackBuffer[" + std::to_wstring(i) + L"]";
+            const std::wstring name =
+                L"Daedalus::SwapChain::BackBuffer[" + std::to_wstring(i) + L"]";
             D3D12TextureEntry* entry = m_textures.Get(chain->back_buffer_handles[i]);
             if (entry != nullptr && entry->resource != nullptr)
             {
@@ -274,12 +275,14 @@ SwapChainHandle D3D12Device::CreateSwapChain(const SwapChainDesc& desc)
     m_active_swap_chain = chain.get();
 
     std::printf("[RHI][D3D12] swap chain created: %ux%u, %u buffers, %s, vsync=%s, tearing=%s\n",
-                desc.width, desc.height, chain->buffer_count,
+                desc.width,
+                desc.height,
+                chain->buffer_count,
                 ToString(desc.format),
                 desc.vsync ? "on" : "off",
                 chain->allow_tearing ? "supported" : "unsupported");
 
-    return SwapChainHandle{ static_cast<uint32_t>(m_swap_chains.size() - 1), 1 };
+    return SwapChainHandle{static_cast<uint32_t>(m_swap_chains.size() - 1), 1};
 }
 
 void D3D12Device::DestroySwapChain(SwapChainHandle handle)
@@ -308,19 +311,20 @@ void D3D12Device::DestroySwapChain(SwapChainHandle handle)
     // 这里是"销毁前"。
     WaitIdle();
 
-    for (uint32_t slot = 0; slot < m_frames_in_flight && slot < m_command_allocators.size(); ++slot)
+    for (uint32_t slot = 0; slot < m_frames_in_flight && slot < m_frame_slots.size(); ++slot)
     {
-        if (m_command_lists[slot] && m_command_list_states[slot]->is_open)
+        D3D12FrameSlot& s = m_frame_slots[slot];
+        if (s.list && s.state->is_open)
         {
-            m_command_lists[slot]->Close();
-            m_command_list_states[slot]->is_open = false;
+            s.list->Close();
+            s.state->is_open = false;
         }
-        m_command_list_wrappers[slot].reset();
-        m_command_lists[slot].Reset();
+        s.wrapper.reset();
+        s.list.Reset();
 
         // Reset 而不是释放：分配器要继续为后续帧服务，
         // 而且释放它同样会撞上 VerifyNotInUse（见 ResizeSwapChain 的说明）。
-        m_command_allocators[slot]->Reset();
+        s.allocator->Reset();
     }
 
     // 【不是立即释放】
@@ -341,7 +345,11 @@ void D3D12Device::DestroySwapChain(SwapChainHandle handle)
 
     // 交换链必须在窗口销毁之前释放 —— 否则 DXGI 会在窗口没了之后
     // 还想往里画，退出时崩溃。
-    RetireObject([chain]() mutable { chain.reset(); });
+    RetireObject(
+        [chain]() mutable
+        {
+            chain.reset();
+        });
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -392,7 +400,7 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
     // ② 在**保持分配器与列表存活**的前提下，走一遍完整的重置序列。
     //
     //    【为什么不是"释放再重建"】
-    //    试过释放 m_command_allocators 再重建，结果是调试层在
+    //    试过释放帧槽里的分配器再重建，结果是调试层在
     //    ID3D12CommandAllocator::FinalRelease 里抛 VerifyNotInUse 直接
     //    终止进程（0x0000087D）。原因：分配器的释放**必须**有配对的
     //    重置序列，而且命令列表必须活着参与其中 —— 单纯的
@@ -406,21 +414,24 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
     //    Reset 需要该分配器上没有正在录制的列表。
     for (uint32_t slot = 0; slot < m_frames_in_flight; ++slot)
     {
-        if (m_command_lists[slot] && m_command_list_states[slot]->is_open)
+        D3D12FrameSlot& s = m_frame_slots[slot];
+        if (s.list && s.state->is_open)
         {
-            m_command_lists[slot]->Close();
-            m_command_list_states[slot]->is_open = false;
+            s.list->Close();
+            s.state->is_open = false;
         }
-        m_command_list_wrappers[slot].reset();
-        m_command_lists[slot].Reset();
+        s.wrapper.reset();
+        s.list.Reset();
 
         // GPU 已停（step 1），所以这里 Reset 是安全的。
         // 失败只打印不中断 —— 后续的 ResizeBuffers 会给出更明确的错误。
-        const HRESULT reset_hr = m_command_allocators[slot]->Reset();
+        const HRESULT reset_hr = s.allocator->Reset();
         if (FAILED(reset_hr))
         {
-            std::fprintf(stderr, "[RHI][D3D12] ResizeSwapChain: allocator[%u] Reset failed (hr=0x%08lX)\n",
-                         slot, static_cast<unsigned long>(reset_hr));
+            std::fprintf(stderr,
+                         "[RHI][D3D12] ResizeSwapChain: allocator[%u] Reset failed (hr=0x%08lX)\n",
+                         slot,
+                         static_cast<unsigned long>(reset_hr));
         }
     }
 
@@ -462,13 +473,16 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
     }
 
     const HRESULT hr = chain.swap_chain->ResizeBuffers(
-        chain.buffer_count, width, height,
+        chain.buffer_count,
+        width,
+        height,
         ToDXGIFormat(chain.format),
         (chain.allow_tearing && !chain.vsync) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
 
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] ResizeBuffers failed (hr=0x%08lX)\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] ResizeBuffers failed (hr=0x%08lX)\n",
                      static_cast<unsigned long>(hr));
     }
 
@@ -488,11 +502,14 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
             auto* message = reinterpret_cast<D3D12_MESSAGE*>(buffer.data());
             if (SUCCEEDED(m_info_queue->GetMessage(i, message, &length)))
             {
-                std::fprintf(stderr, "[D3D12][%s] %.*s\n",
-                             message->Severity == D3D12_MESSAGE_SEVERITY_CORRUPTION ? "CORRUPTION" :
-                             message->Severity == D3D12_MESSAGE_SEVERITY_ERROR ? "ERROR" : "other",
+                std::fprintf(stderr,
+                             "[D3D12][%s] %.*s\n",
+                             message->Severity == D3D12_MESSAGE_SEVERITY_CORRUPTION ? "CORRUPTION"
+                             : message->Severity == D3D12_MESSAGE_SEVERITY_ERROR    ? "ERROR"
+                                                                                    : "other",
                              static_cast<int>(message->DescriptionByteLength > 0
-                                              ? message->DescriptionByteLength - 1 : 0),
+                                                  ? message->DescriptionByteLength - 1
+                                                  : 0),
                              message->pDescription);
             }
         }
@@ -503,7 +520,7 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
         return;
     }
 
-    chain.width  = width;
+    chain.width = width;
     chain.height = height;
 
     // ⑥ 重建 RTV 堆与描述符，并重新取回后备缓冲。
@@ -514,11 +531,11 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
     //
     //    分配器与命令列表保持存活（只 Reset 不释放），所以不需要重建它们。
     {
-        D3D12_DESCRIPTOR_HEAP_DESC heap_desc{ };
-        heap_desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        D3D12_DESCRIPTOR_HEAP_DESC heap_desc{};
+        heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
         heap_desc.NumDescriptors = chain.buffer_count;
-        heap_desc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-        heap_desc.NodeMask       = 0;
+        heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        heap_desc.NodeMask = 0;
 
         if (FAILED(m_device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&chain.rtv_heap))))
         {
@@ -527,8 +544,8 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
         }
     }
 
-    const UINT rtv_size = m_device->GetDescriptorHandleIncrementSize(
-        D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    const UINT rtv_size =
+        m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = chain.rtv_heap->GetCPUDescriptorHandleForHeapStart();
 
     chain.back_buffer_handles.resize(chain.buffer_count);
@@ -553,13 +570,13 @@ void D3D12Device::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32
         entry.info.current_state = ResourceState::Present;
 
         // 尺寸也要更新 —— SetRenderTargets 从这里取 viewport
-        entry.info.width  = width;
+        entry.info.width = width;
         entry.info.height = height;
         entry.info.is_valid = true;
 
-        entry.is_back_buffer   = true;
+        entry.is_back_buffer = true;
         entry.swap_chain_index = chain.swap_chain_index;
-        entry.name             = "SwapChain::BackBuffer[" + std::to_string(i) + "]";
+        entry.name = "SwapChain::BackBuffer[" + std::to_string(i) + "]";
         chain.back_buffer_handles[i] = AddTexture(std::move(entry));
     }
 
@@ -578,13 +595,13 @@ bool D3D12Device::PresentSwapChain()
 {
     if (m_active_swap_chain == nullptr || !m_active_swap_chain->swap_chain)
     {
-        return true;   // 没有交换链（例如只跑探针）不算失败
+        return true;  // 没有交换链（例如只跑探针）不算失败
     }
 
     D3D12SwapChain& chain = *m_active_swap_chain;
 
     UINT sync_interval = chain.vsync ? 1 : 0;
-    UINT flags         = 0;
+    UINT flags = 0;
     // tearing 只在不同步时才有意义。两者搭配错了 Present 会失败。
     if (!chain.vsync && chain.allow_tearing)
     {
@@ -615,15 +632,16 @@ bool D3D12Device::PresentSwapChain()
                      "[RHI][D3D12] DEVICE REMOVED during Present (hr=0x%08lX, reason=0x%08lX).\n"
                      "             The device is dead; recreating it is the only correct\n"
                      "             recovery. This engine does not do that yet -- exiting.\n",
-                     static_cast<unsigned long>(hr), static_cast<unsigned long>(reason));
+                     static_cast<unsigned long>(hr),
+                     static_cast<unsigned long>(reason));
         m_device_lost = true;
         return false;
     }
 
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] Present failed (hr=0x%08lX)\n",
-                     static_cast<unsigned long>(hr));
+        std::fprintf(
+            stderr, "[RHI][D3D12] Present failed (hr=0x%08lX)\n", static_cast<unsigned long>(hr));
         return false;
     }
 
@@ -670,14 +688,14 @@ TextureHandle D3D12Device::GetCurrentBackBuffer(SwapChainHandle handle)
 {
     if (!handle.IsValid() || handle.index >= m_swap_chains.size() || !m_swap_chains[handle.index])
     {
-        return { };
+        return {};
     }
 
     D3D12SwapChain& chain = *m_swap_chains[handle.index];
     const uint32_t index = chain.swap_chain->GetCurrentBackBufferIndex();
     if (index >= chain.back_buffer_handles.size())
     {
-        return { };
+        return {};
     }
     return chain.back_buffer_handles[index];
 }
@@ -765,4 +783,4 @@ void D3D12Device::SetResourceState(TextureHandle handle, ResourceState state)
     SetTrackedState(handle, state);
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

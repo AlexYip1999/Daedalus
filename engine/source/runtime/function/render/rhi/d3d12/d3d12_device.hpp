@@ -55,8 +55,71 @@ class D3D12Device;
 // ─────────────────────────────────────────────────────────────────────
 struct D3D12CommandListState
 {
-    bool any_recording { false };   // 这一帧是否有人调用过 Begin()
-    bool is_open       { false };   // 当前是否处于录制中
+    bool any_recording{false};  // 这一帧是否有人调用过 Begin()
+    bool is_open{false};  // 当前是否处于录制中
+};
+
+// ─────────────────────────────────────────────────────────────────────
+// 一个帧槽的全部状态
+//
+// 【为什么要把五样东西收进一个结构体】
+//
+// 它们原本是**五个并行数组**，全部按 slot 下标对齐：
+//
+//     m_command_allocators[slot]
+//     m_command_lists[slot]
+//     m_command_list_wrappers[slot]
+//     m_command_list_states[slot]
+//     m_frame_fence_values[slot]
+//
+// 而"它们必须一起改"的地方有**五处**（创建 / 两处清理 /
+// BeginFrame / EndFrame）。这个形状本项目已经修过一次 ——
+// 后备缓冲当时也是"五个并行数组"，修法是把它们并进池条目，
+// 顺手删掉了 `FindBackBufferIndex`。
+//
+// 【为什么现在也修】判据不是"现在对不对"，而是"加第六个字段时会不会漏"。
+// 漏掉的症状**不报错**：某个 slot 的包装对象还是上一帧的。
+// 并成一个结构体之后，那种漏改变成编译错误。
+//
+// 【与 Vulkan 侧的对照】vulkan_device.hpp 里的 `FrameSlot` 早就是这个形状。
+// 两个后端用同一种方式表达同一个概念，读的人不必在两套结构之间翻译。
+// ─────────────────────────────────────────────────────────────────────
+struct D3D12FrameSlot
+{
+    // 【命令列表为什么每帧重新创建，而不是预先创建 N 个循环复用】
+    //
+    // 一开始的实现是「每 frame slot 一个长期存在的 CommandList + CommandAllocator，
+    // BeginFrame 里 Reset」。这个结构有一个难以收场的失败模式，实测（rhi_probe
+    // --selftest）反复撞到：
+    //
+    //   ID3D12CommandAllocator::Reset() 只在"有命令列表正在录制并引用它"时
+    //   返回 E_FAIL（见 MS 文档）。一旦某帧因为误用（End() 先于 Begin()、
+    //   或 Begin() 后忘了 End()）让列表停在打开状态，那个 slot 的分配器
+    //   就再也 Reset 不了 —— 而且设备没被移除、也没有其它错误线索，
+    //   排查成本极高。
+    //
+    // 改成"每帧创建、帧末释放"之后，这个失败模式在结构上就不存在了：
+    // 分配器与命令列表的绑定生命周期被严格限制在**帧内**，帧结束必然
+    // 一起释放。代价是每帧一次 CreateCommandList（微秒级），
+    // 换来的是状态机不再有跨帧的中间态。
+    //
+    // 这是本项目第三次遇到同一条原则：**不要让状态跨越帧边界存活**。
+    //   1) 命令列表不要带着"打开"状态进入下一帧
+    //   2) 分配器不要带着"被用过但没提交"的状态进入下一帧
+    //   3) 干脆让它们只在帧内存在
+    //
+    // 【一个容易读错的地方：分配器与命令列表的生命周期**不同**】
+    // 它们现在住在同一个结构体里，但分配器长期持有、每帧 Reset，
+    // 而列表与包装对象**每帧创建、帧末释放**。结构体只是把它们
+    // 按 slot 归拢，不是让它们同生共死。
+    ComPtr<ID3D12CommandAllocator> allocator;  // 跨帧存在，每帧 Reset
+
+    ComPtr<ID3D12GraphicsCommandList> list;  // 帧内有效
+    std::unique_ptr<D3D12CommandList> wrapper;  // 帧内有效
+    std::shared_ptr<D3D12CommandListState> state;
+
+    // 本 slot 最后一次 signal 的 fence 值。BeginFrame 等它。
+    uint64_t fence_value{0};
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -80,24 +143,24 @@ struct D3D12CommandListState
 // ─────────────────────────────────────────────────────────────────────
 struct D3D12SwapChain
 {
-    ComPtr<IDXGISwapChain3>                 swap_chain;
-    HWND                                    hwnd         { nullptr };
-    ComPtr<ID3D12DescriptorHeap>            rtv_heap;
+    ComPtr<IDXGISwapChain3> swap_chain;
+    HWND hwnd{nullptr};
+    ComPtr<ID3D12DescriptorHeap> rtv_heap;
 
-    uint32_t      width          { 0 };
-    uint32_t      height         { 0 };
-    uint32_t      buffer_count   { 0 };
-    TextureFormat format         { TextureFormat::B8G8R8A8_UNORM };
-    bool          vsync          { true };
-    bool          allow_tearing  { false };
+    uint32_t width{0};
+    uint32_t height{0};
+    uint32_t buffer_count{0};
+    TextureFormat format{TextureFormat::B8G8R8A8_UNORM};
+    bool vsync{true};
+    bool allow_tearing{false};
 
     // 本交换链在 m_swap_chains 里的下标。
     // 后备缓冲条目要用它反查"我属于哪个交换链"——把一个句柄解析成条目之后，
     // 还能沿条目回到交换链（例如 Present、Resize 需要知道链的配置）。
-    uint32_t      swap_chain_index { 0xFFFFFFFFu };
+    uint32_t swap_chain_index{0xFFFFFFFFu};
 
-    ComPtr<ID3D12Resource>       depth_buffer;
-    TextureHandle                depth_handle { };
+    ComPtr<ID3D12Resource> depth_buffer;
+    TextureHandle depth_handle{};
 
     // ── 后备缓冲：只留句柄，其余字段全部进纹理池 ─────────────────
     //
@@ -120,7 +183,7 @@ struct D3D12SwapChain
     // 忘了设的表现是"什么都没画出来"，且调试层不报错。现查要问 DXGI
     // （GetDesc1），存下来则是一次数组访问。
     // 并进池之后这条理由仍然成立，只是数据现在与句柄同源。
-    std::vector<TextureHandle>  back_buffer_handles;
+    std::vector<TextureHandle> back_buffer_handles;
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -134,15 +197,15 @@ struct D3D12SwapChain
 // ─────────────────────────────────────────────────────────────────────
 struct D3D12TextureEntry
 {
-    ComPtr<ID3D12Resource>  resource;
-    Device::TextureInfo     info;
-    ResourceState           state { ResourceState::Common };
+    ComPtr<ID3D12Resource> resource;
+    Device::TextureInfo info;
+    ResourceState state{ResourceState::Common};
     // 每 mip 一个 RTV。教学阶段 mip_levels 恒为 1，但数组留着，
     // 这样加 mipmap 链时不用改结构。
     std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> rtvs;
-    D3D12_CPU_DESCRIPTOR_HANDLE dsv { };
-    bool                    has_dsv { false };
-    std::string             name;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+    bool has_dsv{false};
+    std::string name;
 
     // ── 后备缓冲的标记 ───────────────────────────────────────────
     //
@@ -164,8 +227,8 @@ struct D3D12TextureEntry
     // 这是必要的：后备缓冲的资源由 DXGI 拥有，池只是持有引用；
     // 而纹理是池自己创建的，销毁要还 RTV 描述符与回收槽位。
     // 两者必须区分，否则 Destroy(后备缓冲句柄) 会去释放 DXGI 的资源。
-    uint32_t                swap_chain_index { 0xFFFFFFFFu };
-    bool                    is_back_buffer { false };
+    uint32_t swap_chain_index{0xFFFFFFFFu};
+    bool is_back_buffer{false};
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -205,10 +268,10 @@ struct D3D12SamplerEntry
 // ─────────────────────────────────────────────────────────────────────
 struct D3D12ShaderEntry
 {
-    ShaderStage           stage  { ShaderStage::None };
-    ShaderBytecodeFormat  format { ShaderBytecodeFormat::DXIL };
-    std::vector<uint8_t>  bytecode;
-    std::string           name;
+    ShaderStage stage{ShaderStage::None};
+    ShaderBytecodeFormat format{ShaderBytecodeFormat::DXIL};
+    std::vector<uint8_t> bytecode;
+    std::string name;
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -238,17 +301,17 @@ struct D3D12DeviceLayoutParameterMap
     // 一个 set 可以只含采样器、或只含 CBV/SRV/UAV —— 用那两个数组判断
     // 会把"声明过但那一类为空"误判成"没声明过"。这个区别在报错信息里
     // 很重要：一个是"你写错了 set 号"，另一个是"你的 set 里没有这类资源"。
-    std::vector<bool>     present;
+    std::vector<bool> present;
     // push constant 的 root parameter 下标；0xFFFFFFFF 表示没有
-    uint32_t push_constant { 0xFFFFFFFFu };
+    uint32_t push_constant{0xFFFFFFFFu};
 };
 
 struct D3D12PipelineLayoutEntry
 {
-    ComPtr<ID3D12RootSignature>      root_signature;
-    D3D12DeviceLayoutParameterMap    map;
-    uint32_t                         push_constant_size { 0 };
-    std::string                      name;
+    ComPtr<ID3D12RootSignature> root_signature;
+    D3D12DeviceLayoutParameterMap map;
+    uint32_t push_constant_size{0};
+    std::string name;
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -263,12 +326,12 @@ struct D3D12PipelineLayoutEntry
 // ─────────────────────────────────────────────────────────────────────
 struct D3D12PipelineEntry
 {
-    ComPtr<ID3D12PipelineState>  pipeline_state;
-    PipelineLayoutHandle         layout { };
-    std::string                  name;
+    ComPtr<ID3D12PipelineState> pipeline_state;
+    PipelineLayoutHandle layout{};
+    std::string name;
     // 供 --dump-psos 使用
-    uint64_t                     content_hash    { 0 };
-    uint32_t                     first_used_frame { 0 };
+    uint64_t content_hash{0};
+    uint32_t first_used_frame{0};
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -280,25 +343,25 @@ struct D3D12PipelineEntry
 // ─────────────────────────────────────────────────────────────────────
 struct D3D12BufferEntry
 {
-    ComPtr<ID3D12Resource>  resource;
-    uint64_t                size  { 0 };
+    ComPtr<ID3D12Resource> resource;
+    uint64_t size{0};
     // 顶点/索引缓冲的步长。用于 IASetVertexBuffers —— 它必须与 PSO
     // 输入布局里的 stride 一致，不一致的表现是"顶点数据错位"，
     // 画出乱七八糟的形状且不报错。
-    uint32_t                stride { 0 };
-    BufferUsage             usage { BufferUsage::None };
-    D3D12_HEAP_TYPE         heap_type { D3D12_HEAP_TYPE_DEFAULT };
+    uint32_t stride{0};
+    BufferUsage usage{BufferUsage::None};
+    D3D12_HEAP_TYPE heap_type{D3D12_HEAP_TYPE_DEFAULT};
     // 缓冲当前状态。与纹理一样需要跟踪 —— Transition 的 before 写错
     // 会触发调试层报错，这是我们发现同步问题的依据。
-    ResourceState           state { ResourceState::Common };
+    ResourceState state{ResourceState::Common};
     // 最近一次回读拷贝实际使用的行距。由 CopyTextureToBuffer 填入，
     // MapBuffer 把它回报给调用方（见 MappedBuffer::row_pitch）。
-    uint32_t                readback_row_pitch { 0 };
+    uint32_t readback_row_pitch{0};
     // 常驻映射的指针（只对 CPU 可见的堆有效）。
     // 常驻映射是 D3D12 的推荐做法：Map 一次、之后一直写，
     // 比每次 Map/Unmap 便宜得多（后者每次都要做一次同步）。
-    void*                   mapped { nullptr };
-    std::string             name;
+    void* mapped{nullptr};
+    std::string name;
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -317,12 +380,12 @@ struct D3D12BufferEntry
 // ─────────────────────────────────────────────────────────────────────
 struct D3D12BindGroupEntry
 {
-    uint32_t        set { 0 };
+    uint32_t set{0};
     // CBV/SRV/UAV 那一组的描述符区间（对应 layout 的 map.srv[set]）
     DescriptorRange srv_range;
     // Sampler 那一组（对应 layout 的 map.sampler[set]）；count==0 表示该 set 无采样器
     DescriptorRange sampler_range;
-    std::string     name;
+    std::string name;
 };
 
 class D3D12Device final : public Device
@@ -336,33 +399,45 @@ public:
     void Shutdown();
 
     // ── Device 接口 ─────────────────────────────────────────────
-    BackendApi        GetBackendApi() const override { return BackendApi::D3D12; }
-    const DeviceCaps& GetCaps()       const override { return m_caps; }
+    BackendApi GetBackendApi() const override
+    {
+        return BackendApi::D3D12;
+    }
+    const DeviceCaps& GetCaps() const override
+    {
+        return m_caps;
+    }
 
-    void     BeginFrame() override;
-    void     EndFrame()   override;
-    uint32_t GetFrameIndex() const override { return m_frame_index; }
+    void BeginFrame() override;
+    void EndFrame() override;
+    uint32_t GetFrameIndex() const override
+    {
+        return m_frame_index;
+    }
     // 绝对帧号（单调递增，不回绕）。供"首次使用帧"之类的诊断用。
-    uint32_t GetAbsoluteFrame() const { return m_absolute_frame; }
-    void     WaitIdle() override;
+    uint32_t GetAbsoluteFrame() const
+    {
+        return m_absolute_frame;
+    }
+    void WaitIdle() override;
 
     SwapChainHandle CreateSwapChain(const SwapChainDesc& desc) override;
-    void            DestroySwapChain(SwapChainHandle handle) override;
-    void            ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height) override;
-    TextureHandle   GetCurrentBackBuffer(SwapChainHandle handle) override;
+    void DestroySwapChain(SwapChainHandle handle) override;
+    void ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint32_t height) override;
+    TextureHandle GetCurrentBackBuffer(SwapChainHandle handle) override;
 
-    BufferHandle         CreateBuffer(const BufferDesc& desc) override;
-    TextureHandle        CreateTexture(const TextureDesc& desc) override;
-    SamplerHandle        CreateSampler(const SamplerDesc& desc) override;
-    ShaderHandle         CreateShader(const ShaderDesc& desc) override;
+    BufferHandle CreateBuffer(const BufferDesc& desc) override;
+    TextureHandle CreateTexture(const TextureDesc& desc) override;
+    SamplerHandle CreateSampler(const SamplerDesc& desc) override;
+    ShaderHandle CreateShader(const ShaderDesc& desc) override;
     PipelineLayoutHandle CreatePipelineLayout(const PipelineLayoutDesc& desc) override;
-    PipelineHandle       CreateRenderPipeline(const RenderPipelineDesc& desc) override;
-    BindGroupHandle      CreateBindGroup(const BindGroupDesc& desc) override;
-    FenceHandle          CreateFence(uint64_t initial_value) override;
+    PipelineHandle CreateRenderPipeline(const RenderPipelineDesc& desc) override;
+    BindGroupHandle CreateBindGroup(const BindGroupDesc& desc) override;
+    FenceHandle CreateFence(uint64_t initial_value) override;
 
-    BufferInfo  GetBufferInfo(BufferHandle handle)   const override;
+    BufferInfo GetBufferInfo(BufferHandle handle) const override;
     TextureInfo GetTextureInfo(TextureHandle handle) const override;
-    void        SetResourceState(TextureHandle handle, ResourceState state) override;
+    void SetResourceState(TextureHandle handle, ResourceState state) override;
 
     // ── 状态记账（后端内部 + 校验用）──────────────────────────────
     // 纹理侧的一对（GetTrackedState / SetTrackedState）已在上方声明，
@@ -377,36 +452,41 @@ public:
     bool GetTrackedBufferState(BufferHandle handle, ResourceState& out) const;
     void SetTrackedBufferState(BufferHandle handle, ResourceState state);
 
-    TextureCopyRequirements QueryTextureCopyRequirements(
-        const TextureCopy& region) const override;
+    TextureCopyRequirements QueryTextureCopyRequirements(const TextureCopy& region) const override;
 
     // 回读用的映射。实现在 d3d12_buffer.cpp，时机约束见 device.hpp 的说明。
     MappedBuffer MapBuffer(BufferHandle handle) override;
-    void         UnmapBuffer(BufferHandle handle) override;
+    void UnmapBuffer(BufferHandle handle) override;
 
-    void Destroy(BufferHandle handle)         override;
-    void Destroy(TextureHandle handle)        override;
-    void Destroy(SamplerHandle handle)        override;
-    void Destroy(ShaderHandle handle)         override;
-    void Destroy(PipelineHandle handle)       override;
+    void Destroy(BufferHandle handle) override;
+    void Destroy(TextureHandle handle) override;
+    void Destroy(SamplerHandle handle) override;
+    void Destroy(ShaderHandle handle) override;
+    void Destroy(PipelineHandle handle) override;
     void Destroy(PipelineLayoutHandle handle) override;
-    void Destroy(BindGroupHandle handle)      override;
-    void Destroy(FenceHandle handle)          override;
+    void Destroy(BindGroupHandle handle) override;
+    void Destroy(FenceHandle handle) override;
 
     CommandList* GetCommandList(QueueType type = QueueType::Graphics) override;
 
-    MemoryStats     GetMemoryStats() const override;
-    PipelineStats   GetPipelineStats() const override;
+    MemoryStats GetMemoryStats() const override;
+    PipelineStats GetPipelineStats() const override;
     TransitionStats GetTransitionStats() const override;
 
-    void SetObjectName(BufferHandle handle,   const char* name) override;
-    void SetObjectName(TextureHandle handle,  const char* name) override;
+    void SetObjectName(BufferHandle handle, const char* name) override;
+    void SetObjectName(TextureHandle handle, const char* name) override;
     void SetObjectName(PipelineHandle handle, const char* name) override;
 
     // ── 后端内部使用的访问器 ────────────────────────────────────
     // 上层永不接触这些。它们只对同目录的 d3d12_command_list.cpp 等可见。
-    ID3D12Device*       GetD3D12Device() const { return m_device.Get(); }
-    ID3D12CommandQueue* GetD3D12Queue()  const { return m_command_queue.Get(); }
+    ID3D12Device* GetD3D12Device() const
+    {
+        return m_device.Get();
+    }
+    ID3D12CommandQueue* GetD3D12Queue() const
+    {
+        return m_command_queue.Get();
+    }
 
 private:
     // ── 只有同目录的后端实现可以访问内部解析接口 ─────────────────
@@ -423,8 +503,8 @@ private:
 
     // 挑选适配器：按显存大小排序，能正确跳过虚拟显示适配器
     ComPtr<IDXGIAdapter4> ChooseAdapter(const DeviceDesc& desc, bool& out_is_software);
-    void                  FillCaps(IDXGIAdapter4* adapter, const DeviceDesc& desc);
-    void                  SetupDebugLayer(const DeviceDesc& desc);
+    void FillCaps(IDXGIAdapter4* adapter, const DeviceDesc& desc);
+    void SetupDebugLayer(const DeviceDesc& desc);
 
     // ── 上传（staging）────────────────────────────────────────────
     //
@@ -455,10 +535,15 @@ private:
     // 修正后的约定：**带 initial_data 的资源一律创建在 COPY_DEST**，
     // 上传完再转到它的最终状态。这样转换链是确定的，不依赖"资源碰巧
     // 创建在哪个状态"，也不需要在后端里反推它。
-    bool UploadBufferInitialData(ID3D12Resource* dst, uint64_t size, const void* src,
-                                 D3D12_RESOURCE_STATES final_state, const char* debug_name);
-    bool UploadTextureInitialData(ID3D12Resource* dst, const D3D12_RESOURCE_DESC& desc,
-                                  const void* src, D3D12_RESOURCE_STATES final_state,
+    bool UploadBufferInitialData(ID3D12Resource* dst,
+                                 uint64_t size,
+                                 const void* src,
+                                 D3D12_RESOURCE_STATES final_state,
+                                 const char* debug_name);
+    bool UploadTextureInitialData(ID3D12Resource* dst,
+                                  const D3D12_RESOURCE_DESC& desc,
+                                  const void* src,
+                                  D3D12_RESOURCE_STATES final_state,
                                   const char* debug_name);
 
     // ── 资源解析：把 RHI 句柄映射回 D3D12 对象 ──────────────────
@@ -466,20 +551,20 @@ private:
     // 这些是后端内部接口，给同目录的 d3d12_command_list.cpp 用。
     // 之所以做成 Device 的方法而不是自由函数：解析需要访问交换链
     // 与资源池，而它们都是 Device 的私有状态。
-    ID3D12Resource*  ResolveResource(TextureHandle handle) const;
-    ID3D12Resource*  ResolveResource(BufferHandle handle) const;
+    ID3D12Resource* ResolveResource(TextureHandle handle) const;
+    ID3D12Resource* ResolveResource(BufferHandle handle) const;
     // 后备缓冲当前处于什么状态。找不到返回 false。
-    bool             GetTrackedState(TextureHandle handle, ResourceState& out) const;
-    void             SetTrackedState(TextureHandle handle, ResourceState state);
+    bool GetTrackedState(TextureHandle handle, ResourceState& out) const;
+    void SetTrackedState(TextureHandle handle, ResourceState state);
     // 取一个纹理已创建好的 RTV / DSV。
     //
     // 【为什么是"取"而不是"建"】
     // RTV 的描述符必须在创建资源时分配并长期持有 —— 每帧现建现毁
     // 会同时造成描述符堆碎片与泄露。交换链的后备缓冲在建链时就建好 RTV，
     // M4 的离屏渲染目标也在 CreateTexture 时建好。这里只负责查表。
-    bool             GetRTV(TextureHandle handle, D3D12_CPU_DESCRIPTOR_HANDLE& out) const;
-    bool             GetDSV(TextureHandle handle, D3D12_CPU_DESCRIPTOR_HANDLE& out) const;
-    bool             GetTextureInfoOf(TextureHandle handle, TextureInfo& out) const;
+    bool GetRTV(TextureHandle handle, D3D12_CPU_DESCRIPTOR_HANDLE& out) const;
+    bool GetDSV(TextureHandle handle, D3D12_CPU_DESCRIPTOR_HANDLE& out) const;
+    bool GetTextureInfoOf(TextureHandle handle, TextureInfo& out) const;
     // 【FindBackBufferIndex 已删除】
     // 它做的是"线性搜索所有交换链的所有后备缓冲，看这个句柄是不是其中之一"，
     // 而那是**两套命名空间**才需要的操作。后备缓冲现在是纹理池里的条目，
@@ -492,7 +577,7 @@ private:
 
     // 呈现当前交换链。由 EndFrame 调用。
     // 返回 false 表示设备已丢失（DEVICE_REMOVED / DEVICE_RESET），调用方应停止。
-    bool             PresentSwapChain();
+    bool PresentSwapChain();
 
     // ── 句柄池（M3 阶段的简单版本）────────────────────────────────
     //
@@ -504,17 +589,17 @@ private:
     //
     // 规则：M3 阶段创建的着色器 / 布局 / PSO 都是"只增不减"的，
     // 不允许 Destroy —— 那正是 M4 要解决的问题。
-    ShaderHandle         AddShader(D3D12ShaderEntry&& entry);
+    ShaderHandle AddShader(D3D12ShaderEntry&& entry);
     PipelineLayoutHandle AddPipelineLayout(D3D12PipelineLayoutEntry&& entry);
-    PipelineHandle       AddPipeline(D3D12PipelineEntry&& entry);
+    PipelineHandle AddPipeline(D3D12PipelineEntry&& entry);
 
-    D3D12ShaderEntry*         GetShaderEntry(ShaderHandle handle);
+    D3D12ShaderEntry* GetShaderEntry(ShaderHandle handle);
     D3D12PipelineLayoutEntry* GetPipelineLayoutEntry(PipelineLayoutHandle handle);
-    D3D12PipelineEntry*       GetPipelineEntry(PipelineHandle handle);
-    D3D12BufferEntry*         GetBufferEntry(BufferHandle handle);
-    D3D12BindGroupEntry*      GetBindGroupEntry(BindGroupHandle handle);
-    D3D12TextureEntry*        GetTextureEntry(TextureHandle handle);
-    TextureHandle             AddTexture(D3D12TextureEntry&& entry);
+    D3D12PipelineEntry* GetPipelineEntry(PipelineHandle handle);
+    D3D12BufferEntry* GetBufferEntry(BufferHandle handle);
+    D3D12BindGroupEntry* GetBindGroupEntry(BindGroupHandle handle);
+    D3D12TextureEntry* GetTextureEntry(TextureHandle handle);
+    TextureHandle AddTexture(D3D12TextureEntry&& entry);
 
     BufferHandle AddBuffer(D3D12BufferEntry&& entry);
     BindGroupHandle AddBindGroup(D3D12BindGroupEntry&& entry);
@@ -527,15 +612,21 @@ private:
     // 局限（写下来免得以后踩）：对同一块缓冲做两次不同尺寸的拷贝后再
     // Map，拿到的会是最后一次的行距。教学阶段够用；真要做多目标回读时
     // 应该改成"每次拷贝返回一个行距值"。
-    void     SetReadbackRowPitch(BufferHandle handle, uint32_t row_pitch);
+    void SetReadbackRowPitch(BufferHandle handle, uint32_t row_pitch);
     uint32_t GetReadbackRowPitch(BufferHandle handle) const;
 
-    D3D12DescriptorAllocator&       GetDescriptorAllocator()       { return m_descriptor_allocator; }
-    const D3D12DescriptorAllocator& GetDescriptorAllocator() const { return m_descriptor_allocator; }
+    D3D12DescriptorAllocator& GetDescriptorAllocator()
+    {
+        return m_descriptor_allocator;
+    }
+    const D3D12DescriptorAllocator& GetDescriptorAllocator() const
+    {
+        return m_descriptor_allocator;
+    }
 
     // 采样器池的访问（CreateBindGroup 用它取 desc 并写进采样器堆）
     D3D12SamplerEntry* GetSamplerEntry(SamplerHandle handle);
-    SamplerHandle      AddSampler(D3D12SamplerEntry&& entry);
+    SamplerHandle AddSampler(D3D12SamplerEntry&& entry);
 
     // 按用途选堆类型。抽成独立函数是因为这是 M4 里最容易"能跑但慢"的一处。
     static D3D12_HEAP_TYPE ChooseHeapType(BufferUsage usage);
@@ -563,51 +654,33 @@ private:
 
 private:
     // ── 核心对象 ────────────────────────────────────────────────
-    ComPtr<IDXGIFactory6>   m_factory;
-    ComPtr<IDXGIAdapter4>   m_adapter;
-    ComPtr<ID3D12Device>    m_device;
-    ComPtr<ID3D12InfoQueue> m_info_queue;      // 仅 Debug 且开启了调试层时有效
+    ComPtr<IDXGIFactory6> m_factory;
+    ComPtr<IDXGIAdapter4> m_adapter;
+    ComPtr<ID3D12Device> m_device;
+    ComPtr<ID3D12InfoQueue> m_info_queue;  // 仅 Debug 且开启了调试层时有效
 
     // ── 队列与同步 ──────────────────────────────────────────────
     // 单队列阶段：Graphics/Compute/Copy 三类都指向这一条队列。
     // 引入多队列时这里扩成数组，Device 接口不变。
-    ComPtr<ID3D12CommandQueue>       m_command_queue;
-    ComPtr<ID3D12Fence>              m_frame_fence;
-    HANDLE                           m_fence_event      { nullptr };
-    std::vector<uint64_t>            m_frame_fence_values;   // 每个 frame slot 最后一次 signal 的值
-    uint64_t                         m_next_fence_value { 1 };
+    ComPtr<ID3D12CommandQueue> m_command_queue;
+    ComPtr<ID3D12Fence> m_frame_fence;
+    HANDLE m_fence_event{nullptr};
+    uint64_t m_next_fence_value{1};
 
     // ── 每帧资源 ────────────────────────────────────────────────
     //
-    // 【命令列表为什么每帧重新创建，而不是预先创建 N 个循环复用】
+    // 【这里原本是五个并行数组，本轮并成了一个】
+    // 五个数组都必须按 slot 下标对齐，而"必须一起改"的地方有五处。
+    // 合并的理由、以及为什么那个形状值得修，写在上面的
+    // `D3D12FrameSlot` 定义处 —— 那里是读的人会先看到的地方。
     //
-    // 一开始的实现是「每 frame slot 一个长期存在的 CommandList + CommandAllocator，
-    // BeginFrame 里 Reset」。这个结构有一个难以收场的失败模式，实测（rhi_probe
-    // --selftest）反复撞到：
-    //
-    //   ID3D12CommandAllocator::Reset() 只在"有命令列表正在录制并引用它"时
-    //   返回 E_FAIL（见 MS 文档）。一旦某帧因为误用（End() 先于 Begin()、
-    //   或 Begin() 后忘了 End()）让列表停在打开状态，那个 slot 的分配器
-    //   就再也 Reset 不了 —— 而且设备没被移除、也没有其它错误线索，
-    //   排查成本极高。
-    //
-    // 改成"每帧创建、帧末释放"之后，这个失败模式在结构上就不存在了：
-    // 分配器与命令列表的绑定生命周期被严格限制在**帧内**，帧结束必然
-    // 一起释放。代价是每帧一次 CreateCommandList（微秒级），
-    // 换来的是状态机不再有跨帧的中间态。
-    //
-    // 这是本项目第三次遇到同一条原则：**不要让状态跨越帧边界存活**。
-    //   1) 命令列表不要带着"打开"状态进入下一帧
-    //   2) 分配器不要带着"被用过但没提交"的状态进入下一帧
-    //   3) 干脆让它们只在帧内存在
-    std::vector<ComPtr<ID3D12CommandAllocator>>    m_command_allocators;
-    std::vector<ComPtr<ID3D12GraphicsCommandList>> m_command_lists;   // 帧内有效
-    // 注意这一行必须写成 vector<ComPtr<T>>，**不能**写成 ComPtr<vector<T>>。
-    // ComPtr 删除了拷贝赋值，而 std::vector 需要它 —— 写错会得到一长串
-    // 来自 <vector> 内部的模板错误，很难看出真正原因。
-    std::vector<std::unique_ptr<D3D12CommandList>> m_command_list_wrappers;
-    // 与 m_command_list_wrappers 一一对应的共享状态（见 D3D12CommandListState 注释）
-    std::vector<std::shared_ptr<D3D12CommandListState>> m_command_list_states;
+    // 【顺带修掉的一处写法陷阱】
+    // 原来是 `std::vector<ComPtr<T>>`，注释提醒过"不能写成
+    // `ComPtr<vector<T>>`，因为 ComPtr 删除了拷贝赋值而 vector 需要它"。
+    // 现在 ComPtr 是**结构体的成员**，那个陷阱连出现的形状都没有了 ——
+    // 你没法把 `std::vector<D3D12FrameSlot>` 写成别的样子。
+    // 附带的好处往往比主要的那个更耐用。
+    std::vector<D3D12FrameSlot> m_frame_slots;
 
     // ── 退役队列（按 frame slot 分槽）────────────────────────────
     std::vector<std::vector<std::function<void()>>> m_retire_queue;
@@ -617,7 +690,7 @@ private:
     // 而队列在第 N+frames_in_flight 帧才执行 —— 中间可能有别的引用。
     std::vector<std::shared_ptr<D3D12SwapChain>> m_swap_chains;
     // 当前"正在呈现"的交换链。单窗口阶段只有一个，Present 时要用。
-    D3D12SwapChain*                              m_active_swap_chain { nullptr };
+    D3D12SwapChain* m_active_swap_chain{nullptr};
 
     // ── 资源仓库 ─────────────────────────────────────────────────
     //
@@ -645,16 +718,16 @@ private:
     // 一个结构体、一段说明、以及下面那组指回池的引用。
     struct D3D12ResourcePools
     {
-        ResourcePool<D3D12ShaderEntry, ShaderTag>                 shaders;
+        ResourcePool<D3D12ShaderEntry, ShaderTag> shaders;
         ResourcePool<D3D12PipelineLayoutEntry, PipelineLayoutTag> pipeline_layouts;
-        ResourcePool<D3D12PipelineEntry, PipelineTag>             pipelines;
-        ResourcePool<D3D12BufferEntry, BufferTag>                 buffers;
-        ResourcePool<D3D12BindGroupEntry, BindGroupTag>           bind_groups;
+        ResourcePool<D3D12PipelineEntry, PipelineTag> pipelines;
+        ResourcePool<D3D12BufferEntry, BufferTag> buffers;
+        ResourcePool<D3D12BindGroupEntry, BindGroupTag> bind_groups;
 
         // 纹理池同时承载离屏纹理与交换链的后备缓冲 —— 见 D3D12TextureEntry
         // 的 is_back_buffer 说明。这是"同一个概念不该有两套数据结构"的落点。
-        ResourcePool<D3D12TextureEntry, TextureTag>               textures;
-        ResourcePool<D3D12SamplerEntry, SamplerTag>               samplers;
+        ResourcePool<D3D12TextureEntry, TextureTag> textures;
+        ResourcePool<D3D12SamplerEntry, SamplerTag> samplers;
 
         // 描述符分配器与池放在一起：它管理的也是"资源的 GPU 侧表示"
         // （CBV/SRV/UAV 与采样器描述符），生命周期与池同步。
@@ -663,7 +736,7 @@ private:
         // PSO 内容 hash -> 已创建的句柄。这是"PSO 数量 KPI"的执行机制。
         // 【为什么它在仓库里而不在设备上】它是 PSO 池的索引，不是设备状态。
         std::unordered_map<uint64_t, PipelineHandle> pipeline_cache;
-        PipelineStats                                pipeline_stats;
+        PipelineStats pipeline_stats;
     };
     D3D12ResourcePools m_resources;
 
@@ -686,28 +759,29 @@ private:
     //
     // 代价：它们参与对象大小（一个引用就是一个指针）。10 个引用 = 80 字节，
     // 对照这个类其余部分（几个 vector 与 ComPtr）可以忽略。
-    ResourcePool<D3D12ShaderEntry, ShaderTag>&                 m_shaders          { m_resources.shaders };
-    ResourcePool<D3D12PipelineLayoutEntry, PipelineLayoutTag>& m_pipeline_layouts { m_resources.pipeline_layouts };
-    ResourcePool<D3D12PipelineEntry, PipelineTag>&             m_pipelines        { m_resources.pipelines };
-    ResourcePool<D3D12BufferEntry, BufferTag>&                 m_buffers          { m_resources.buffers };
-    ResourcePool<D3D12BindGroupEntry, BindGroupTag>&           m_bind_groups      { m_resources.bind_groups };
-    ResourcePool<D3D12TextureEntry, TextureTag>&               m_textures         { m_resources.textures };
-    ResourcePool<D3D12SamplerEntry, SamplerTag>&               m_samplers         { m_resources.samplers };
-    D3D12DescriptorAllocator&                                  m_descriptor_allocator { m_resources.descriptor_allocator };
-    std::unordered_map<uint64_t, PipelineHandle>&              m_pipeline_cache   { m_resources.pipeline_cache };
-    PipelineStats&                                             m_pipeline_stats   { m_resources.pipeline_stats };
+    ResourcePool<D3D12ShaderEntry, ShaderTag>& m_shaders{m_resources.shaders};
+    ResourcePool<D3D12PipelineLayoutEntry, PipelineLayoutTag>& m_pipeline_layouts{
+        m_resources.pipeline_layouts};
+    ResourcePool<D3D12PipelineEntry, PipelineTag>& m_pipelines{m_resources.pipelines};
+    ResourcePool<D3D12BufferEntry, BufferTag>& m_buffers{m_resources.buffers};
+    ResourcePool<D3D12BindGroupEntry, BindGroupTag>& m_bind_groups{m_resources.bind_groups};
+    ResourcePool<D3D12TextureEntry, TextureTag>& m_textures{m_resources.textures};
+    ResourcePool<D3D12SamplerEntry, SamplerTag>& m_samplers{m_resources.samplers};
+    D3D12DescriptorAllocator& m_descriptor_allocator{m_resources.descriptor_allocator};
+    std::unordered_map<uint64_t, PipelineHandle>& m_pipeline_cache{m_resources.pipeline_cache};
+    PipelineStats& m_pipeline_stats{m_resources.pipeline_stats};
 
     // ── 状态 ────────────────────────────────────────────────────
     DeviceCaps m_caps;
-    uint32_t   m_frame_index  { 0 };
-    uint32_t   m_frames_in_flight { 2 };
+    uint32_t m_frame_index{0};
+    uint32_t m_frames_in_flight{2};
     // 单调递增的绝对帧号，用于判断"本 slot 的命令列表是否已为本帧重置过"。
     // m_frame_index 会回绕，不能用来做这个判断。
-    uint32_t   m_absolute_frame { 0 };
-    bool       m_initialized  { false };
+    uint32_t m_absolute_frame{0};
+    bool m_initialized{false};
     // 设备已丢失（TDR / 驱动崩溃）。一旦为真，后续所有帧都不应继续提交。
-    bool       m_device_lost  { false };
-    uint64_t   m_pending_retire_count { 0 };
+    bool m_device_lost{false};
+    uint64_t m_pending_retire_count{0};
 
     // ── 状态转换的自检计数 ──────────────────────────────────────
     //
@@ -742,7 +816,7 @@ private:
     // 不同资源类型可以有各自的池，但编号必须来自同一个计数器 ——
     // 否则类型安全只是表面的：Handle<Tag> 只在编译期区分，
     // 运行期的解析是按整数下标查表的。
-    uint32_t   m_next_handle_index { 1 };
+    uint32_t m_next_handle_index{1};
 
     // 采样器池。
     //
@@ -759,7 +833,7 @@ private:
     //   而它原来孤零零地留在这里，是逐次添加留下的痕迹。）
 
     // 适配器挑选时用：记住当前候选里显存最大的那个
-    SIZE_T     m_selected_video_memory { 0 };
+    SIZE_T m_selected_video_memory{0};
 };
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

@@ -44,12 +44,15 @@ using Microsoft::WRL::ComPtr;
 // 因为绑定时需要知道该把哪个堆设进命令列表。
 struct DescriptorRange
 {
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu { };
-    D3D12_GPU_DESCRIPTOR_HANDLE gpu { };
-    uint32_t                    count { 0 };
-    uint32_t                    heap_index { 0 };   // 0 = CBV/SRV/UAV, 1 = Sampler, 2 = RTV, 3 = DSV
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+    uint32_t count{0};
+    uint32_t heap_index{0};  // 0 = CBV/SRV/UAV, 1 = Sampler, 2 = RTV, 3 = DSV
 
-    bool IsValid() const { return count > 0; }
+    bool IsValid() const
+    {
+        return count > 0;
+    }
 };
 
 class D3D12DescriptorAllocator
@@ -98,49 +101,55 @@ public:
     DescriptorRange AllocateRtv(uint32_t count);
     DescriptorRange AllocateDsv(uint32_t count);
 
-    ID3D12DescriptorHeap* GetCbvSrvUavHeap() const { return m_cbv_srv_uav_heap.Get(); }
-    ID3D12DescriptorHeap* GetSamplerHeap()   const { return m_sampler_heap.Get(); }
+    ID3D12DescriptorHeap* GetCbvSrvUavHeap() const
+    {
+        return m_cbv_srv_uav_heap.Get();
+    }
+    ID3D12DescriptorHeap* GetSamplerHeap() const
+    {
+        return m_sampler_heap.Get();
+    }
 
     // 当前已经用掉多少（用于诊断"堆是不是快满了"）
     struct Usage
     {
-        uint32_t frame_slot_used { 0 };
-        uint32_t frame_slot_capacity { 0 };
-        uint32_t persistent_used { 0 };
-        uint32_t persistent_capacity { 0 };
+        uint32_t frame_slot_used{0};
+        uint32_t frame_slot_capacity{0};
+        uint32_t persistent_used{0};
+        uint32_t persistent_capacity{0};
     };
     Usage GetUsage(uint32_t frame_slot) const;
 
 private:
-    ID3D12Device* m_device { nullptr };
-    uint32_t      m_frames_in_flight { 2 };
+    ID3D12Device* m_device{nullptr};
+    uint32_t m_frames_in_flight{2};
 
     ComPtr<ID3D12DescriptorHeap> m_cbv_srv_uav_heap;
     ComPtr<ID3D12DescriptorHeap> m_sampler_heap;
 
-    uint32_t m_cbv_srv_uav_increment { 0 };
-    uint32_t m_sampler_increment { 0 };
+    uint32_t m_cbv_srv_uav_increment{0};
+    uint32_t m_sampler_increment{0};
 
     // 当前 frame slot。每帧分配的**带起点**由它决定 ——
     // 不同 slot 用堆里不同的区段，所以两个 slot 同时在飞也不会互相踩。
-    uint32_t m_current_frame_slot { 0 };
+    uint32_t m_current_frame_slot{0};
 
     // 每帧区里当前 slot 的带内游标。ResetFrameSlot 归零。
-    uint32_t m_frame_cursor { 0 };
+    uint32_t m_frame_cursor{0};
 
     // 常驻区游标（位于所有 frame slot 区段之后）。永不归零。
-    uint32_t m_persistent_cursor { 0 };
-    uint32_t m_persistent_sampler_cursor { 0 };
+    uint32_t m_persistent_cursor{0};
+    uint32_t m_persistent_sampler_cursor{0};
 
     // RTV / DSV 堆与游标。非 shader-visible，各自独立。
     static constexpr uint32_t kPersistentRtv = 64;
     static constexpr uint32_t kPersistentDsv = 16;
     ComPtr<ID3D12DescriptorHeap> m_rtv_heap;
     ComPtr<ID3D12DescriptorHeap> m_dsv_heap;
-    uint32_t m_rtv_increment { 0 };
-    uint32_t m_dsv_increment { 0 };
-    uint32_t m_rtv_cursor { 0 };
-    uint32_t m_dsv_cursor { 0 };
+    uint32_t m_rtv_increment{0};
+    uint32_t m_dsv_increment{0};
+    uint32_t m_rtv_cursor{0};
+    uint32_t m_dsv_cursor{0};
 };
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

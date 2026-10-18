@@ -36,8 +36,8 @@
 namespace
 {
 
-constexpr uint32_t kWidth             = 1280;
-constexpr uint32_t kHeight            = 720;
+constexpr uint32_t kWidth = 1280;
+constexpr uint32_t kHeight = 720;
 // 自动退出的帧数。够长到能暴露 N-buffering 的时序问题 ——
 // 这类 bug 常常在几十帧之后才出现（资源被复用、句柄被覆盖）。
 // 也够短到不会让你等得不耐烦。
@@ -59,9 +59,9 @@ std::unique_ptr<Daedalus::WindowSystem> MakeDaedalusWindow(uint32_t width, uint3
     auto window = std::make_unique<Daedalus::GlfwWindow>();
 
     Daedalus::WindowCreateInfo info;
-    info.width  = static_cast<uint16_t>(width);
+    info.width = static_cast<uint16_t>(width);
     info.height = static_cast<uint16_t>(height);
-    info.title  = "Daedalus - M2 Clear Screen";
+    info.title = "Daedalus - M2 Clear Screen";
     window->Initialize(info);
 
     return window;
@@ -80,7 +80,7 @@ void ComputeClearColor(float seconds, float rgba[4])
     rgba[3] = 1.0f;
 }
 
-} // namespace
+}  // namespace
 
 int main(int argc, char* argv[])
 {
@@ -89,11 +89,11 @@ int main(int argc, char* argv[])
     Daedalus::RHI::InitializeRHI();
 
     Daedalus::RHI::DeviceDesc device_desc;
-    device_desc.api               = Daedalus::RHI::BackendApi::D3D12;
+    device_desc.api = Daedalus::RHI::BackendApi::D3D12;
     device_desc.enable_validation = true;
-    device_desc.frames_in_flight  = 2;
-    device_desc.adapter_index     = 0;
-    device_desc.debug_name        = "DaedalusClear";
+    device_desc.frames_in_flight = 2;
+    device_desc.adapter_index = 0;
+    device_desc.debug_name = "DaedalusClear";
 
     Daedalus::RHI::Device* device = Daedalus::RHI::Device::Create(device_desc);
     if (device == nullptr)
@@ -117,9 +117,9 @@ int main(int argc, char* argv[])
     // 而不是一个崩溃或者静默的空操作。
     // ═════════════════════════════════════════════════════════════════
     Daedalus::RHI::SwapChainDesc swap_desc;
-    swap_desc.native_window = window->GetNativeWindowHandle();   // Windows 上是 HWND
-    swap_desc.width         = kWidth;
-    swap_desc.height        = kHeight;
+    swap_desc.native_window = window->GetNativeWindowHandle();  // Windows 上是 HWND
+    swap_desc.width = kWidth;
+    swap_desc.height = kHeight;
     // format 默认已是 B8G8R8A8_UNORM —— flip model 只接受它。
     // 改成 R8G8B8A8_UNORM 会得到 DXGI_ERROR_INVALID_CALL，且错误信息
     // 不会提示是格式问题。
@@ -148,9 +148,9 @@ int main(int argc, char* argv[])
                 kAutoExitAfterFrames);
 
     const auto start_time = std::chrono::steady_clock::now();
-    auto       last_frame = start_time;
+    auto last_frame = start_time;
 
-    uint32_t frame_index  = 0;
+    uint32_t frame_index = 0;
     uint32_t fps_reported = 0;
 
     while (true)
@@ -161,12 +161,11 @@ int main(int argc, char* argv[])
             break;
         }
 
-        const auto now     = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
         const double delta = std::chrono::duration<double>(now - last_frame).count();
         last_frame = now;
 
-        const double elapsed =
-            std::chrono::duration<double>(now - start_time).count();
+        const double elapsed = std::chrono::duration<double>(now - start_time).count();
 
         // 本帧要用的清屏色。
         //
@@ -224,10 +223,10 @@ int main(int argc, char* argv[])
             //    不是一条可以随便插入的命令。这么写是因为 Vulkan
             //    的 loadOp 只在 pass 开始时能定 —— 见 command_list.hpp。
             CommandList::RenderTargets targets;
-            targets.color[0]    = back_buffer;
+            targets.color[0] = back_buffer;
             targets.color_count = 1;
-            targets.SetColorClear(0, clear_color[0], clear_color[1],
-                                  clear_color[2], clear_color[3]);
+            targets.SetColorClear(
+                0, clear_color[0], clear_color[1], clear_color[2], clear_color[3]);
             cmd->SetRenderTargets(targets);
 
             // ③ 结束 pass。转换状态必须在 pass 之外 —— 状态转换会改变
@@ -255,8 +254,12 @@ int main(int argc, char* argv[])
             // 把清屏色一起打出来：等交换链接好之后，
             // 屏幕上的颜色应该与这里的数值对得上 —— 这是一个免费的交叉验证。
             std::printf("[clear] frame %5u   %5.1f FPS   %5.2f ms   clear = (%.2f, %.2f, %.2f)\n",
-                        frame_index, fps, delta * 1000.0,
-                        clear_color[0], clear_color[1], clear_color[2]);
+                        frame_index,
+                        fps,
+                        delta * 1000.0,
+                        clear_color[0],
+                        clear_color[1],
+                        clear_color[2]);
             std::fflush(stdout);
         }
 

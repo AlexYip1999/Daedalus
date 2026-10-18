@@ -27,29 +27,29 @@ namespace Daedalus::RHI
 
 struct DeviceDesc
 {
-    BackendApi api                   { BackendApi::D3D12 };
-    bool       enable_validation     { true  };
+    BackendApi api{BackendApi::D3D12};
+    bool enable_validation{true};
     // GPU-Based Validation 很慢（帧率可能掉到个位数），只在专项排查时开
-    bool       enable_gpu_validation { false };
-    uint32_t   frames_in_flight      { 2 };
-    uint32_t   adapter_index         { 0 };   // 0 = 自动挑选（独显优先）
-    const char* debug_name           { "Daedalus" };
+    bool enable_gpu_validation{false};
+    uint32_t frames_in_flight{2};
+    uint32_t adapter_index{0};  // 0 = 自动挑选（独显优先）
+    const char* debug_name{"Daedalus"};
 };
 
 struct SwapChainDesc
 {
     // 原生窗口句柄：Windows 上是 HWND。用 void* 保持抽象层不引入平台头文件。
-    void*         native_window { nullptr };
-    uint32_t      width         { 1280 };
-    uint32_t      height        { 720 };
+    void* native_window{nullptr};
+    uint32_t width{1280};
+    uint32_t height{720};
     // 【陷阱】DXGI flip-model 交换链不支持 R8G8B8A8_UNORM 作为后备缓冲格式，
     // 必须用 B8G8R8A8_UNORM（或 _SRGB）。用错的表现是 CreateSwapChainForHwnd
     // 返回 DXGI_ERROR_INVALID_CALL，而错误信息不会提示是格式问题。
-    TextureFormat format        { TextureFormat::B8G8R8A8_UNORM };
+    TextureFormat format{TextureFormat::B8G8R8A8_UNORM};
     // flip model 下 3 个缓冲区是主流做法（1 个在呈现 + 1 个在渲染 + 1 个在排队）
-    uint32_t      buffer_count  { 3 };
-    bool          vsync         { true };
-    const char*   debug_name    { nullptr };
+    uint32_t buffer_count{3};
+    bool vsync{true};
+    const char* debug_name{nullptr};
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -58,53 +58,71 @@ struct SwapChainDesc
 
 struct BufferDesc
 {
-    uint64_t     size          { 0 };
-    BufferUsage  usage         { BufferUsage::None };
-    uint32_t     stride        { 0 };          // 顶点/索引缓冲的步长，仅用于调试与校验
-    ResourceState initial_state{ ResourceState::Common };
+    uint64_t size{0};
+    BufferUsage usage{BufferUsage::None};
+    uint32_t stride{0};  // 顶点/索引缓冲的步长，仅用于调试与校验
+    ResourceState initial_state{ResourceState::Common};
 
     // 非空时由后端内部完成「创建 staging -> 拷贝 -> 转状态」的全过程。
     // 不允许上层自己每帧 Map，那是性能陷阱的常见来源。
-    const void*  initial_data  { nullptr };
+    const void* initial_data{nullptr};
 
-    const char*  debug_name    { nullptr };
+    const char* debug_name{nullptr};
 };
 
 struct TextureDesc
 {
-    uint32_t      width       { 1 };
-    uint32_t      height      { 1 };
-    uint32_t      depth       { 1 };
-    uint16_t      mip_levels  { 1 };
-    uint16_t      array_size  { 1 };
-    TextureFormat format      { TextureFormat::Unknown };
-    ResourceState initial_state { ResourceState::Common };
+    uint32_t width{1};
+    uint32_t height{1};
+    uint32_t depth{1};
+    uint16_t mip_levels{1};
+    uint16_t array_size{1};
+    TextureFormat format{TextureFormat::Unknown};
+    ResourceState initial_state{ResourceState::Common};
 
-    bool          is_render_target { false };
-    bool          is_depth_stencil { false };
-    bool          allow_uav        { false };
+    bool is_render_target{false};
+    bool is_depth_stencil{false};
+    bool allow_uav{false};
 
-    const void*   initial_data { nullptr };   // 仅支持紧凑布局的整块上传（教学够用）
-    const char*   debug_name   { nullptr };
+    const void* initial_data{nullptr};  // 仅支持紧凑布局的整块上传（教学够用）
+    const char* debug_name{nullptr};
 };
 
 struct SamplerDesc
 {
-    enum class Filter : uint8_t { Nearest, Linear, Anisotropic };
-    enum class AddressMode : uint8_t { Wrap, Clamp, Border, Mirror };
-    enum class CompareOp : uint8_t { None, Less, LessEqual, Greater, GreaterEqual };
+    enum class Filter : uint8_t
+    {
+        Nearest,
+        Linear,
+        Anisotropic
+    };
+    enum class AddressMode : uint8_t
+    {
+        Wrap,
+        Clamp,
+        Border,
+        Mirror
+    };
+    enum class CompareOp : uint8_t
+    {
+        None,
+        Less,
+        LessEqual,
+        Greater,
+        GreaterEqual
+    };
 
-    Filter      min_filter { Filter::Linear };
-    Filter      mag_filter { Filter::Linear };
-    Filter      mip_filter { Filter::Linear };
-    AddressMode address_u  { AddressMode::Wrap };
-    AddressMode address_v  { AddressMode::Wrap };
-    AddressMode address_w  { AddressMode::Wrap };
-    CompareOp   compare    { CompareOp::None };   // 非 None 时是阴影采样器
-    float       max_anisotropy { 1.0f };
-    float       min_lod    { 0.0f };
-    float       max_lod    { 16.0f };
-    const char* debug_name { nullptr };
+    Filter min_filter{Filter::Linear};
+    Filter mag_filter{Filter::Linear};
+    Filter mip_filter{Filter::Linear};
+    AddressMode address_u{AddressMode::Wrap};
+    AddressMode address_v{AddressMode::Wrap};
+    AddressMode address_w{AddressMode::Wrap};
+    CompareOp compare{CompareOp::None};  // 非 None 时是阴影采样器
+    float max_anisotropy{1.0f};
+    float min_lod{0.0f};
+    float max_lod{16.0f};
+    const char* debug_name{nullptr};
 };
 
 // Filter 的名字。
@@ -129,19 +147,19 @@ const char* ToString(SamplerDesc::Filter filter);
 
 enum class ShaderBytecodeFormat : uint8_t
 {
-    DXIL,        // D3D12
-    SPIRV,       // Vulkan
-    DXBC,        // D3D12 降级路径（FXC, SM 5.1）
+    DXIL,  // D3D12
+    SPIRV,  // Vulkan
+    DXBC,  // D3D12 降级路径（FXC, SM 5.1）
 };
 
 struct ShaderDesc
 {
-    ShaderStage           stage   { ShaderStage::None };
-    ShaderBytecodeFormat  format  { ShaderBytecodeFormat::DXIL };
-    const void*           bytecode{ nullptr };
-    size_t                size    { 0 };
-    const char*           entry_point { "main" };   // 编译时已定，这里仅作记录
-    const char*           debug_name  { nullptr };
+    ShaderStage stage{ShaderStage::None};
+    ShaderBytecodeFormat format{ShaderBytecodeFormat::DXIL};
+    const void* bytecode{nullptr};
+    size_t size{0};
+    const char* entry_point{"main"};  // 编译时已定，这里仅作记录
+    const char* debug_name{nullptr};
 };
 
 // 顶点输入签名。绑定布局由 PipelineLayoutDesc 定义，而顶点属性布局属于 PSO。
@@ -170,21 +188,24 @@ struct ShaderDesc
 // 因为简单输入恰恰是最先写、最先通过的那些。
 struct VertexAttribute
 {
-    uint32_t      location { 0 };         // 输入签名中的位置
-    uint32_t      offset   { 0 };
-    TextureFormat format   { TextureFormat::Unknown };
-    const char*   semantic { nullptr };        // 语义名，如 "TEXCOORD"
+    uint32_t location{0};  // 输入签名中的位置
+    uint32_t offset{0};
+    TextureFormat format{TextureFormat::Unknown};
+    const char* semantic{nullptr};  // 语义名，如 "TEXCOORD"
     // 语义索引。默认 0 覆盖绝大多数情况（POSITION0、NORMAL0…），
     // 只有同名语义出现多次时才需要显式填写。
-    uint32_t      semantic_index { 0 };
+    uint32_t semantic_index{0};
 };
 
 struct VertexLayout
 {
-    uint32_t                 stride     { 0 };
+    uint32_t stride{0};
     std::vector<VertexAttribute> attributes;
 
-    bool IsValid() const { return stride > 0 && !attributes.empty(); }
+    bool IsValid() const
+    {
+        return stride > 0 && !attributes.empty();
+    }
 
     // location 必须两两不同。返回 nullptr 表示通过，否则返回一句原因。
     //
@@ -246,17 +267,17 @@ struct VertexLayout
 // ─────────────────────────────────────────────────────────────────────
 namespace BindingSetSlot
 {
-    inline constexpr uint32_t kFrame    = 0;
-    inline constexpr uint32_t kPass     = 1;
-    inline constexpr uint32_t kMaterial = 2;
-    inline constexpr uint32_t kBindless = 3;
-    inline constexpr uint32_t kCount    = 4;
+inline constexpr uint32_t kFrame = 0;
+inline constexpr uint32_t kPass = 1;
+inline constexpr uint32_t kMaterial = 2;
+inline constexpr uint32_t kBindless = 3;
+inline constexpr uint32_t kCount = 4;
 }
 
 enum class BindingType : uint8_t
 {
-    UniformBuffer,     // set 内小常量，每帧/每 pass/每材质更新
-    StorageBuffer,     // 可读写的结构化缓冲
+    UniformBuffer,  // set 内小常量，每帧/每 pass/每材质更新
+    StorageBuffer,  // 可读写的结构化缓冲
     SampledTexture,
     StorageTexture,
     Sampler,
@@ -270,65 +291,104 @@ inline constexpr uint32_t kUnboundedArray = 0xFFFFFFFFu;
 
 struct BindingDesc
 {
-    uint32_t    binding { 0 };        // -> D3D12 register M / Vulkan binding M
-    BindingType type    { BindingType::UniformBuffer };
-    uint32_t    count   { 1 };        // >1 为数组；kUnboundedArray 表示无界
-    ShaderVisibility visibility { ShaderVisibility::All };
+    uint32_t binding{0};  // -> D3D12 register M / Vulkan binding M
+    BindingType type{BindingType::UniformBuffer};
+    uint32_t count{1};  // >1 为数组；kUnboundedArray 表示无界
+    ShaderVisibility visibility{ShaderVisibility::All};
 
     // D3D12 上 UnorderedAccess 需要显式 counter（结构化缓冲的追加计数等）
-    bool        has_counter { false };
+    bool has_counter{false};
 
-    const char* debug_name { nullptr };
+    const char* debug_name{nullptr};
 };
 
 struct BindingSetDesc
 {
-    uint32_t                 set { 0 };       // -> D3D12 register space / Vulkan set
+    uint32_t set{0};  // -> D3D12 register space / Vulkan set
     std::vector<BindingDesc> bindings;
 
     // D3D12 上 descriptor table 必须是连续的一段描述符堆；
     // 后端需要在创建时校验这个上限，超了就报错而不是静默出错。
-    bool                     is_bindless { false };
+    bool is_bindless{false};
 };
 
 struct PushConstantRange
 {
-    uint32_t       offset { 0 };
-    uint32_t       size   { 0 };        // 必须是 4 的倍数
-    ShaderVisibility visibility { ShaderVisibility::All };
+    uint32_t offset{0};
+    uint32_t size{0};  // 必须是 4 的倍数
+    ShaderVisibility visibility{ShaderVisibility::All};
 };
 
 struct PipelineLayoutDesc
 {
-    std::vector<BindingSetDesc>    sets;
+    std::vector<BindingSetDesc> sets;
     std::vector<PushConstantRange> push_constants;
-    const char*                    debug_name { nullptr };
+    const char* debug_name{nullptr};
 };
 
 // ─────────────────────────────────────────────────────────────────────
 // 固定功能状态
 // ─────────────────────────────────────────────────────────────────────
 
-enum class CullMode : uint8_t { None, Front, Back };
-enum class FillMode : uint8_t { Solid, Wireframe };
-enum class FrontFace : uint8_t { Clockwise, CounterClockwise };
-enum class CompareOp : uint8_t { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always };
+enum class CullMode : uint8_t
+{
+    None,
+    Front,
+    Back
+};
+enum class FillMode : uint8_t
+{
+    Solid,
+    Wireframe
+};
+enum class FrontFace : uint8_t
+{
+    Clockwise,
+    CounterClockwise
+};
+enum class CompareOp : uint8_t
+{
+    Never,
+    Less,
+    Equal,
+    LessEqual,
+    Greater,
+    NotEqual,
+    GreaterEqual,
+    Always
+};
 enum class BlendFactor : uint8_t
 {
-    Zero, One, SrcColor, InvSrcColor, SrcAlpha, InvSrcAlpha, DstColor, InvDstColor, DstAlpha, InvDstAlpha,
+    Zero,
+    One,
+    SrcColor,
+    InvSrcColor,
+    SrcAlpha,
+    InvSrcAlpha,
+    DstColor,
+    InvDstColor,
+    DstAlpha,
+    InvDstAlpha,
 };
-enum class BlendOp : uint8_t { Add, Subtract, ReverseSubtract, Min, Max };
+enum class BlendOp : uint8_t
+{
+    Add,
+    Subtract,
+    ReverseSubtract,
+    Min,
+    Max
+};
 
 struct BlendState
 {
-    bool        enable      { false };
-    BlendFactor src_color   { BlendFactor::One };
-    BlendFactor dst_color   { BlendFactor::Zero };
-    BlendOp     color_op    { BlendOp::Add };
-    BlendFactor src_alpha   { BlendFactor::One };
-    BlendFactor dst_alpha   { BlendFactor::Zero };
-    BlendOp     alpha_op    { BlendOp::Add };
-    uint8_t     write_mask  { 0x0F };
+    bool enable{false};
+    BlendFactor src_color{BlendFactor::One};
+    BlendFactor dst_color{BlendFactor::Zero};
+    BlendOp color_op{BlendOp::Add};
+    BlendFactor src_alpha{BlendFactor::One};
+    BlendFactor dst_alpha{BlendFactor::Zero};
+    BlendOp alpha_op{BlendOp::Add};
+    uint8_t write_mask{0x0F};
 
     static BlendState Opaque();
     static BlendState AlphaBlend();
@@ -337,21 +397,21 @@ struct BlendState
 
 struct RasterState
 {
-    CullMode  cull_mode  { CullMode::Back };
-    FillMode  fill_mode  { FillMode::Solid };
-    FrontFace front_face { FrontFace::CounterClockwise };
-    int32_t   depth_bias { 0 };
-    float     depth_bias_clamp    { 0.0f };
-    float     slope_scaled_depth_bias { 0.0f };
-    bool      depth_clip_enable   { true };
+    CullMode cull_mode{CullMode::Back};
+    FillMode fill_mode{FillMode::Solid};
+    FrontFace front_face{FrontFace::CounterClockwise};
+    int32_t depth_bias{0};
+    float depth_bias_clamp{0.0f};
+    float slope_scaled_depth_bias{0.0f};
+    bool depth_clip_enable{true};
 };
 
 struct DepthStencilState
 {
-    bool      depth_test_enable  { true };
-    bool      depth_write_enable { true };
-    CompareOp depth_compare      { CompareOp::LessEqual };
-    bool      stencil_enable     { false };
+    bool depth_test_enable{true};
+    bool depth_write_enable{true};
+    CompareOp depth_compare{CompareOp::LessEqual};
+    bool stencil_enable{false};
 
     static DepthStencilState Disabled();
     static DepthStencilState ReadOnly();
@@ -368,23 +428,23 @@ struct DepthStencilState
 
 struct RenderPipelineDesc
 {
-    PipelineLayoutHandle layout { };       // 绑定模型与 PSO 正交
-    ShaderHandle         vs     { };
-    ShaderHandle         ps     { };
-    VertexLayout         vertex_layout;
+    PipelineLayoutHandle layout{};  // 绑定模型与 PSO 正交
+    ShaderHandle vs{};
+    ShaderHandle ps{};
+    VertexLayout vertex_layout;
 
     // 渲染目标格式：PSO 的一部分，所以交换链格式变了 PSO 必须重建
-    TextureFormat color_formats[8] { };
-    uint32_t      color_count { 0 };
-    TextureFormat depth_format { TextureFormat::Unknown };
+    TextureFormat color_formats[8]{};
+    uint32_t color_count{0};
+    TextureFormat depth_format{TextureFormat::Unknown};
 
-    BlendState        blend[8] { };
-    RasterState       raster;
+    BlendState blend[8]{};
+    RasterState raster;
     DepthStencilState depth_stencil;
 
     // 供调试与缓存键使用；参与 hash，所以改了 shader 变体一定要改它
-    const char*       debug_name { nullptr };
-    uint32_t          sample_count { 1 };
+    const char* debug_name{nullptr};
+    uint32_t sample_count{1};
 
     bool IsValid() const;
 };
@@ -392,9 +452,9 @@ struct RenderPipelineDesc
 // PSO 缓存统计：数量是首等 KPI（目标是整帧两位数）
 struct PipelineStats
 {
-    uint32_t created_count   { 0 };
-    uint32_t cache_hit_count { 0 };
-    uint64_t total_create_ms { 0 };
+    uint32_t created_count{0};
+    uint32_t cache_hit_count{0};
+    uint64_t total_create_ms{0};
 };
 
 // 资源状态转换的自检统计。
@@ -419,16 +479,24 @@ struct PipelineStats
 // 等于没有检查）。而删掉上面那处排除，第一条在 Vulkan 上就会变成 3。
 struct TransitionStats
 {
-    // 收到的纹理 Transition 次数。
+    // 收到的 Transition 次数（纹理与缓冲**合计**）。
     //
-    // 【为什么不含缓冲】因为 Transition(buffer) 在两个后端上都还是
-    // NotImplemented —— 它根本不做 before 校验。把一个"没被检查过"
-    // 的调用计进来，会让 total 看起来覆盖了全部转换，而实际上
-    // 分母里混进了不做检查的那一半。宁可它现在只数纹理。
-    uint64_t total                    { 0 };
+    // 【这条注释曾经写着"不含缓冲"，而那个理由已经过期了】
+    // 原文是："Transition(buffer) 在两个后端上都还是 NotImplemented，
+    // 它根本不做 before 校验。把一个没被检查过的调用计进来，会让 total
+    // 看起来覆盖了全部转换，而实际上分母里混进了不做检查的那一半。"
+    //
+    // 那个判断在当时是对的。现在两个后端都实现了缓冲转换、都做校验
+    // （Vulkan 侧是本轮补的，在此之前是空实现），所以缓冲必须计进来 ——
+    // **否则"两个后端都校验缓冲"这件事就失去了观测手段**。
+    //
+    // 留着这段历史是有意的：它记录了一个判断在什么时候成立、
+    // 又因为什么不再成立。删掉它，下一个人就不知道
+    // "为什么当初只数纹理"，也就无从判断现在该不该改回来。
+    uint64_t total{0};
 
     // 其中 before 与后端记录的状态不符的**真错误**次数
-    uint64_t mismatched_before        { 0 };
+    uint64_t mismatched_before{0};
 
     // 其中属于「刚获取的后备缓冲首次使用」的次数。
     // 单独计数而不是并进 mismatched_before，理由见上：它不是错误。
@@ -436,7 +504,7 @@ struct TransitionStats
     // D3D12 上这个数恒为 0 —— 它的后备缓冲创建出来就是
     // D3D12_RESOURCE_STATE_PRESENT，不存在"实际是 UNDEFINED"这个中间态。
     // 所以**跨后端探针不能断言它相等**，只能各自断言不为负。
-    uint64_t first_use_after_acquire  { 0 };
+    uint64_t first_use_after_acquire{0};
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -446,33 +514,33 @@ struct TransitionStats
 // 一个绑定项：按 binding 类型使用其中若干字段
 struct BindGroupItem
 {
-    uint32_t         binding { 0 };
+    uint32_t binding{0};
 
     // UniformBuffer / StorageBuffer
-    BufferHandle     buffer  { };
-    uint64_t         offset  { 0 };
-    uint64_t         size    { 0 };        // 0 = 整个缓冲剩余部分
+    BufferHandle buffer{};
+    uint64_t offset{0};
+    uint64_t size{0};  // 0 = 整个缓冲剩余部分
 
     // SampledTexture / StorageTexture / CombinedTextureSampler
-    TextureHandle    texture { };
+    TextureHandle texture{};
 
     // Sampler / CombinedTextureSampler
-    SamplerHandle    sampler { };
+    SamplerHandle sampler{};
 
     // 影子拷贝：后端在创建 BindGroup 时需要知道类型才能写入正确种类的描述符。
     // 让上层重复填写是有意的取舍 —— 它换来的是抽象层不需要反射系统。
-    BindingType      type    { BindingType::UniformBuffer };
+    BindingType type{BindingType::UniformBuffer};
 };
 
 struct BindGroupDesc
 {
-    PipelineLayoutHandle     layout { };
-    uint32_t                 set    { 0 };
+    PipelineLayoutHandle layout{};
+    uint32_t set{0};
     std::vector<BindGroupItem> items;
 
     // bindless：items 里只填 buffer/texture，后端按 count 展开
-    bool                     is_bindless { false };
-    const char*              debug_name  { nullptr };
+    bool is_bindless{false};
+    const char* debug_name{nullptr};
 };
 
 // 面剔除/深度状态的几个预设，避免每处手写
@@ -480,4 +548,4 @@ RasterState RasterStateDefault();
 RasterState RasterStateNoCull();
 RasterState RasterStateWireframe();
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

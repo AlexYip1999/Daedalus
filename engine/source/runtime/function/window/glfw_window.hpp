@@ -21,36 +21,35 @@
 // 以及 IsWindow(handle) 是否为真。构建后可直接运行。
 // ─────────────────────────────────────────────────────────────────────
 #if defined(_WIN32)
-    #define GLFW_EXPOSE_NATIVE_WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
 #endif
 
 #include "3rdparty/glfw/include/GLFW/glfw3native.h"
 
-namespace Daedalus 
+namespace Daedalus
 {
 
-    class GlfwWindow : public WindowSystem 
-    {
-    public:
-        GlfwWindow() = default;
-        ~GlfwWindow() = default;
+class GlfwWindow : public WindowSystem
+{
+public:
+    GlfwWindow() = default;
+    ~GlfwWindow() = default;
 
-        virtual void Initialize(WindowCreateInfo const& createInfo) override;
-        virtual void ShutdownSystem() override;
-        virtual void ProcessMessage() override;
+    virtual void Initialize(WindowCreateInfo const& createInfo) override;
+    virtual void ShutdownSystem() override;
+    virtual void ProcessMessage() override;
 
-        virtual void SetTitle(char const* const text) const override;
+    virtual void SetTitle(char const* const text) const override;
 
-        // 返回 GLFWwindow*（Linux）或 HWND（Windows）。
-        // 为什么 Windows 上要往下取一层 HWND 而不是直接把 GLFWwindow* 交出去：
-        // DXGI 的 CreateSwapChainForHwnd 只认 HWND。这个转换放在窗口系统里做，
-        // RHI 层就不需要知道 GLFW 的存在 —— 这正是 SwapChainDesc::native_window
-        // 用 void* 的原因。
-        virtual void* GetNativeWindowHandle() const override;
+    // 返回 GLFWwindow*（Linux）或 HWND（Windows）。
+    // 为什么 Windows 上要往下取一层 HWND 而不是直接把 GLFWwindow* 交出去：
+    // DXGI 的 CreateSwapChainForHwnd 只认 HWND。这个转换放在窗口系统里做，
+    // RHI 层就不需要知道 GLFW 的存在 —— 这正是 SwapChainDesc::native_window
+    // 用 void* 的原因。
+    virtual void* GetNativeWindowHandle() const override;
 
-    protected:
-        GLFWwindow* m_window { nullptr };
-    };
-
+protected:
+    GLFWwindow* m_window{nullptr};
+};
 
 }

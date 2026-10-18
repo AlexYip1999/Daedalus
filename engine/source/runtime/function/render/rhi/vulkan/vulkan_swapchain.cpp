@@ -34,9 +34,9 @@
 // VK_KHR_win32_surface 需要 HWND / HINSTANCE。**必须在 vulkan.h 之前**
 // 定义 VK_USE_PLATFORM_WIN32_KHR，否则 vkCreateWin32SurfaceKHR
 // 根本不会被声明 —— 报错是"未声明的标识符"，看不出是宏没定义。
-#  define VK_USE_PLATFORM_WIN32_KHR
-#  include <windows.h>
-#  include <vulkan/vulkan_win32.h>
+#define VK_USE_PLATFORM_WIN32_KHR
+#include <windows.h>
+#include <vulkan/vulkan_win32.h>
 #endif
 
 namespace Daedalus::RHI
@@ -56,7 +56,7 @@ namespace
 // 这与 d3d12_translate.hpp 的由来完全一样：
 // **翻译表是后端共用的东西，不属于任何单个实现文件。**
 
-} // namespace
+}  // namespace
 
 // 抽象层的 ResourceState -> Vulkan 的 (layout, stage, access) 五元组。
 //
@@ -74,27 +74,29 @@ StateMapping ToVkState(ResourceState state)
 {
     // 常用组合，避免下面每个 case 重复写一长串
     constexpr VkPipelineStageFlags kColorOut = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    constexpr VkAccessFlags        kColorWrite = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    constexpr VkPipelineStageFlags kShader = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    constexpr VkAccessFlags        kShaderRead = VK_ACCESS_SHADER_READ_BIT;
+    constexpr VkAccessFlags kColorWrite = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    constexpr VkPipelineStageFlags kShader =
+        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    constexpr VkAccessFlags kShaderRead = VK_ACCESS_SHADER_READ_BIT;
     constexpr VkPipelineStageFlags kTransfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    constexpr VkAccessFlags        kTransferRW = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    constexpr VkAccessFlags kTransferRW =
+        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
 
     switch (state)
     {
         case ResourceState::Undefined:
-            return { VK_IMAGE_LAYOUT_UNDEFINED,
-                     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, static_cast<VkAccessFlags>(0),
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+            return {VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    static_cast<VkAccessFlags>(0),
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
 
         case ResourceState::Common:
-            return { VK_IMAGE_LAYOUT_GENERAL,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+            return {VK_IMAGE_LAYOUT_GENERAL,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
 
         // 【缓冲区状态对图像没有意义】抽象层的 VertexBuffer / IndexBuffer /
         // ConstantBuffer 是缓冲的用途，而 VkImageLayout 只描述图像。
@@ -104,30 +106,32 @@ StateMapping ToVkState(ResourceState state)
         case ResourceState::VertexBuffer:
         case ResourceState::IndexBuffer:
         case ResourceState::ConstantBuffer:
-            return { VK_IMAGE_LAYOUT_GENERAL,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_MEMORY_READ_BIT,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_MEMORY_READ_BIT };
+            return {VK_IMAGE_LAYOUT_GENERAL,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT};
 
         case ResourceState::ShaderResource:
-            return { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                     kColorOut | kTransfer | kShader,
-                     kColorWrite | kTransferRW | kShaderRead,
-                     kShader, kShaderRead };
+            return {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    kColorOut | kTransfer | kShader,
+                    kColorWrite | kTransferRW | kShaderRead,
+                    kShader,
+                    kShaderRead};
 
         case ResourceState::UnorderedAccess:
-            return { VK_IMAGE_LAYOUT_GENERAL,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+            return {VK_IMAGE_LAYOUT_GENERAL,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
 
         case ResourceState::RenderTarget:
-            return { VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-                     kColorOut, kColorWrite };
+            return {VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                    kColorOut,
+                    kColorWrite};
 
         case ResourceState::DepthWrite:
         case ResourceState::DepthRead:
@@ -136,43 +140,48 @@ StateMapping ToVkState(ResourceState state)
             // MSVC 上是 unsigned，混进 int 后放进聚合初始化就触发
             // "requires a narrowing conversion"。写清类型最省事，
             // 也最不容易在换编译器时出问题。
-            return { (state == ResourceState::DepthWrite) ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
-                                                          : VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
-                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                     static_cast<VkAccessFlags>(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
-                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                     (state == ResourceState::DepthWrite)
-                         ? static_cast<VkAccessFlags>(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                                                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
-                         : static_cast<VkAccessFlags>(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT) };
+            return {(state == ResourceState::DepthWrite) ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
+                                                         : VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                    static_cast<VkAccessFlags>(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT),
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                    (state == ResourceState::DepthWrite)
+                        ? static_cast<VkAccessFlags>(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+                        : static_cast<VkAccessFlags>(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT)};
 
         case ResourceState::CopySrc:
-            return { VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_MEMORY_WRITE_BIT,
-                     kTransfer, VK_ACCESS_TRANSFER_READ_BIT };
+            return {VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_WRITE_BIT,
+                    kTransfer,
+                    VK_ACCESS_TRANSFER_READ_BIT};
 
         case ResourceState::CopyDst:
-            return { VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_MEMORY_READ_BIT,
-                     kTransfer, VK_ACCESS_TRANSFER_WRITE_BIT };
+            return {VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT,
+                    kTransfer,
+                    VK_ACCESS_TRANSFER_WRITE_BIT};
 
         // 【Present 是最特别的一个】它不是"资源状态"，而是
         // "这张图像接下来交给呈现引擎"。对应 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR，
         // 而这个 layout **只能由交换链拥有的图像使用** ——
         // 普通纹理用它会被校验层直接报错。
         case ResourceState::Present:
-            return { VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                     VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-                     VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                     VK_ACCESS_MEMORY_READ_BIT };
+            return {VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                    VK_ACCESS_MEMORY_READ_BIT};
     }
-    return { VK_IMAGE_LAYOUT_UNDEFINED,
-             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, static_cast<VkAccessFlags>(0),
-             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+    return {VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            static_cast<VkAccessFlags>(0),
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
 }
 
 // 抽象层的 TextureFormat -> VkFormat。
@@ -186,20 +195,20 @@ VkFormat ToVkFormat(TextureFormat format)
 {
     switch (format)
     {
-        case TextureFormat::Unknown:             return VK_FORMAT_UNDEFINED;
-        case TextureFormat::R8_UNORM:            return VK_FORMAT_R8_UNORM;
-        case TextureFormat::R8G8B8A8_UNORM:      return VK_FORMAT_R8G8B8A8_UNORM;
+        case TextureFormat::Unknown: return VK_FORMAT_UNDEFINED;
+        case TextureFormat::R8_UNORM: return VK_FORMAT_R8_UNORM;
+        case TextureFormat::R8G8B8A8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
         case TextureFormat::R8G8B8A8_UNORM_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
-        case TextureFormat::B8G8R8A8_UNORM:      return VK_FORMAT_B8G8R8A8_UNORM;
+        case TextureFormat::B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_UNORM;
         case TextureFormat::B8G8R8A8_UNORM_SRGB: return VK_FORMAT_B8G8R8A8_SRGB;
-        case TextureFormat::R16_FLOAT:           return VK_FORMAT_R16_SFLOAT;
-        case TextureFormat::R16G16_FLOAT:        return VK_FORMAT_R16G16_SFLOAT;
-        case TextureFormat::R16G16B16A16_FLOAT:  return VK_FORMAT_R16G16B16A16_SFLOAT;
-        case TextureFormat::R32_FLOAT:           return VK_FORMAT_R32_SFLOAT;
-        case TextureFormat::R32G32_FLOAT:        return VK_FORMAT_R32G32_SFLOAT;
-        case TextureFormat::R32G32B32_FLOAT:     return VK_FORMAT_R32G32B32_SFLOAT;
-        case TextureFormat::R32G32B32A32_FLOAT:  return VK_FORMAT_R32G32B32A32_SFLOAT;
-        case TextureFormat::D32_FLOAT:           return VK_FORMAT_D32_SFLOAT;
+        case TextureFormat::R16_FLOAT: return VK_FORMAT_R16_SFLOAT;
+        case TextureFormat::R16G16_FLOAT: return VK_FORMAT_R16G16_SFLOAT;
+        case TextureFormat::R16G16B16A16_FLOAT: return VK_FORMAT_R16G16B16A16_SFLOAT;
+        case TextureFormat::R32_FLOAT: return VK_FORMAT_R32_SFLOAT;
+        case TextureFormat::R32G32_FLOAT: return VK_FORMAT_R32G32_SFLOAT;
+        case TextureFormat::R32G32B32_FLOAT: return VK_FORMAT_R32G32B32_SFLOAT;
+        case TextureFormat::R32G32B32A32_FLOAT: return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case TextureFormat::D32_FLOAT: return VK_FORMAT_D32_SFLOAT;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -210,23 +219,23 @@ ResourceState ToResourceState(VkImageLayout layout)
 {
     switch (layout)
     {
-        case VK_IMAGE_LAYOUT_UNDEFINED:                    return ResourceState::Undefined;
-        case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:              return ResourceState::Present;
-        case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:     return ResourceState::RenderTarget;
-        case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL:     return ResourceState::DepthWrite;
-        case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL:      return ResourceState::DepthRead;
-        case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:     return ResourceState::ShaderResource;
-        case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:         return ResourceState::CopySrc;
-        case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:         return ResourceState::CopyDst;
+        case VK_IMAGE_LAYOUT_UNDEFINED: return ResourceState::Undefined;
+        case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: return ResourceState::Present;
+        case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: return ResourceState::RenderTarget;
+        case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL: return ResourceState::DepthWrite;
+        case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL: return ResourceState::DepthRead;
+        case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: return ResourceState::ShaderResource;
+        case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: return ResourceState::CopySrc;
+        case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: return ResourceState::CopyDst;
         // 【有损的那一支】VertexBuffer / IndexBuffer / ConstantBuffer 三个
         // 正向都映射到 GENERAL（见 ToVkState 的说明），反向只能回到其中之一。
         // 对图像而言这个分支不该被命中；真被命中了说明有人把缓冲状态
         // 用在图像上，那时返回 UnorderedAccess 是"最接近 GENERAL 语义"
         // 的选择，而且它同样映射回 GENERAL —— 反向再正向是自洽的。
-        case VK_IMAGE_LAYOUT_GENERAL:                      return ResourceState::UnorderedAccess;
+        case VK_IMAGE_LAYOUT_GENERAL: return ResourceState::UnorderedAccess;
         // 尚未见过的布局：返回 Undefined 会让调用者的 before 必然不匹配，
         // 于是问题在第一次转换时就暴露出来，而不是被悄悄放行。
-        default:                                           return ResourceState::Undefined;
+        default: return ResourceState::Undefined;
     }
 }
 
@@ -237,24 +246,24 @@ const char* VkResultName(VkResult r)
 {
     switch (r)
     {
-        case VK_SUCCESS:                        return "VK_SUCCESS";
-        case VK_NOT_READY:                      return "VK_NOT_READY";
-        case VK_TIMEOUT:                        return "VK_TIMEOUT";
-        case VK_SUBOPTIMAL_KHR:                 return "VK_SUBOPTIMAL_KHR";
-        case VK_ERROR_OUT_OF_DATE_KHR:          return "VK_ERROR_OUT_OF_DATE_KHR";
-        case VK_ERROR_SURFACE_LOST_KHR:         return "VK_ERROR_SURFACE_LOST_KHR";
-        case VK_ERROR_DEVICE_LOST:              return "VK_ERROR_DEVICE_LOST";
-        case VK_ERROR_OUT_OF_HOST_MEMORY:       return "VK_ERROR_OUT_OF_HOST_MEMORY";
-        case VK_ERROR_OUT_OF_DEVICE_MEMORY:     return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
-        case VK_ERROR_INITIALIZATION_FAILED:    return "VK_ERROR_INITIALIZATION_FAILED";
-        case VK_ERROR_EXTENSION_NOT_PRESENT:    return "VK_ERROR_EXTENSION_NOT_PRESENT";
-        case VK_ERROR_FEATURE_NOT_PRESENT:      return "VK_ERROR_FEATURE_NOT_PRESENT";
-        case VK_ERROR_FORMAT_NOT_SUPPORTED:     return "VK_ERROR_FORMAT_NOT_SUPPORTED";
-        default:                                return "VK_ERROR_<other>";
+        case VK_SUCCESS: return "VK_SUCCESS";
+        case VK_NOT_READY: return "VK_NOT_READY";
+        case VK_TIMEOUT: return "VK_TIMEOUT";
+        case VK_SUBOPTIMAL_KHR: return "VK_SUBOPTIMAL_KHR";
+        case VK_ERROR_OUT_OF_DATE_KHR: return "VK_ERROR_OUT_OF_DATE_KHR";
+        case VK_ERROR_SURFACE_LOST_KHR: return "VK_ERROR_SURFACE_LOST_KHR";
+        case VK_ERROR_DEVICE_LOST: return "VK_ERROR_DEVICE_LOST";
+        case VK_ERROR_OUT_OF_HOST_MEMORY: return "VK_ERROR_OUT_OF_HOST_MEMORY";
+        case VK_ERROR_OUT_OF_DEVICE_MEMORY: return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+        case VK_ERROR_INITIALIZATION_FAILED: return "VK_ERROR_INITIALIZATION_FAILED";
+        case VK_ERROR_EXTENSION_NOT_PRESENT: return "VK_ERROR_EXTENSION_NOT_PRESENT";
+        case VK_ERROR_FEATURE_NOT_PRESENT: return "VK_ERROR_FEATURE_NOT_PRESENT";
+        case VK_ERROR_FORMAT_NOT_SUPPORTED: return "VK_ERROR_FORMAT_NOT_SUPPORTED";
+        default: return "VK_ERROR_<other>";
     }
 }
 
-} // namespace
+}  // namespace
 
 // ─────────────────────────────────────────────────────────────────────
 // 设备空闲
@@ -302,13 +311,15 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
     if (desc.native_window == nullptr)
     {
         std::fprintf(stderr, "[RHI][Vulkan] CreateSwapChain: native_window is null\n");
-        return { };
+        return {};
     }
     if (desc.width == 0 || desc.height == 0)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] CreateSwapChain: zero extent (%ux%u)\n",
-                     desc.width, desc.height);
-        return { };
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] CreateSwapChain: zero extent (%ux%u)\n",
+                     desc.width,
+                     desc.height);
+        return {};
     }
 
     auto chain = std::make_unique<VulkanSwapChain>();
@@ -321,20 +332,20 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
     // 给出的当前进程实例就是对的。
     {
 #if defined(_WIN32)
-        VkWin32SurfaceCreateInfoKHR info{ };
-        info.sType     = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-        info.hwnd      = static_cast<HWND>(desc.native_window);
+        VkWin32SurfaceCreateInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+        info.hwnd = static_cast<HWND>(desc.native_window);
         info.hinstance = GetModuleHandle(nullptr);
 
         const VkResult r = vkCreateWin32SurfaceKHR(m_instance, &info, nullptr, &chain->surface);
         if (r != VK_SUCCESS)
         {
             std::fprintf(stderr, "[RHI][Vulkan] vkCreateWin32SurfaceKHR: %s\n", VkResultName(r));
-            return { };
+            return {};
         }
 #else
         std::fprintf(stderr, "[RHI][Vulkan] CreateSwapChain: only Win32 surfaces are wired up\n");
-        return { };
+        return {};
 #endif
     }
 
@@ -359,9 +370,10 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
 
         if (!m_has_present_family)
         {
-            std::fprintf(stderr, "[RHI][Vulkan] no queue family supports presentation to this surface\n");
+            std::fprintf(stderr,
+                         "[RHI][Vulkan] no queue family supports presentation to this surface\n");
             vkDestroySurfaceKHR(m_instance, chain->surface, nullptr);
-            return { };
+            return {};
         }
 
         // 【呈现族与图形族不同时的真实风险】
@@ -375,23 +387,25 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
                          "[RHI][Vulkan] graphics family (%u) != present family (%u). "
                          "Cross-family presentation needs ownership transfer, which is not "
                          "implemented yet. Swap chain creation aborted.\n",
-                         m_graphics_family, m_present_family);
+                         m_graphics_family,
+                         m_present_family);
             vkDestroySurfaceKHR(m_instance, chain->surface, nullptr);
-            return { };
+            return {};
         }
     }
 
     // ── ③ 查询能力并协商 ─────────────────────────────────────────
-    VkSurfaceCapabilitiesKHR caps{ };
+    VkSurfaceCapabilitiesKHR caps{};
     {
-        const VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
-            m_physical_device, chain->surface, &caps);
+        const VkResult r =
+            vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_physical_device, chain->surface, &caps);
         if (r != VK_SUCCESS)
         {
-            std::fprintf(stderr, "[RHI][Vulkan] vkGetPhysicalDeviceSurfaceCapabilitiesKHR: %s\n",
+            std::fprintf(stderr,
+                         "[RHI][Vulkan] vkGetPhysicalDeviceSurfaceCapabilitiesKHR: %s\n",
                          VkResultName(r));
             vkDestroySurfaceKHR(m_instance, chain->surface, nullptr);
-            return { };
+            return {};
         }
     }
 
@@ -401,7 +415,7 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
     // 我们无法给一个固定值"——必须用当前 framebuffer 尺寸，而且
     // 每次 resize 都要重新问。这是 Vulkan 与 D3D12 的一处真实差别：
     // D3D12 的尺寸永远由你给，Vulkan 可能在拒绝你的值。
-    VkExtent2D extent{ desc.width, desc.height };
+    VkExtent2D extent{desc.width, desc.height};
     if (caps.currentExtent.width != 0xFFFFFFFFu)
     {
         if (extent.width != caps.currentExtent.width || extent.height != caps.currentExtent.height)
@@ -409,13 +423,15 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
             std::fprintf(stderr,
                          "[RHI][Vulkan] requested %ux%u but the surface requires %ux%u "
                          "(currentExtent); using the surface's value.\n",
-                         extent.width, extent.height,
-                         caps.currentExtent.width, caps.currentExtent.height);
+                         extent.width,
+                         extent.height,
+                         caps.currentExtent.width,
+                         caps.currentExtent.height);
             extent = caps.currentExtent;
         }
     }
-    extent.width  = (std::max)(caps.minImageExtent.width,
-                              (std::min)(caps.maxImageExtent.width, extent.width));
+    extent.width =
+        (std::max)(caps.minImageExtent.width, (std::min)(caps.maxImageExtent.width, extent.width));
     extent.height = (std::max)(caps.minImageExtent.height,
                                (std::min)(caps.maxImageExtent.height, extent.height));
 
@@ -427,7 +443,8 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
         std::vector<VkSurfaceFormatKHR> formats(count);
         if (count > 0)
         {
-            vkGetPhysicalDeviceSurfaceFormatsKHR(m_physical_device, chain->surface, &count, formats.data());
+            vkGetPhysicalDeviceSurfaceFormatsKHR(
+                m_physical_device, chain->surface, &count, formats.data());
         }
 
         bool found = false;
@@ -446,7 +463,7 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
             {
                 std::fprintf(stderr, "[RHI][Vulkan] surface reports no formats\n");
                 vkDestroySurfaceKHR(m_instance, chain->surface, nullptr);
-                return { };
+                return {};
             }
             std::fprintf(stderr,
                          "[RHI][Vulkan] requested format is not supported by this surface; "
@@ -467,17 +484,26 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
     if (!desc.vsync)
     {
         uint32_t count = 0;
-        vkGetPhysicalDeviceSurfacePresentModesKHR(m_physical_device, chain->surface, &count, nullptr);
+        vkGetPhysicalDeviceSurfacePresentModesKHR(
+            m_physical_device, chain->surface, &count, nullptr);
         std::vector<VkPresentModeKHR> modes(count);
         if (count > 0)
         {
-            vkGetPhysicalDeviceSurfacePresentModesKHR(m_physical_device, chain->surface, &count, modes.data());
+            vkGetPhysicalDeviceSurfacePresentModesKHR(
+                m_physical_device, chain->surface, &count, modes.data());
         }
-        const auto has_mode = [&](VkPresentModeKHR m) {
+        const auto has_mode = [&](VkPresentModeKHR m)
+        {
             return std::find(modes.begin(), modes.end(), m) != modes.end();
         };
-        if (has_mode(VK_PRESENT_MODE_MAILBOX_KHR))        { present_mode = VK_PRESENT_MODE_MAILBOX_KHR; }
-        else if (has_mode(VK_PRESENT_MODE_IMMEDIATE_KHR)) { present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR; }
+        if (has_mode(VK_PRESENT_MODE_MAILBOX_KHR))
+        {
+            present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+        }
+        else if (has_mode(VK_PRESENT_MODE_IMMEDIATE_KHR))
+        {
+            present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+        }
         else
         {
             std::fprintf(stderr,
@@ -498,45 +524,44 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
 
     // ── ④ 创建交换链 ─────────────────────────────────────────────
     {
-        VkSwapchainCreateInfoKHR info{ };
-        info.sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-        info.surface          = chain->surface;
-        info.minImageCount    = image_count;
-        info.imageFormat      = format;
-        info.imageColorSpace  = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-        info.imageExtent      = extent;
+        VkSwapchainCreateInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+        info.surface = chain->surface;
+        info.minImageCount = image_count;
+        info.imageFormat = format;
+        info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        info.imageExtent = extent;
         info.imageArrayLayers = 1;
         // 【usage 必须包含 COLOR_ATTACHMENT】否则图像不能作为渲染目标 ——
         // 而这正是交换链存在的意义。TRANSFER_SRC 留给截图/回读。
-        info.imageUsage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        info.preTransform     = caps.currentTransform;
+        info.preTransform = caps.currentTransform;
         // 【compositeAlpha 必须不是 OPAQUE 之外的值时窗口才不透明】
         // 用 OPAQUE：我们不做窗口透明。选 INHERIT 在某些平台上
         // 会得到未定义行为（规范说它只对特定平台有意义）。
-        info.compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        info.presentMode      = present_mode;
+        info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        info.presentMode = present_mode;
         // clipped：不要渲染被其他窗口遮住的像素。这是个纯粹的优化，
         // 且在所有平台上都安全。
-        info.clipped          = VK_TRUE;
-        info.oldSwapchain     = VK_NULL_HANDLE;
+        info.clipped = VK_TRUE;
+        info.oldSwapchain = VK_NULL_HANDLE;
 
         const VkResult r = vkCreateSwapchainKHR(m_device, &info, nullptr, &chain->swap_chain);
         if (r != VK_SUCCESS)
         {
             std::fprintf(stderr, "[RHI][Vulkan] vkCreateSwapchainKHR: %s\n", VkResultName(r));
             vkDestroySurfaceKHR(m_instance, chain->surface, nullptr);
-            return { };
+            return {};
         }
     }
 
-    chain->extent       = extent;
-    chain->format       = format;
+    chain->extent = extent;
+    chain->format = format;
     chain->present_mode = present_mode;
-    chain->vsync        = desc.vsync;
-    chain->width        = extent.width;
-    chain->height       = extent.height;
+    chain->vsync = desc.vsync;
+    chain->width = extent.width;
+    chain->height = extent.height;
 
     // ── ⑤ 取回图像并建视图 ───────────────────────────────────────
     {
@@ -547,7 +572,7 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
             std::fprintf(stderr, "[RHI][Vulkan] swap chain reports 0 images\n");
             vkDestroySwapchainKHR(m_device, chain->swap_chain, nullptr);
             vkDestroySurfaceKHR(m_instance, chain->surface, nullptr);
-            return { };
+            return {};
         }
         std::vector<VkImage> images(actual_count);
         vkGetSwapchainImagesKHR(m_device, chain->swap_chain, &actual_count, images.data());
@@ -558,31 +583,32 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
         for (uint32_t i = 0; i < actual_count; ++i)
         {
             SwapChainImage& img = chain->images[i];
-            img.image  = images[i];
+            img.image = images[i];
             // 交换链图像交给我们时布局是 UNDEFINED（内容无意义）——
             // 第一次用作渲染目标前必须转成 COLOR_ATTACHMENT_OPTIMAL。
             // 布局记在池条目里（见 TextureMapEntry 的说明），这里先建视图。
 
-            VkImageViewCreateInfo view_info{ };
-            view_info.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            view_info.image                           = img.image;
-            view_info.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
-            view_info.format                          = format;
-            view_info.components                      = { VK_COMPONENT_SWIZZLE_IDENTITY,
-                                                          VK_COMPONENT_SWIZZLE_IDENTITY,
-                                                          VK_COMPONENT_SWIZZLE_IDENTITY,
-                                                          VK_COMPONENT_SWIZZLE_IDENTITY };
-            view_info.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            view_info.subresourceRange.baseMipLevel   = 0;
-            view_info.subresourceRange.levelCount     = 1;
+            VkImageViewCreateInfo view_info{};
+            view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            view_info.image = img.image;
+            view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view_info.format = format;
+            view_info.components = {VK_COMPONENT_SWIZZLE_IDENTITY,
+                                    VK_COMPONENT_SWIZZLE_IDENTITY,
+                                    VK_COMPONENT_SWIZZLE_IDENTITY,
+                                    VK_COMPONENT_SWIZZLE_IDENTITY};
+            view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            view_info.subresourceRange.baseMipLevel = 0;
+            view_info.subresourceRange.levelCount = 1;
             view_info.subresourceRange.baseArrayLayer = 0;
-            view_info.subresourceRange.layerCount     = 1;
+            view_info.subresourceRange.layerCount = 1;
 
             const VkResult r = vkCreateImageView(m_device, &view_info, nullptr, &img.view);
             if (r != VK_SUCCESS)
             {
-                std::fprintf(stderr, "[RHI][Vulkan] vkCreateImageView(%u): %s\n", i, VkResultName(r));
-                return { };
+                std::fprintf(
+                    stderr, "[RHI][Vulkan] vkCreateImageView(%u): %s\n", i, VkResultName(r));
+                return {};
             }
 
             // 注册进纹理表 —— 于是 GetTextureInfo 能回答它的尺寸与格式，
@@ -590,23 +616,23 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
             // 【后备缓冲归交换链所有】所以 is_back_buffer = true，
             // Destroy 它们时不能销毁 VkImage（见 Destroy 路径）。
             TextureMapEntry entry;
-            entry.image           = img.image;
-            entry.view            = img.view;
-            entry.layout          = VK_IMAGE_LAYOUT_UNDEFINED;
-            entry.info.width      = extent.width;
-            entry.info.height     = extent.height;
-            entry.info.depth      = 1;
+            entry.image = img.image;
+            entry.view = img.view;
+            entry.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            entry.info.width = extent.width;
+            entry.info.height = extent.height;
+            entry.info.depth = 1;
             entry.info.mip_levels = 1;
             entry.info.array_size = 1;
-            entry.info.format     = desc.format;
+            entry.info.format = desc.format;
             entry.info.current_state = ResourceState::Undefined;
-            entry.info.is_valid   = true;
-            entry.is_back_buffer   = true;
+            entry.info.is_valid = true;
+            entry.is_back_buffer = true;
             // 后备缓冲的 view 是我们创建的，销毁时要销毁；
             // VkImage 是交换链的，不能销毁。两个事实分开记。
-            entry.has_view         = true;
+            entry.has_view = true;
             entry.swap_chain_index = static_cast<uint32_t>(m_swap_chains.size());
-            entry.image_index      = i;
+            entry.image_index = i;
             img.handle = m_textures.Allocate(std::move(entry));
         }
     }
@@ -621,13 +647,14 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
     // 它的呈现必然已经完成。
     for (uint32_t i = 0; i < chain->image_count; ++i)
     {
-        VkSemaphoreCreateInfo sem_info{ };
+        VkSemaphoreCreateInfo sem_info{};
         sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
         VkSemaphore sem = VK_NULL_HANDLE;
         if (vkCreateSemaphore(m_device, &sem_info, nullptr, &sem) != VK_SUCCESS)
         {
-            std::fprintf(stderr, "[RHI][Vulkan] vkCreateSemaphore(render_finished[%u]) failed\n", i);
-            return { };
+            std::fprintf(
+                stderr, "[RHI][Vulkan] vkCreateSemaphore(render_finished[%u]) failed\n", i);
+            return {};
         }
         chain->render_finished.push_back(sem);
     }
@@ -638,10 +665,14 @@ SwapChainHandle VulkanDevice::CreateSwapChain(const SwapChainDesc& desc)
     std::fprintf(stderr,
                  "[RHI][Vulkan] swap chain created: %ux%u, %u images, format=%d, presentMode=%d, "
                  "vsync=%s\n",
-                 extent.width, extent.height, image_count, static_cast<int>(format),
-                 static_cast<int>(present_mode), desc.vsync ? "on" : "off");
+                 extent.width,
+                 extent.height,
+                 image_count,
+                 static_cast<int>(format),
+                 static_cast<int>(present_mode),
+                 desc.vsync ? "on" : "off");
 
-    return SwapChainHandle{ index, 1 };
+    return SwapChainHandle{index, 1};
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -681,7 +712,7 @@ void VulkanDevice::DestroySwapChainInternal(uint32_t index)
     {
         TextureMapEntry released;
         m_textures.Release(img.handle, released);
-        img.handle = { };
+        img.handle = {};
     }
 
     // ③ 图像视图（我们创建的）
@@ -768,10 +799,10 @@ void VulkanDevice::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint3
 
     // 把旧链的配置记下来 —— 重建时要用同样的 format / present mode /
     // vsync，否则 resize 会悄悄改变颜色空间或延迟特性。
-    const VkFormat       format       = chain.format;
+    const VkFormat format = chain.format;
     const VkPresentModeKHR present_mode = chain.present_mode;
-    const bool           vsync        = chain.vsync;
-    const void*          native_window = nullptr;
+    const bool vsync = chain.vsync;
+    const void* native_window = nullptr;
     {
         // Surface 也一起重建 —— 它在 Vulkan 上属于交换链的一部分。
         // 但重建 surface 需要 HWND，而 chain 里没存它。
@@ -788,13 +819,13 @@ void VulkanDevice::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint3
     {
         TextureMapEntry released;
         m_textures.Release(img.handle, released);
-        img.handle = { };
+        img.handle = {};
         if (img.view != VK_NULL_HANDLE)
         {
             vkDestroyImageView(m_device, img.view, nullptr);
             img.view = VK_NULL_HANDLE;
         }
-        img.image = VK_NULL_HANDLE;   // 随旧 swapchain 释放
+        img.image = VK_NULL_HANDLE;  // 随旧 swapchain 释放
     }
     chain.images.clear();
 
@@ -807,16 +838,16 @@ void VulkanDevice::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint3
     const VkSwapchainKHR old_swap_chain = chain.swap_chain;
 
     // 重新查询能力 —— resize 之后 min/max extent 可能变了
-    VkSurfaceCapabilitiesKHR caps{ };
+    VkSurfaceCapabilitiesKHR caps{};
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_physical_device, chain.surface, &caps);
 
-    VkExtent2D extent{ width, height };
+    VkExtent2D extent{width, height};
     if (caps.currentExtent.width != 0xFFFFFFFFu)
     {
         extent = caps.currentExtent;
     }
-    extent.width  = (std::max)(caps.minImageExtent.width,
-                              (std::min)(caps.maxImageExtent.width, extent.width));
+    extent.width =
+        (std::max)(caps.minImageExtent.width, (std::min)(caps.maxImageExtent.width, extent.width));
     extent.height = (std::max)(caps.minImageExtent.height,
                                (std::min)(caps.maxImageExtent.height, extent.height));
 
@@ -827,32 +858,31 @@ void VulkanDevice::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint3
         image_count = (std::min)(image_count, caps.maxImageCount);
     }
 
-    VkSwapchainCreateInfoKHR info{ };
-    info.sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-    info.surface          = chain.surface;
-    info.minImageCount    = image_count;
-    info.imageFormat      = format;
-    info.imageColorSpace  = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    info.imageExtent      = extent;
+    VkSwapchainCreateInfoKHR info{};
+    info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    info.surface = chain.surface;
+    info.minImageCount = image_count;
+    info.imageFormat = format;
+    info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    info.imageExtent = extent;
     info.imageArrayLayers = 1;
-    info.imageUsage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    info.preTransform     = caps.currentTransform;
-    info.compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    info.presentMode      = present_mode;
-    info.clipped          = VK_TRUE;
+    info.preTransform = caps.currentTransform;
+    info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    info.presentMode = present_mode;
+    info.clipped = VK_TRUE;
     // 【oldSwapchain 的用法】把它交给新交换链，驱动会等旧链的
     // 呈现全部完成后才真正回收它的图像 —— 比"先销毁再创建"更平滑，
     // 而且规范推荐这么做。旧链仍然要显式销毁。
-    info.oldSwapchain     = old_swap_chain;
+    info.oldSwapchain = old_swap_chain;
 
     VkSwapchainKHR new_swap_chain = VK_NULL_HANDLE;
     const VkResult r = vkCreateSwapchainKHR(m_device, &info, nullptr, &new_swap_chain);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] ResizeSwapChain: vkCreateSwapchainKHR: %s\n",
-                     VkResultName(r));
+        std::fprintf(
+            stderr, "[RHI][Vulkan] ResizeSwapChain: vkCreateSwapchainKHR: %s\n", VkResultName(r));
         return;
     }
 
@@ -861,9 +891,9 @@ void VulkanDevice::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint3
         vkDestroySwapchainKHR(m_device, old_swap_chain, nullptr);
     }
     chain.swap_chain = new_swap_chain;
-    chain.extent     = extent;
-    chain.width      = extent.width;
-    chain.height     = extent.height;
+    chain.extent = extent;
+    chain.width = extent.width;
+    chain.height = extent.height;
 
     // 重新取回图像、建视图、分配句柄 —— 与创建路径同一套逻辑。
     {
@@ -878,49 +908,50 @@ void VulkanDevice::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint3
         for (uint32_t i = 0; i < actual_count; ++i)
         {
             SwapChainImage& img = chain.images[i];
-            img.image  = images[i];
+            img.image = images[i];
 
-            VkImageViewCreateInfo view_info{ };
-            view_info.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            view_info.image                           = img.image;
-            view_info.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
-            view_info.format                          = format;
-            view_info.components                      = { VK_COMPONENT_SWIZZLE_IDENTITY,
-                                                          VK_COMPONENT_SWIZZLE_IDENTITY,
-                                                          VK_COMPONENT_SWIZZLE_IDENTITY,
-                                                          VK_COMPONENT_SWIZZLE_IDENTITY };
-            view_info.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            view_info.subresourceRange.levelCount     = 1;
-            view_info.subresourceRange.layerCount     = 1;
+            VkImageViewCreateInfo view_info{};
+            view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            view_info.image = img.image;
+            view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view_info.format = format;
+            view_info.components = {VK_COMPONENT_SWIZZLE_IDENTITY,
+                                    VK_COMPONENT_SWIZZLE_IDENTITY,
+                                    VK_COMPONENT_SWIZZLE_IDENTITY,
+                                    VK_COMPONENT_SWIZZLE_IDENTITY};
+            view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            view_info.subresourceRange.levelCount = 1;
+            view_info.subresourceRange.layerCount = 1;
 
             if (vkCreateImageView(m_device, &view_info, nullptr, &img.view) != VK_SUCCESS)
             {
-                std::fprintf(stderr, "[RHI][Vulkan] ResizeSwapChain: vkCreateImageView(%u) failed\n", i);
+                std::fprintf(
+                    stderr, "[RHI][Vulkan] ResizeSwapChain: vkCreateImageView(%u) failed\n", i);
                 return;
             }
 
             TextureMapEntry entry;
-            entry.image              = img.image;
-            entry.view               = img.view;
-            entry.layout             = VK_IMAGE_LAYOUT_UNDEFINED;
-            entry.info.width         = extent.width;
-            entry.info.height        = extent.height;
-            entry.info.depth         = 1;
-            entry.info.mip_levels    = 1;
-            entry.info.array_size    = 1;
-            entry.info.format        = TextureFormat::B8G8R8A8_UNORM;   // 见下
+            entry.image = img.image;
+            entry.view = img.view;
+            entry.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            entry.info.width = extent.width;
+            entry.info.height = extent.height;
+            entry.info.depth = 1;
+            entry.info.mip_levels = 1;
+            entry.info.array_size = 1;
+            entry.info.format = TextureFormat::B8G8R8A8_UNORM;  // 见下
             entry.info.current_state = ResourceState::Undefined;
-            entry.info.is_valid      = true;
-            entry.is_back_buffer     = true;
-            entry.has_view           = true;
-            entry.swap_chain_index   = handle.index;
-            entry.image_index        = i;
+            entry.info.is_valid = true;
+            entry.is_back_buffer = true;
+            entry.has_view = true;
+            entry.swap_chain_index = handle.index;
+            entry.image_index = i;
             img.handle = m_textures.Allocate(std::move(entry));
         }
 
         for (uint32_t i = 0; i < chain.image_count; ++i)
         {
-            VkSemaphoreCreateInfo sem_info{ };
+            VkSemaphoreCreateInfo sem_info{};
             sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
             VkSemaphore sem = VK_NULL_HANDLE;
             vkCreateSemaphore(m_device, &sem_info, nullptr, &sem);
@@ -942,11 +973,17 @@ void VulkanDevice::ResizeSwapChain(SwapChainHandle handle, uint32_t width, uint3
                      "[RHI][Vulkan] ResizeSwapChain: requested %ux%u but the surface's "
                      "currentExtent is %ux%u -- using the surface's value. On Vulkan the "
                      "window system owns the swap chain size (D3D12 does not work this way).\n",
-                     width, height, extent.width, extent.height);
+                     width,
+                     height,
+                     extent.width,
+                     extent.height);
     }
 
-    std::fprintf(stderr, "[RHI][Vulkan] swap chain (re)built: %ux%u, %u images\n",
-                 extent.width, extent.height, chain.image_count);
+    std::fprintf(stderr,
+                 "[RHI][Vulkan] swap chain (re)built: %ux%u, %u images\n",
+                 extent.width,
+                 extent.height,
+                 chain.image_count);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -961,7 +998,7 @@ bool VulkanDevice::CreateFrameSlots()
     {
         FrameSlot& slot = m_frame_slots[i];
 
-        VkCommandPoolCreateInfo pool_info{ };
+        VkCommandPoolCreateInfo pool_info{};
         pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         // 【TRANSIENT 表示"缓冲寿命很短"】这是给驱动的提示，允许它
         // 用更激进的内存策略。对每帧重录的命令缓冲正好适用。
@@ -974,10 +1011,10 @@ bool VulkanDevice::CreateFrameSlots()
             return false;
         }
 
-        VkCommandBufferAllocateInfo alloc{ };
-        alloc.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        alloc.commandPool        = slot.command_pool;
-        alloc.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        VkCommandBufferAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        alloc.commandPool = slot.command_pool;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         alloc.commandBufferCount = 1;
 
         if (vkAllocateCommandBuffers(m_device, &alloc, &slot.command_buffer) != VK_SUCCESS)
@@ -989,7 +1026,7 @@ bool VulkanDevice::CreateFrameSlots()
         // fence 初始为**已发信号**：这样第一帧的 wait 会立刻返回。
         // 若初始为未发信号，第一帧会永久阻塞 —— 一个很常见的初学陷阱，
         // 而且表现是"程序卡住不报错"，很难归因。
-        VkFenceCreateInfo fence_info{ };
+        VkFenceCreateInfo fence_info{};
         fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fence_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         if (vkCreateFence(m_device, &fence_info, nullptr, &slot.in_flight) != VK_SUCCESS)
@@ -998,7 +1035,7 @@ bool VulkanDevice::CreateFrameSlots()
             return false;
         }
 
-        VkSemaphoreCreateInfo sem_info{ };
+        VkSemaphoreCreateInfo sem_info{};
         sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
         if (vkCreateSemaphore(m_device, &sem_info, nullptr, &slot.image_available) != VK_SUCCESS)
         {
@@ -1075,12 +1112,16 @@ bool VulkanDevice::AcquireNextImage()
     FrameSlot& slot = m_frame_slots[m_frame_index];
 
     uint32_t image_index = 0;
-    const VkResult r = vkAcquireNextImageKHR(
-        m_device, chain.swap_chain, UINT64_MAX,
-        // 【用本 slot 的 image_available 信号量】它在上一次"本 slot 的
-        // 提交"里被消费（wait）过了，所以现在是空闲的。
-        // 复用同一个而不按图像分配是安全的，因为 slot 与提交一一对应。
-        slot.image_available, VK_NULL_HANDLE, &image_index);
+    const VkResult r =
+        vkAcquireNextImageKHR(m_device,
+                              chain.swap_chain,
+                              UINT64_MAX,
+                              // 【用本 slot 的 image_available 信号量】它在上一次"本 slot 的
+                              // 提交"里被消费（wait）过了，所以现在是空闲的。
+                              // 复用同一个而不按图像分配是安全的，因为 slot 与提交一一对应。
+                              slot.image_available,
+                              VK_NULL_HANDLE,
+                              &image_index);
 
     if (r == VK_ERROR_OUT_OF_DATE_KHR)
     {
@@ -1161,8 +1202,10 @@ void VulkanDevice::BeginFrame()
         const VkResult r = vkWaitForFences(m_device, 1, &slot.in_flight, VK_TRUE, UINT64_MAX);
         if (r != VK_SUCCESS)
         {
-            std::fprintf(stderr, "[RHI][Vulkan] vkWaitForFences(slot %u): %s\n",
-                         m_frame_index, VkResultName(r));
+            std::fprintf(stderr,
+                         "[RHI][Vulkan] vkWaitForFences(slot %u): %s\n",
+                         m_frame_index,
+                         VkResultName(r));
             return;
         }
         vkResetFences(m_device, 1, &slot.in_flight);
@@ -1175,7 +1218,7 @@ void VulkanDevice::BeginFrame()
 
     // ③ 本帧的两个标记归零
     m_frame_has_commands = false;
-    m_image_acquired     = false;
+    m_image_acquired = false;
 
     // ④ 打开帧窗口 —— GetCommandList 会检查这个标记。
     //    【为什么必须有它】命令池在 BeginFrame 里被 Reset，而
@@ -1253,20 +1296,59 @@ void VulkanDevice::EndFrame()
     // 但 fence 与信号量的配对必须完整。
     (void)m_frame_has_commands;
 
-    VkSemaphore          wait_semaphores[]   = { slot.image_available };
-    VkPipelineStageFlags wait_stages[]       = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
-    VkSemaphore          signal_semaphores[] = { GetRenderFinishedSemaphore() };
-    VkCommandBuffer      command_buffers[]   = { slot.command_buffer };
+    // 【这一对信号量必须跟着"本帧有没有获取到图像"走，而不是无条件带】
+    //
+    // 从前的写法是无条件等 slot.image_available、无条件发
+    // render_finished。那在**有交换链**时是对的（上一段注释解释了
+    // 为什么不能因为"没录制命令"就跳过）。但它默认了一件事：
+    // **这一帧一定有交换链。**
+    //
+    // 没有交换链时（纯传输/计算工作、无窗口的工具、或像
+    // --backend-probe 那样只建缓冲不建交换链的用法）：
+    //   * image_available 从来没有被 acquire 发过信号 ——
+    //     等它就是等一个"永远不会被 signal 的信号量"
+    //   * render_finished 取不到（没有交换链 -> 没有那个数组）-> 空句柄
+    // 校验层直接报两条：
+    //   VUID-VkSubmitInfo-pSignalSemaphores-parameter   invalid VkSemaphore 0x0
+    //   VUID-vkQueueSubmit-pWaitSemaphores-03238        no way to be signaled
+    // 而在 D3D12 上同样的上层代码**完全正常** —— 那边提交不需要
+    // 交换链参与。于是这成了一条"只在 Vulkan 上崩"的中立性缺口。
+    //
+    // 【为什么判据是 m_image_acquired 而不是别的】
+    // 它恰好就是"acquire 有没有发出过信号"这个事实本身。
+    // 上一段注释的教训是"同步原语的消费不能条件化"——
+    // 那句话针对的是**已经 acquire 了却跳过提交**。
+    // 现在的条件是"有没有 acquire 过"：acquire 了就一定提交并呈现
+    // （条件为真，两个信号量都带），没 acquire 就没有信号量需要消费。
+    // **条件摆在"获取"这一侧，而不是"有没有命令"那一侧。**
+    const bool acquired_this_frame =
+        m_image_acquired && GetRenderFinishedSemaphore() != VK_NULL_HANDLE;
 
-    VkSubmitInfo submit{ };
-    submit.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit.waitSemaphoreCount   = 1;
-    submit.pWaitSemaphores      = wait_semaphores;
-    submit.pWaitDstStageMask    = wait_stages;
-    submit.commandBufferCount   = 1;
-    submit.pCommandBuffers      = command_buffers;
-    submit.signalSemaphoreCount = 1;
-    submit.pSignalSemaphores    = signal_semaphores;
+    VkSemaphore wait_semaphores[] = {slot.image_available};
+    VkPipelineStageFlags wait_stages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+    VkSemaphore signal_semaphores[] = {GetRenderFinishedSemaphore()};
+    VkCommandBuffer command_buffers[] = {slot.command_buffer};
+
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = command_buffers;
+    if (acquired_this_frame)
+    {
+        submit.waitSemaphoreCount = 1;
+        submit.pWaitSemaphores = wait_semaphores;
+        submit.pWaitDstStageMask = wait_stages;
+        submit.signalSemaphoreCount = 1;
+        submit.pSignalSemaphores = signal_semaphores;
+    }
+    else
+    {
+        // 没有交换链参与：同步全部由 slot.in_flight fence 承担。
+        // "提交之后等它完成"就是全部时序要求（与一次性提交那条路径同构，
+        // 见 vulkan_upload.cpp 的 EndOneTime）。
+        submit.waitSemaphoreCount = 0;
+        submit.signalSemaphoreCount = 0;
+    }
 
     // 【必须先重置 fence 再提交】BeginFrame 里只在"上一帧提交过"时
     // 才 ResetFences，而初始状态是 SIGNALED（为了第一帧不阻塞）。
@@ -1277,8 +1359,7 @@ void VulkanDevice::EndFrame()
     // （或者从未提交过）。
     vkResetFences(m_device, 1, &slot.in_flight);
 
-    const VkResult submit_result =
-        vkQueueSubmit(m_graphics_queue, 1, &submit, slot.in_flight);
+    const VkResult submit_result = vkQueueSubmit(m_graphics_queue, 1, &submit, slot.in_flight);
     if (submit_result != VK_SUCCESS)
     {
         std::fprintf(stderr, "[RHI][Vulkan] vkQueueSubmit: %s\n", VkResultName(submit_result));
@@ -1338,13 +1419,13 @@ void VulkanDevice::PresentSwapChainInternal()
         return;
     }
 
-    VkPresentInfoKHR present{ };
-    present.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    VkPresentInfoKHR present{};
+    present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     present.waitSemaphoreCount = 1;
-    present.pWaitSemaphores    = &chain.render_finished[chain.current_index];
-    present.swapchainCount     = 1;
-    present.pSwapchains        = &chain.swap_chain;
-    present.pImageIndices      = &chain.current_index;
+    present.pWaitSemaphores = &chain.render_finished[chain.current_index];
+    present.swapchainCount = 1;
+    present.pSwapchains = &chain.swap_chain;
+    present.pImageIndices = &chain.current_index;
 
     const VkResult r = vkQueuePresentKHR(m_graphics_queue, &present);
 
@@ -1396,13 +1477,13 @@ TextureHandle VulkanDevice::GetCurrentBackBuffer(SwapChainHandle handle)
 {
     if (!handle.IsValid() || handle.index >= m_swap_chains.size() || !m_swap_chains[handle.index])
     {
-        return { };
+        return {};
     }
 
     VulkanSwapChain& chain = *m_swap_chains[handle.index];
     if (chain.current_index >= chain.images.size())
     {
-        return { };
+        return {};
     }
     return chain.images[chain.current_index].handle;
 }
@@ -1474,14 +1555,14 @@ bool VulkanDevice::ResolveImage(TextureHandle handle, ResolvedImage& out) const
     // 两个概念确实有一个真实差异（后备缓冲的 VkImage 归交换链所有），
     // 但那个差异只影响**销毁**，不影响解析。所以它由 is_back_buffer
     // 这一个标记承担，而不是在这里分叉。
-    out.image           = entry->image;
-    out.view            = entry->view;
-    out.layout          = entry->layout;
-    out.is_back_buffer  = entry->is_back_buffer;
-    out.width           = entry->info.width;
-    out.height          = entry->info.height;
+    out.image = entry->image;
+    out.view = entry->view;
+    out.layout = entry->layout;
+    out.is_back_buffer = entry->is_back_buffer;
+    out.width = entry->info.width;
+    out.height = entry->info.height;
     out.swap_chain_index = entry->swap_chain_index;
-    out.image_index      = entry->image_index;
+    out.image_index = entry->image_index;
     return true;
 }
 
@@ -1497,7 +1578,6 @@ void VulkanDevice::CommitImageLayout(TextureHandle handle, VkImageLayout layout)
         return;
     }
     entry->layout = layout;
-
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1549,4 +1629,4 @@ CommandList* VulkanDevice::GetCommandList(QueueType type)
     return m_command_lists[m_frame_index].get();
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

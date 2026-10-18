@@ -34,16 +34,16 @@ bool LoadShaderBytecode(const char* path, LoadedBytecode& out, std::string& erro
         return false;
     }
 
-    if (out.bytes.size() >= 4 &&
-        out.bytes[0] == 'D' && out.bytes[1] == 'X' && out.bytes[2] == 'I' && out.bytes[3] == 'L')
+    if (out.bytes.size() >= 4 && out.bytes[0] == 'D' && out.bytes[1] == 'X' &&
+        out.bytes[2] == 'I' && out.bytes[3] == 'L')
     {
         out.format = BytecodeFormat::RawDxil;
         return true;
     }
 
     // DXC 容器头：magic 'DXBC' + 16 字节哈希 + 版本 + 4 字节容器长度（偏移 24）
-    if (out.bytes.size() >= 28 &&
-        out.bytes[0] == 'D' && out.bytes[1] == 'X' && out.bytes[2] == 'B' && out.bytes[3] == 'C')
+    if (out.bytes.size() >= 28 && out.bytes[0] == 'D' && out.bytes[1] == 'X' &&
+        out.bytes[2] == 'B' && out.bytes[3] == 'C')
     {
         std::memcpy(&out.container_size, out.bytes.data() + 24, sizeof(uint32_t));
         out.format = BytecodeFormat::DxcContainer;
@@ -56,16 +56,14 @@ bool LoadShaderBytecode(const char* path, LoadedBytecode& out, std::string& erro
     // 读成 uint32 会让结果依赖宿主机的字节序 —— 在大端机器上
     // 这个判断会失效，而那种错误只在移植时才暴露。
     // 逐字节比较没有这个问题，而且意图更清楚。
-    if (out.bytes.size() >= 4 &&
-        out.bytes[0] == 0x03 && out.bytes[1] == 0x02 &&
+    if (out.bytes.size() >= 4 && out.bytes[0] == 0x03 && out.bytes[1] == 0x02 &&
         out.bytes[2] == 0x23 && out.bytes[3] == 0x07)
     {
         out.format = BytecodeFormat::Spirv;
         return true;
     }
 
-    error = std::string("'") + path +
-            "' is neither raw DXIL, a DXC container, nor SPIR-V";
+    error = std::string("'") + path + "' is neither raw DXIL, a DXC container, nor SPIR-V";
     return false;
 }
 
@@ -73,12 +71,12 @@ const char* FormatName(BytecodeFormat format)
 {
     switch (format)
     {
-        case BytecodeFormat::RawDxil:      return "raw DXIL ('DXIL' magic)";
+        case BytecodeFormat::RawDxil: return "raw DXIL ('DXIL' magic)";
         case BytecodeFormat::DxcContainer: return "DXC container ('DXBC' magic, -Zi debug info)";
-        case BytecodeFormat::Spirv:        return "SPIR-V (magic 0x07230203)";
-        case BytecodeFormat::Unknown:      return "unknown";
+        case BytecodeFormat::Spirv: return "SPIR-V (magic 0x07230203)";
+        case BytecodeFormat::Unknown: return "unknown";
     }
     return "unknown";
 }
 
-} // namespace Daedalus::Shader
+}  // namespace Daedalus::Shader

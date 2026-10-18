@@ -48,420 +48,446 @@ namespace Daedalus::RHI
 
 namespace
 {
-    // ── 抽象层的可见性 -> D3D12 的 ShaderVisibility ────────────────
-    //
-    // D3D12 只有 4 个离散值，所以多个 stage 的组合只能映射到 ALL。
-    // 【这是一个真实的抽象损失，值得记住】Vulkan 用的是
-    // VkShaderStageFlags 位掩码，能精确表达 "VS|PS"；D3D12 不能。
-    // 用 ALL 的代价是驱动优化空间变小，但语义仍然正确。
-    D3D12_SHADER_VISIBILITY ToShaderVisibility(ShaderVisibility visibility)
+// ── 抽象层的可见性 -> D3D12 的 ShaderVisibility ────────────────
+//
+// D3D12 只有 4 个离散值，所以多个 stage 的组合只能映射到 ALL。
+// 【这是一个真实的抽象损失，值得记住】Vulkan 用的是
+// VkShaderStageFlags 位掩码，能精确表达 "VS|PS"；D3D12 不能。
+// 用 ALL 的代价是驱动优化空间变小，但语义仍然正确。
+D3D12_SHADER_VISIBILITY ToShaderVisibility(ShaderVisibility visibility)
+{
+    switch (visibility)
     {
-        switch (visibility)
-        {
-            case ShaderVisibility::Vertex:  return D3D12_SHADER_VISIBILITY_VERTEX;
-            case ShaderVisibility::Pixel:   return D3D12_SHADER_VISIBILITY_PIXEL;
-            case ShaderVisibility::Compute: return D3D12_SHADER_VISIBILITY_ALL;
-            case ShaderVisibility::All:     return D3D12_SHADER_VISIBILITY_ALL;
-        }
-        return D3D12_SHADER_VISIBILITY_ALL;
+        case ShaderVisibility::Vertex: return D3D12_SHADER_VISIBILITY_VERTEX;
+        case ShaderVisibility::Pixel: return D3D12_SHADER_VISIBILITY_PIXEL;
+        case ShaderVisibility::Compute: return D3D12_SHADER_VISIBILITY_ALL;
+        case ShaderVisibility::All: return D3D12_SHADER_VISIBILITY_ALL;
     }
+    return D3D12_SHADER_VISIBILITY_ALL;
+}
 
-    // 各个 ShaderStage 位是否都落在同一个可见性分组里。
-    // 用来在只能取 ALL 时给出提示（而不是静默降级）。
-    D3D12_SHADER_VISIBILITY VisibilityFromStages(ShaderStage stages)
+// 各个 ShaderStage 位是否都落在同一个可见性分组里。
+// 用来在只能取 ALL 时给出提示（而不是静默降级）。
+D3D12_SHADER_VISIBILITY VisibilityFromStages(ShaderStage stages)
+{
+    const bool vs = HasFlag(stages, ShaderStage::Vertex);
+    const bool ps = HasFlag(stages, ShaderStage::Pixel);
+    const bool cs = HasFlag(stages, ShaderStage::Compute);
+
+    if (vs && !ps && !cs)
     {
-        const bool vs = HasFlag(stages, ShaderStage::Vertex);
-        const bool ps = HasFlag(stages, ShaderStage::Pixel);
-        const bool cs = HasFlag(stages, ShaderStage::Compute);
-
-        if (vs && !ps && !cs) { return D3D12_SHADER_VISIBILITY_VERTEX; }
-        if (ps && !vs && !cs) { return D3D12_SHADER_VISIBILITY_PIXEL; }
-        return D3D12_SHADER_VISIBILITY_ALL;
+        return D3D12_SHADER_VISIBILITY_VERTEX;
     }
-
-    // ── BindingType -> D3D12_DESCRIPTOR_RANGE_TYPE ────────────────
-    //
-    // 【采样器为什么必须单独处理】
-    // D3D12 规定：一个 descriptor table 里**不能混放** CBV/SRV/UAV 与
-    // Sampler —— 它们来自不同的描述符堆。所以遇到 Sampler 时，
-    // 我们要为它单开一个 root parameter。
-    // 这是 D3D12 特有的约束，Vulkan 侧没有（descriptor set 里可以混）。
-    D3D12_DESCRIPTOR_RANGE_TYPE ToRangeType(BindingType type, bool& out_is_sampler)
+    if (ps && !vs && !cs)
     {
-        out_is_sampler = false;
-        switch (type)
-        {
-            case BindingType::UniformBuffer:  return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
-            case BindingType::StorageBuffer:  return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-            case BindingType::SampledTexture: return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-            case BindingType::StorageTexture: return D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-            case BindingType::Sampler:        out_is_sampler = true;
-                                              return D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
-            case BindingType::CombinedTextureSampler:
-                // 抽象层允许表达"纹理+采样器成对"，但 D3D12 上它们是
-                // 两个独立的描述符。这里按纹理处理，采样器需要上层
-                // 单独声明一个 Sampler 绑定。
-                return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        }
-        return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        return D3D12_SHADER_VISIBILITY_PIXEL;
     }
+    return D3D12_SHADER_VISIBILITY_ALL;
+}
 
-    D3D12_FILTER ToFilter(SamplerDesc::Filter min_f, SamplerDesc::Filter mag_f,
-                          SamplerDesc::Filter mip_f, bool anisotropic)
+// ── BindingType -> D3D12_DESCRIPTOR_RANGE_TYPE ────────────────
+//
+// 【采样器为什么必须单独处理】
+// D3D12 规定：一个 descriptor table 里**不能混放** CBV/SRV/UAV 与
+// Sampler —— 它们来自不同的描述符堆。所以遇到 Sampler 时，
+// 我们要为它单开一个 root parameter。
+// 这是 D3D12 特有的约束，Vulkan 侧没有（descriptor set 里可以混）。
+D3D12_DESCRIPTOR_RANGE_TYPE ToRangeType(BindingType type, bool& out_is_sampler)
+{
+    out_is_sampler = false;
+    switch (type)
     {
-        if (anisotropic)
-        {
-            return D3D12_FILTER_ANISOTROPIC;
-        }
-        const bool min_linear = (min_f == SamplerDesc::Filter::Linear);
-        const bool mag_linear = (mag_f == SamplerDesc::Filter::Linear);
-        const bool mip_linear = (mip_f == SamplerDesc::Filter::Linear);
+        case BindingType::UniformBuffer: return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+        case BindingType::StorageBuffer: return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        case BindingType::SampledTexture: return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        case BindingType::StorageTexture: return D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        case BindingType::Sampler:
+            out_is_sampler = true;
+            return D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+        case BindingType::CombinedTextureSampler:
+            // 抽象层允许表达"纹理+采样器成对"，但 D3D12 上它们是
+            // 两个独立的描述符。这里按纹理处理，采样器需要上层
+            // 单独声明一个 Sampler 绑定。
+            return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    }
+    return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+}
 
-        if (min_linear && mag_linear && mip_linear) { return D3D12_FILTER_MIN_MAG_MIP_LINEAR; }
-        if (!min_linear && !mag_linear && !mip_linear) { return D3D12_FILTER_MIN_MAG_MIP_POINT; }
-        if (min_linear && mag_linear) { return D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT; }
+D3D12_FILTER ToFilter(SamplerDesc::Filter min_f,
+                      SamplerDesc::Filter mag_f,
+                      SamplerDesc::Filter mip_f,
+                      bool anisotropic)
+{
+    if (anisotropic)
+    {
+        return D3D12_FILTER_ANISOTROPIC;
+    }
+    const bool min_linear = (min_f == SamplerDesc::Filter::Linear);
+    const bool mag_linear = (mag_f == SamplerDesc::Filter::Linear);
+    const bool mip_linear = (mip_f == SamplerDesc::Filter::Linear);
+
+    if (min_linear && mag_linear && mip_linear)
+    {
         return D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     }
-
-    D3D12_TEXTURE_ADDRESS_MODE ToAddressMode(SamplerDesc::AddressMode mode)
+    if (!min_linear && !mag_linear && !mip_linear)
     {
-        switch (mode)
-        {
-            case SamplerDesc::AddressMode::Wrap:   return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-            case SamplerDesc::AddressMode::Clamp:  return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-            case SamplerDesc::AddressMode::Border: return D3D12_TEXTURE_ADDRESS_MODE_BORDER;
-            case SamplerDesc::AddressMode::Mirror: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
-        }
-        return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        return D3D12_FILTER_MIN_MAG_MIP_POINT;
     }
-
-    // ── 固定功能状态翻译 ──────────────────────────────────────────
-    D3D12_CULL_MODE ToCullMode(CullMode mode)
+    if (min_linear && mag_linear)
     {
-        switch (mode)
-        {
-            case CullMode::None:  return D3D12_CULL_MODE_NONE;
-            case CullMode::Front: return D3D12_CULL_MODE_FRONT;
-            case CullMode::Back:  return D3D12_CULL_MODE_BACK;
-        }
-        return D3D12_CULL_MODE_BACK;
+        return D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     }
+    return D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+}
 
-    D3D12_COMPARISON_FUNC ToComparisonFunc(CompareOp op)
+D3D12_TEXTURE_ADDRESS_MODE ToAddressMode(SamplerDesc::AddressMode mode)
+{
+    switch (mode)
     {
-        switch (op)
-        {
-            case CompareOp::Never:        return D3D12_COMPARISON_FUNC_NEVER;
-            case CompareOp::Less:         return D3D12_COMPARISON_FUNC_LESS;
-            case CompareOp::Equal:        return D3D12_COMPARISON_FUNC_EQUAL;
-            case CompareOp::LessEqual:    return D3D12_COMPARISON_FUNC_LESS_EQUAL;
-            case CompareOp::Greater:      return D3D12_COMPARISON_FUNC_GREATER;
-            case CompareOp::NotEqual:     return D3D12_COMPARISON_FUNC_NOT_EQUAL;
-            case CompareOp::GreaterEqual: return D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-            case CompareOp::Always:       return D3D12_COMPARISON_FUNC_ALWAYS;
-        }
-        return D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        case SamplerDesc::AddressMode::Wrap: return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        case SamplerDesc::AddressMode::Clamp: return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        case SamplerDesc::AddressMode::Border: return D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+        case SamplerDesc::AddressMode::Mirror: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
     }
+    return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+}
 
-    D3D12_BLEND ToBlend(BlendFactor factor)
+// ── 固定功能状态翻译 ──────────────────────────────────────────
+D3D12_CULL_MODE ToCullMode(CullMode mode)
+{
+    switch (mode)
     {
-        switch (factor)
-        {
-            case BlendFactor::Zero:         return D3D12_BLEND_ZERO;
-            case BlendFactor::One:          return D3D12_BLEND_ONE;
-            case BlendFactor::SrcColor:     return D3D12_BLEND_SRC_COLOR;
-            case BlendFactor::InvSrcColor:  return D3D12_BLEND_INV_SRC_COLOR;
-            case BlendFactor::SrcAlpha:     return D3D12_BLEND_SRC_ALPHA;
-            case BlendFactor::InvSrcAlpha:  return D3D12_BLEND_INV_SRC_ALPHA;
-            case BlendFactor::DstColor:     return D3D12_BLEND_DEST_COLOR;
-            case BlendFactor::InvDstColor:  return D3D12_BLEND_INV_DEST_COLOR;
-            case BlendFactor::DstAlpha:     return D3D12_BLEND_DEST_ALPHA;
-            case BlendFactor::InvDstAlpha:  return D3D12_BLEND_INV_DEST_ALPHA;
-        }
-        return D3D12_BLEND_ONE;
+        case CullMode::None: return D3D12_CULL_MODE_NONE;
+        case CullMode::Front: return D3D12_CULL_MODE_FRONT;
+        case CullMode::Back: return D3D12_CULL_MODE_BACK;
     }
+    return D3D12_CULL_MODE_BACK;
+}
 
-    D3D12_BLEND_OP ToBlendOp(BlendOp op)
+D3D12_COMPARISON_FUNC ToComparisonFunc(CompareOp op)
+{
+    switch (op)
     {
-        switch (op)
-        {
-            case BlendOp::Add:             return D3D12_BLEND_OP_ADD;
-            case BlendOp::Subtract:        return D3D12_BLEND_OP_SUBTRACT;
-            case BlendOp::ReverseSubtract: return D3D12_BLEND_OP_REV_SUBTRACT;
-            case BlendOp::Min:             return D3D12_BLEND_OP_MIN;
-            case BlendOp::Max:             return D3D12_BLEND_OP_MAX;
-        }
-        return D3D12_BLEND_OP_ADD;
+        case CompareOp::Never: return D3D12_COMPARISON_FUNC_NEVER;
+        case CompareOp::Less: return D3D12_COMPARISON_FUNC_LESS;
+        case CompareOp::Equal: return D3D12_COMPARISON_FUNC_EQUAL;
+        case CompareOp::LessEqual: return D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        case CompareOp::Greater: return D3D12_COMPARISON_FUNC_GREATER;
+        case CompareOp::NotEqual: return D3D12_COMPARISON_FUNC_NOT_EQUAL;
+        case CompareOp::GreaterEqual: return D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+        case CompareOp::Always: return D3D12_COMPARISON_FUNC_ALWAYS;
     }
+    return D3D12_COMPARISON_FUNC_LESS_EQUAL;
+}
 
-    // TextureFormat -> DXGI_FORMAT，用于**渲染目标 / 深度 / 顶点属性**。
-    //
-    // 【曾经因为"只想着一件事"而出错】
-    // 这个函数最初叫 ToDXGIFormatForTarget，只列了渲染目标会用到的格式。
-    // 后来顶点属性也复用它，而 R32G32B32_FLOAT 没有 case ——
-    // 于是顶点布局里每个元素都变成 DXGI_FORMAT_UNKNOWN，
-    // PSO 创建返回 E_INVALIDARG，调试层才说出真正原因：
-    //     "Element[0]'s format (UNKNOWN) cannot be used with the Input Assembler."
-    //
-    // 【教训】一个"格式映射"函数必须覆盖**所有**会被用到的格式，
-    // 而缺 case 的默认分支返回 UNKNOWN 是**最危险的一种默认值**：
-    // 它不会编译失败，只会让上层拿到一个"看起来合法但无效"的值。
-    // 如果必须有 default，至少应该在那里报错。
-    DXGI_FORMAT ToDXGIFormat(TextureFormat format)
+D3D12_BLEND ToBlend(BlendFactor factor)
+{
+    switch (factor)
     {
-        switch (format)
-        {
-            case TextureFormat::R8_UNORM:             return DXGI_FORMAT_R8_UNORM;
-            case TextureFormat::R8G8B8A8_UNORM:       return DXGI_FORMAT_R8G8B8A8_UNORM;
-            case TextureFormat::R8G8B8A8_UNORM_SRGB:  return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-            case TextureFormat::B8G8R8A8_UNORM:       return DXGI_FORMAT_B8G8R8A8_UNORM;
-            case TextureFormat::B8G8R8A8_UNORM_SRGB:  return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-            case TextureFormat::R16_FLOAT:            return DXGI_FORMAT_R16_FLOAT;
-            case TextureFormat::R16G16_FLOAT:         return DXGI_FORMAT_R16G16_FLOAT;
-            case TextureFormat::R16G16B16A16_FLOAT:   return DXGI_FORMAT_R16G16B16A16_FLOAT;
-            case TextureFormat::R32_FLOAT:            return DXGI_FORMAT_R32_FLOAT;
-            case TextureFormat::R32G32_FLOAT:         return DXGI_FORMAT_R32G32_FLOAT;
-            // 【顶点属性常用，但纹理不支持】R32G32B32 在 D3D12 里不能作为
-            // 纹理格式，却完全合法地用于 Input Assembler。它正是被我漏掉的那个。
-            case TextureFormat::R32G32B32_FLOAT:      return DXGI_FORMAT_R32G32B32_FLOAT;
-            case TextureFormat::R32G32B32A32_FLOAT:   return DXGI_FORMAT_R32G32B32A32_FLOAT;
-            case TextureFormat::D32_FLOAT:            return DXGI_FORMAT_D32_FLOAT;
-            case TextureFormat::D24_UNORM_S8_UINT:    return DXGI_FORMAT_D24_UNORM_S8_UINT;
-            case TextureFormat::Unknown:              return DXGI_FORMAT_UNKNOWN;
-        }
-        return DXGI_FORMAT_UNKNOWN;
+        case BlendFactor::Zero: return D3D12_BLEND_ZERO;
+        case BlendFactor::One: return D3D12_BLEND_ONE;
+        case BlendFactor::SrcColor: return D3D12_BLEND_SRC_COLOR;
+        case BlendFactor::InvSrcColor: return D3D12_BLEND_INV_SRC_COLOR;
+        case BlendFactor::SrcAlpha: return D3D12_BLEND_SRC_ALPHA;
+        case BlendFactor::InvSrcAlpha: return D3D12_BLEND_INV_SRC_ALPHA;
+        case BlendFactor::DstColor: return D3D12_BLEND_DEST_COLOR;
+        case BlendFactor::InvDstColor: return D3D12_BLEND_INV_DEST_COLOR;
+        case BlendFactor::DstAlpha: return D3D12_BLEND_DEST_ALPHA;
+        case BlendFactor::InvDstAlpha: return D3D12_BLEND_INV_DEST_ALPHA;
     }
+    return D3D12_BLEND_ONE;
+}
 
-    // 语义名与格式的搭配校验。
-    //
-    // 【为什么值得单独写】"格式为 UNKNOWN"这一类错误在 PSO 创建时才暴露，
-    // 而那时调用栈已经很深。在装配输入布局的那一刻就检查，
-    // 报错能直接指出是哪个属性、什么语义。
-    bool ValidateVertexAttribute(const VertexAttribute& attr)
+D3D12_BLEND_OP ToBlendOp(BlendOp op)
+{
+    switch (op)
     {
-        if (attr.format == TextureFormat::Unknown)
+        case BlendOp::Add: return D3D12_BLEND_OP_ADD;
+        case BlendOp::Subtract: return D3D12_BLEND_OP_SUBTRACT;
+        case BlendOp::ReverseSubtract: return D3D12_BLEND_OP_REV_SUBTRACT;
+        case BlendOp::Min: return D3D12_BLEND_OP_MIN;
+        case BlendOp::Max: return D3D12_BLEND_OP_MAX;
+    }
+    return D3D12_BLEND_OP_ADD;
+}
+
+// TextureFormat -> DXGI_FORMAT，用于**渲染目标 / 深度 / 顶点属性**。
+//
+// 【曾经因为"只想着一件事"而出错】
+// 这个函数最初叫 ToDXGIFormatForTarget，只列了渲染目标会用到的格式。
+// 后来顶点属性也复用它，而 R32G32B32_FLOAT 没有 case ——
+// 于是顶点布局里每个元素都变成 DXGI_FORMAT_UNKNOWN，
+// PSO 创建返回 E_INVALIDARG，调试层才说出真正原因：
+//     "Element[0]'s format (UNKNOWN) cannot be used with the Input Assembler."
+//
+// 【教训】一个"格式映射"函数必须覆盖**所有**会被用到的格式，
+// 而缺 case 的默认分支返回 UNKNOWN 是**最危险的一种默认值**：
+// 它不会编译失败，只会让上层拿到一个"看起来合法但无效"的值。
+// 如果必须有 default，至少应该在那里报错。
+DXGI_FORMAT ToDXGIFormat(TextureFormat format)
+{
+    switch (format)
+    {
+        case TextureFormat::R8_UNORM: return DXGI_FORMAT_R8_UNORM;
+        case TextureFormat::R8G8B8A8_UNORM: return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case TextureFormat::R8G8B8A8_UNORM_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        case TextureFormat::B8G8R8A8_UNORM: return DXGI_FORMAT_B8G8R8A8_UNORM;
+        case TextureFormat::B8G8R8A8_UNORM_SRGB: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        case TextureFormat::R16_FLOAT: return DXGI_FORMAT_R16_FLOAT;
+        case TextureFormat::R16G16_FLOAT: return DXGI_FORMAT_R16G16_FLOAT;
+        case TextureFormat::R16G16B16A16_FLOAT: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+        case TextureFormat::R32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+        case TextureFormat::R32G32_FLOAT: return DXGI_FORMAT_R32G32_FLOAT;
+        // 【顶点属性常用，但纹理不支持】R32G32B32 在 D3D12 里不能作为
+        // 纹理格式，却完全合法地用于 Input Assembler。它正是被我漏掉的那个。
+        case TextureFormat::R32G32B32_FLOAT: return DXGI_FORMAT_R32G32B32_FLOAT;
+        case TextureFormat::R32G32B32A32_FLOAT: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+        case TextureFormat::D32_FLOAT: return DXGI_FORMAT_D32_FLOAT;
+        case TextureFormat::D24_UNORM_S8_UINT: return DXGI_FORMAT_D24_UNORM_S8_UINT;
+        case TextureFormat::Unknown: return DXGI_FORMAT_UNKNOWN;
+    }
+    return DXGI_FORMAT_UNKNOWN;
+}
+
+// 语义名与格式的搭配校验。
+//
+// 【为什么值得单独写】"格式为 UNKNOWN"这一类错误在 PSO 创建时才暴露，
+// 而那时调用栈已经很深。在装配输入布局的那一刻就检查，
+// 报错能直接指出是哪个属性、什么语义。
+bool ValidateVertexAttribute(const VertexAttribute& attr)
+{
+    if (attr.format == TextureFormat::Unknown)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] vertex attribute at location %u ('%s') has "
+                     "TextureFormat::Unknown -- the Input Assembler cannot use it.\n"
+                     "             Add a case to ToDXGIFormat for the format you meant.\n",
+                     attr.location,
+                     attr.semantic ? attr.semantic : "?");
+        return false;
+    }
+    if (ToDXGIFormat(attr.format) == DXGI_FORMAT_UNKNOWN)
+    {
+        std::fprintf(stderr,
+                     "[RHI][D3D12] vertex attribute at location %u ('%s'): format %s has no "
+                     "DXGI mapping in ToDXGIFormat (missed case?).\n",
+                     attr.location,
+                     attr.semantic ? attr.semantic : "?",
+                     ToString(attr.format));
+        return false;
+    }
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────────
+// SamplerDesc -> D3D12_SAMPLER_DESC
+//
+// 【这张表里的两个坑，都是"语法对但语义不同"的类型】
+//
+// ① 过滤模式必须是**三个独立开关的组合**，不是一个枚举。
+//    D3D12 用 D3D12_FILTER 的位掩码同时表达：
+//      缩小过滤（1 bit）| 放大过滤（1 bit）| mip 过滤（2 bits）
+//      比较模式（是否 shadow sampler）
+//      各向异性（一个独立值）
+//    而我们的 SamplerDesc 是 min/mag/mip 三个独立字段。合并时
+//    **必须三个都看** —— 只按 min_filter 决定过滤是最常见的错误，
+//    表现是"放大时糊、缩小时锐"这种只在特定视角下才明显的问题。
+//
+// ② AddressMode 的枚举值顺序与 D3D12 的**不一样**。
+//    D3D12_TEXTURE_ADDRESS_MODE: WRAP=1, MIRROR=2, CLAMP=3, BORDER=4
+//    我们的 SamplerDesc::AddressMode:  Wrap=0, Clamp, Border, Mirror
+//    直接 static_cast 会把 Clamp 变成 MIRROR、Border 变成 CLAMP ——
+//    编译通过、运行不报错，只是纹理在边缘处的行为不对。
+//    这类错误的排查成本极高，所以这里逐值显式映射。
+// ─────────────────────────────────────────────────────────────────
+D3D12_FILTER ToD3D12Filter(SamplerDesc::Filter min_f,
+                           SamplerDesc::Filter mag_f,
+                           SamplerDesc::Filter mip_f,
+                           bool is_comparison,
+                           const char* sampler_name)
+{
+    // 各向异性只要三个里有一个是就生效 —— D3D12 没有"只对缩小各向异性"
+    // 这种表达。
+    if (min_f == SamplerDesc::Filter::Anisotropic || mag_f == SamplerDesc::Filter::Anisotropic ||
+        mip_f == SamplerDesc::Filter::Anisotropic)
+    {
+        // D3D12_FILTER_ANISOTROPIC 内部就是"min/mag/mip 全线性 + 各向异性"。
+        // 所以如果另外两个字段不是 Linear，那部分意图会被丢掉 ——
+        // 报出来而不是假装满足。
+        if (min_f != SamplerDesc::Filter::Linear || mag_f != SamplerDesc::Filter::Linear ||
+            mip_f != SamplerDesc::Filter::Linear)
         {
             std::fprintf(stderr,
-                         "[RHI][D3D12] vertex attribute at location %u ('%s') has "
-                         "TextureFormat::Unknown -- the Input Assembler cannot use it.\n"
-                         "             Add a case to ToDXGIFormat for the format you meant.\n",
-                         attr.location, attr.semantic ? attr.semantic : "?");
-            return false;
+                         "[RHI][D3D12] sampler '%s': Anisotropic covers all three filters; "
+                         "the non-Linear min/mag/mip values are ignored.\n",
+                         sampler_name);
         }
-        if (ToDXGIFormat(attr.format) == DXGI_FORMAT_UNKNOWN)
-        {
-            std::fprintf(stderr,
-                         "[RHI][D3D12] vertex attribute at location %u ('%s'): format %s has no "
-                         "DXGI mapping in ToDXGIFormat (missed case?).\n",
-                         attr.location, attr.semantic ? attr.semantic : "?",
-                         ToString(attr.format));
-            return false;
-        }
-        return true;
+        return is_comparison ? D3D12_FILTER_COMPARISON_ANISOTROPIC : D3D12_FILTER_ANISOTROPIC;
     }
 
-    // ─────────────────────────────────────────────────────────────────
-    // SamplerDesc -> D3D12_SAMPLER_DESC
+    const bool min_linear = (min_f == SamplerDesc::Filter::Linear);
+    const bool mag_linear = (mag_f == SamplerDesc::Filter::Linear);
+    const bool mip_linear = (mip_f == SamplerDesc::Filter::Linear);
+
+    // ── 【这里有一个我一开始写错的地方，值得记下来】───────
     //
-    // 【这张表里的两个坑，都是"语法对但语义不同"的类型】
+    // 我第一版按"min/mag/mip 三个 bool = 8 种组合"写了一张表，
+    // 其中包含 D3D12_FILTER_MIN_POINT_MAG_LINEAR_MIP_LINEAR。
+    // **那个常量在 D3D12 里不存在。**
     //
-    // ① 过滤模式必须是**三个独立开关的组合**，不是一个枚举。
-    //    D3D12 用 D3D12_FILTER 的位掩码同时表达：
-    //      缩小过滤（1 bit）| 放大过滤（1 bit）| mip 过滤（2 bits）
-    //      比较模式（是否 shadow sampler）
-    //      各向异性（一个独立值）
-    //    而我们的 SamplerDesc 是 min/mag/mip 三个独立字段。合并时
-    //    **必须三个都看** —— 只按 min_filter 决定过滤是最常见的错误，
-    //    表现是"放大时糊、缩小时锐"这种只在特定视角下才明显的问题。
+    // D3D12_FILTER 的枚举只覆盖以下组合：
+    //     MIN_MAG_MIP_POINT / _LINEAR
+    //     MIN_MAG_POINT_MIP_LINEAR
+    //     MIN_MAG_LINEAR_MIP_POINT
+    //     MIN_LINEAR_MAG_MIP_POINT
+    //     MIN_POINT_MAG_LINEAR_MIP_POINT
+    //     MIN_LINEAR_MAG_POINT_MIP_POINT
+    // （以及各向异性与比较版本）。缺的是
+    //     MIN_POINT_MAG_LINEAR_MIP_LINEAR
+    //     MIN_LINEAR_MAG_POINT_MIP_POINT
+    // 这两种 —— 它们是"放大与 mip 同档、缩小不同档"的组合。
     //
-    // ② AddressMode 的枚举值顺序与 D3D12 的**不一样**。
-    //    D3D12_TEXTURE_ADDRESS_MODE: WRAP=1, MIRROR=2, CLAMP=3, BORDER=4
-    //    我们的 SamplerDesc::AddressMode:  Wrap=0, Clamp, Border, Mirror
-    //    直接 static_cast 会把 Clamp 变成 MIRROR、Border 变成 CLAMP ——
-    //    编译通过、运行不报错，只是纹理在边缘处的行为不对。
-    //    这类错误的排查成本极高，所以这里逐值显式映射。
-    // ─────────────────────────────────────────────────────────────────
-    D3D12_FILTER ToD3D12Filter(SamplerDesc::Filter min_f, SamplerDesc::Filter mag_f,
-                               SamplerDesc::Filter mip_f, bool is_comparison,
-                               const char* sampler_name)
+    // 【为什么不能自己拼位掩码凑出来】
+    // FILTER 的低位确实是编码的，理论上能拼。但微软文档明确不建议：
+    // 未列出的组合在部分驱动上行为未定义。所以正确做法是
+    // **明确报错并退化到最近的合法组合**，而不是静默拼一个
+    // 可能在某些显卡上出错的值。
+    //
+    // 这个错误本身也有价值：它说明"三个独立字段"到"一个位掩码枚举"
+    // 的映射不是双射 —— 抽象层允许表达的东西，比后端能表达的更多。
+    // 这类"抽象更宽"的情形无法靠命名或文档消除，只能靠创建时报错。
+
+    if (is_comparison)
     {
-        // 各向异性只要三个里有一个是就生效 —— D3D12 没有"只对缩小各向异性"
-        // 这种表达。
-        if (min_f == SamplerDesc::Filter::Anisotropic ||
-            mag_f == SamplerDesc::Filter::Anisotropic ||
-            mip_f == SamplerDesc::Filter::Anisotropic)
-        {
-            // D3D12_FILTER_ANISOTROPIC 内部就是"min/mag/mip 全线性 + 各向异性"。
-            // 所以如果另外两个字段不是 Linear，那部分意图会被丢掉 ——
-            // 报出来而不是假装满足。
-            if (min_f != SamplerDesc::Filter::Linear ||
-                mag_f != SamplerDesc::Filter::Linear ||
-                mip_f != SamplerDesc::Filter::Linear)
-            {
-                std::fprintf(stderr,
-                             "[RHI][D3D12] sampler '%s': Anisotropic covers all three filters; "
-                             "the non-Linear min/mag/mip values are ignored.\n", sampler_name);
-            }
-            return is_comparison ? D3D12_FILTER_COMPARISON_ANISOTROPIC
-                                 : D3D12_FILTER_ANISOTROPIC;
-        }
-
-        const bool min_linear = (min_f == SamplerDesc::Filter::Linear);
-        const bool mag_linear = (mag_f == SamplerDesc::Filter::Linear);
-        const bool mip_linear = (mip_f == SamplerDesc::Filter::Linear);
-
-        // ── 【这里有一个我一开始写错的地方，值得记下来】───────
-        //
-        // 我第一版按"min/mag/mip 三个 bool = 8 种组合"写了一张表，
-        // 其中包含 D3D12_FILTER_MIN_POINT_MAG_LINEAR_MIP_LINEAR。
-        // **那个常量在 D3D12 里不存在。**
-        //
-        // D3D12_FILTER 的枚举只覆盖以下组合：
-        //     MIN_MAG_MIP_POINT / _LINEAR
-        //     MIN_MAG_POINT_MIP_LINEAR
-        //     MIN_MAG_LINEAR_MIP_POINT
-        //     MIN_LINEAR_MAG_MIP_POINT
-        //     MIN_POINT_MAG_LINEAR_MIP_POINT
-        //     MIN_LINEAR_MAG_POINT_MIP_POINT
-        // （以及各向异性与比较版本）。缺的是
-        //     MIN_POINT_MAG_LINEAR_MIP_LINEAR
-        //     MIN_LINEAR_MAG_POINT_MIP_POINT
-        // 这两种 —— 它们是"放大与 mip 同档、缩小不同档"的组合。
-        //
-        // 【为什么不能自己拼位掩码凑出来】
-        // FILTER 的低位确实是编码的，理论上能拼。但微软文档明确不建议：
-        // 未列出的组合在部分驱动上行为未定义。所以正确做法是
-        // **明确报错并退化到最近的合法组合**，而不是静默拼一个
-        // 可能在某些显卡上出错的值。
-        //
-        // 这个错误本身也有价值：它说明"三个独立字段"到"一个位掩码枚举"
-        // 的映射不是双射 —— 抽象层允许表达的东西，比后端能表达的更多。
-        // 这类"抽象更宽"的情形无法靠命名或文档消除，只能靠创建时报错。
-
-        if (is_comparison)
-        {
-            if (min_linear && mag_linear && mip_linear)
-            {
-                return D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
-            }
-            if (min_linear && mag_linear && !mip_linear)
-            {
-                return D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
-            }
-            if (min_linear && !mag_linear && mip_linear)
-            {
-                return D3D12_FILTER_COMPARISON_MIN_LINEAR_MAG_POINT_MIP_LINEAR;
-            }
-            if (min_linear && !mag_linear && !mip_linear)
-            {
-                return D3D12_FILTER_COMPARISON_MIN_LINEAR_MAG_MIP_POINT;
-            }
-            if (!min_linear && mag_linear && !mip_linear)
-            {
-                return D3D12_FILTER_COMPARISON_MIN_POINT_MAG_LINEAR_MIP_POINT;
-            }
-            if (!min_linear && !mag_linear && !mip_linear)
-            {
-                return D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
-            }
-            // 剩下的两种是 D3D12 不存在的组合，见上面的说明。
-            std::fprintf(stderr,
-                         "[RHI][D3D12] sampler '%s': the combination min=%s mag=%s mip=%s has NO "
-                         "D3D12 equivalent (the filter enum omits two of the twelve combinations). "
-                         "Falling back to MIN_MAG_MIP_LINEAR.\n",
-                         sampler_name, ToString(min_f), ToString(mag_f), ToString(mip_f));
-            return D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
-        }
-
         if (min_linear && mag_linear && mip_linear)
         {
-            return D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+            return D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
         }
         if (min_linear && mag_linear && !mip_linear)
         {
-            return D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+            return D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
         }
         if (min_linear && !mag_linear && mip_linear)
         {
-            return D3D12_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR;
+            return D3D12_FILTER_COMPARISON_MIN_LINEAR_MAG_POINT_MIP_LINEAR;
         }
         if (min_linear && !mag_linear && !mip_linear)
         {
-            return D3D12_FILTER_MIN_LINEAR_MAG_MIP_POINT;
+            return D3D12_FILTER_COMPARISON_MIN_LINEAR_MAG_MIP_POINT;
         }
         if (!min_linear && mag_linear && !mip_linear)
         {
-            return D3D12_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT;
+            return D3D12_FILTER_COMPARISON_MIN_POINT_MAG_LINEAR_MIP_POINT;
         }
         if (!min_linear && !mag_linear && !mip_linear)
         {
-            return D3D12_FILTER_MIN_MAG_MIP_POINT;
+            return D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
         }
+        // 剩下的两种是 D3D12 不存在的组合，见上面的说明。
         std::fprintf(stderr,
                      "[RHI][D3D12] sampler '%s': the combination min=%s mag=%s mip=%s has NO "
                      "D3D12 equivalent (the filter enum omits two of the twelve combinations). "
                      "Falling back to MIN_MAG_MIP_LINEAR.\n",
-                     sampler_name, ToString(min_f), ToString(mag_f), ToString(mip_f));
+                     sampler_name,
+                     ToString(min_f),
+                     ToString(mag_f),
+                     ToString(mip_f));
+        return D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
+    }
+
+    if (min_linear && mag_linear && mip_linear)
+    {
         return D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     }
-
-    D3D12_TEXTURE_ADDRESS_MODE ToD3D12AddressMode(SamplerDesc::AddressMode mode)
+    if (min_linear && mag_linear && !mip_linear)
     {
-        // 【必须逐值映射，不能 cast】见上面的 ②。
-        switch (mode)
-        {
-            case SamplerDesc::AddressMode::Wrap:   return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-            case SamplerDesc::AddressMode::Clamp:  return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-            case SamplerDesc::AddressMode::Border: return D3D12_TEXTURE_ADDRESS_MODE_BORDER;
-            case SamplerDesc::AddressMode::Mirror: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
-        }
-        return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        return D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     }
-
-    D3D12_COMPARISON_FUNC ToD3D12SamplerCompare(SamplerDesc::CompareOp op)
+    if (min_linear && !mag_linear && mip_linear)
     {
-        switch (op)
-        {
-            case SamplerDesc::CompareOp::None:          return D3D12_COMPARISON_FUNC_ALWAYS;
-            case SamplerDesc::CompareOp::Less:          return D3D12_COMPARISON_FUNC_LESS;
-            case SamplerDesc::CompareOp::LessEqual:     return D3D12_COMPARISON_FUNC_LESS_EQUAL;
-            case SamplerDesc::CompareOp::Greater:       return D3D12_COMPARISON_FUNC_GREATER;
-            case SamplerDesc::CompareOp::GreaterEqual:  return D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-        }
-        return D3D12_COMPARISON_FUNC_ALWAYS;
+        return D3D12_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR;
     }
-
-    D3D12_SAMPLER_DESC ToD3D12SamplerDesc(const SamplerDesc& desc, const char* sampler_name)
+    if (min_linear && !mag_linear && !mip_linear)
     {
-        D3D12_SAMPLER_DESC out{ };
-        const bool is_comparison = (desc.compare != SamplerDesc::CompareOp::None);
-
-        out.Filter         = ToD3D12Filter(desc.min_filter, desc.mag_filter,
-                                           desc.mip_filter, is_comparison, sampler_name);
-        out.AddressU       = ToD3D12AddressMode(desc.address_u);
-        out.AddressV       = ToD3D12AddressMode(desc.address_v);
-        // 【address_w 在 2D 纹理上用不到，但必须填】
-        // 留成 0 会得到一个语义未定义的描述符（0 不是任何合法枚举值）。
-        out.AddressW       = ToD3D12AddressMode(desc.address_w);
-        out.MipLODBias     = 0.0f;
-        // 【只有 Filter 是 ANISOTROPIC 时 MaxAnisotropy 才被使用】
-        // 非各向异性时它必须落在 [1,16]，填 0 会被调试层报错。
-        out.MaxAnisotropy  = (desc.max_anisotropy < 1.0f) ? 1u
-                           : (desc.max_anisotropy > 16.0f) ? 16u
-                           : static_cast<UINT>(desc.max_anisotropy);
-        out.ComparisonFunc = ToD3D12SamplerCompare(desc.compare);
-        // 边框色只在 AddressMode::Border 时生效。用透明黑（全 0）——
-        // "采样到纹理之外得到透明"是最符合直觉的选择，也让
-        // "纹理没绑好"与"边缘采样"这两种情况在视觉上可区分。
-        out.BorderColor[0] = 0.0f;
-        out.BorderColor[1] = 0.0f;
-        out.BorderColor[2] = 0.0f;
-        out.BorderColor[3] = 0.0f;
-        out.MinLOD         = desc.min_lod;
-        out.MaxLOD         = desc.max_lod;
-        return out;
+        return D3D12_FILTER_MIN_LINEAR_MAG_MIP_POINT;
     }
-} // namespace
+    if (!min_linear && mag_linear && !mip_linear)
+    {
+        return D3D12_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT;
+    }
+    if (!min_linear && !mag_linear && !mip_linear)
+    {
+        return D3D12_FILTER_MIN_MAG_MIP_POINT;
+    }
+    std::fprintf(stderr,
+                 "[RHI][D3D12] sampler '%s': the combination min=%s mag=%s mip=%s has NO "
+                 "D3D12 equivalent (the filter enum omits two of the twelve combinations). "
+                 "Falling back to MIN_MAG_MIP_LINEAR.\n",
+                 sampler_name,
+                 ToString(min_f),
+                 ToString(mag_f),
+                 ToString(mip_f));
+    return D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+}
+
+D3D12_TEXTURE_ADDRESS_MODE ToD3D12AddressMode(SamplerDesc::AddressMode mode)
+{
+    // 【必须逐值映射，不能 cast】见上面的 ②。
+    switch (mode)
+    {
+        case SamplerDesc::AddressMode::Wrap: return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+        case SamplerDesc::AddressMode::Clamp: return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        case SamplerDesc::AddressMode::Border: return D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+        case SamplerDesc::AddressMode::Mirror: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
+    }
+    return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+}
+
+D3D12_COMPARISON_FUNC ToD3D12SamplerCompare(SamplerDesc::CompareOp op)
+{
+    switch (op)
+    {
+        case SamplerDesc::CompareOp::None: return D3D12_COMPARISON_FUNC_ALWAYS;
+        case SamplerDesc::CompareOp::Less: return D3D12_COMPARISON_FUNC_LESS;
+        case SamplerDesc::CompareOp::LessEqual: return D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        case SamplerDesc::CompareOp::Greater: return D3D12_COMPARISON_FUNC_GREATER;
+        case SamplerDesc::CompareOp::GreaterEqual: return D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+    }
+    return D3D12_COMPARISON_FUNC_ALWAYS;
+}
+
+D3D12_SAMPLER_DESC ToD3D12SamplerDesc(const SamplerDesc& desc, const char* sampler_name)
+{
+    D3D12_SAMPLER_DESC out{};
+    const bool is_comparison = (desc.compare != SamplerDesc::CompareOp::None);
+
+    out.Filter = ToD3D12Filter(
+        desc.min_filter, desc.mag_filter, desc.mip_filter, is_comparison, sampler_name);
+    out.AddressU = ToD3D12AddressMode(desc.address_u);
+    out.AddressV = ToD3D12AddressMode(desc.address_v);
+    // 【address_w 在 2D 纹理上用不到，但必须填】
+    // 留成 0 会得到一个语义未定义的描述符（0 不是任何合法枚举值）。
+    out.AddressW = ToD3D12AddressMode(desc.address_w);
+    out.MipLODBias = 0.0f;
+    // 【只有 Filter 是 ANISOTROPIC 时 MaxAnisotropy 才被使用】
+    // 非各向异性时它必须落在 [1,16]，填 0 会被调试层报错。
+    out.MaxAnisotropy = (desc.max_anisotropy < 1.0f)  ? 1u
+                      : (desc.max_anisotropy > 16.0f) ? 16u
+                                                      : static_cast<UINT>(desc.max_anisotropy);
+    out.ComparisonFunc = ToD3D12SamplerCompare(desc.compare);
+    // 边框色只在 AddressMode::Border 时生效。用透明黑（全 0）——
+    // "采样到纹理之外得到透明"是最符合直觉的选择，也让
+    // "纹理没绑好"与"边缘采样"这两种情况在视觉上可区分。
+    out.BorderColor[0] = 0.0f;
+    out.BorderColor[1] = 0.0f;
+    out.BorderColor[2] = 0.0f;
+    out.BorderColor[3] = 0.0f;
+    out.MinLOD = desc.min_lod;
+    out.MaxLOD = desc.max_lod;
+    return out;
+}
+}  // namespace
 
 // ─────────────────────────────────────────────────────────────────────
 // 着色器
@@ -479,7 +505,7 @@ ShaderHandle D3D12Device::CreateShader(const ShaderDesc& desc)
     if (desc.bytecode == nullptr || desc.size == 0)
     {
         std::fprintf(stderr, "[RHI][D3D12] CreateShader: bytecode is empty\n");
-        return { };
+        return {};
     }
 
     // 【跨后端误用要主动拦截】
@@ -492,11 +518,11 @@ ShaderHandle D3D12Device::CreateShader(const ShaderDesc& desc)
                      "[RHI][D3D12] CreateShader: bytecode format %d is not DXIL/DXBC. "
                      "This looks like SPIR-V meant for the Vulkan backend.\n",
                      static_cast<int>(desc.format));
-        return { };
+        return {};
     }
 
     D3D12ShaderEntry entry;
-    entry.stage  = desc.stage;
+    entry.stage = desc.stage;
     entry.format = desc.format;
     entry.bytecode.assign(static_cast<const uint8_t*>(desc.bytecode),
                           static_cast<const uint8_t*>(desc.bytecode) + desc.size);
@@ -520,8 +546,8 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
     // 曾经见过用局部数组导致悬垂指针的写法 —— 表现是随机的 root
     // signature 解析失败。
     std::vector<std::vector<D3D12_DESCRIPTOR_RANGE>> range_storage;
-    std::vector<D3D12_ROOT_PARAMETER>                parameters;
-    std::vector<D3D12_STATIC_SAMPLER_DESC>           static_samplers;
+    std::vector<D3D12_ROOT_PARAMETER> parameters;
+    std::vector<D3D12_STATIC_SAMPLER_DESC> static_samplers;
 
     range_storage.reserve(desc.sets.size());
     parameters.reserve(desc.sets.size() + desc.push_constants.size());
@@ -538,12 +564,12 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
             bool is_sampler = false;
             const D3D12_DESCRIPTOR_RANGE_TYPE range_type = ToRangeType(binding.type, is_sampler);
 
-            D3D12_DESCRIPTOR_RANGE range{ };
-            range.RangeType                         = range_type;
-            range.NumDescriptors                    = binding.count;
+            D3D12_DESCRIPTOR_RANGE range{};
+            range.RangeType = range_type;
+            range.NumDescriptors = binding.count;
             // set 就是 register space —— 这是抽象层的核心约定
-            range.BaseShaderRegister                = binding.binding;
-            range.RegisterSpace                     = set.set;
+            range.BaseShaderRegister = binding.binding;
+            range.RegisterSpace = set.set;
             // 偏移量按描述符个数计。我们用 0（一个 range 从 binding 开始
             // 连续排布），因为抽象层不允许在同一个 binding 上叠加多个 range。
             range.OffsetInDescriptorsFromTableStart = 0;
@@ -556,12 +582,20 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
                              "[RHI][D3D12] CreatePipelineLayout: set %u binding %u requests an "
                              "unbounded array but this device is Binding Tier %u (bindless=false). "
                              "Clamping to 1.\n",
-                             set.set, binding.binding, m_caps.max_binding_tier);
+                             set.set,
+                             binding.binding,
+                             m_caps.max_binding_tier);
                 range.NumDescriptors = 1;
             }
 
-            if (is_sampler) { sampler_ranges.push_back(range); }
-            else            { srv_ranges.push_back(range); }
+            if (is_sampler)
+            {
+                sampler_ranges.push_back(range);
+            }
+            else
+            {
+                srv_ranges.push_back(range);
+            }
         }
 
         // CBV/SRV/UAV 合并成**一个** table —— 这是关键的一步。
@@ -575,11 +609,12 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
         if (!srv_ranges.empty())
         {
             range_storage.push_back(std::move(srv_ranges));
-            D3D12_ROOT_PARAMETER param{ };
-            param.ParameterType             = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            param.DescriptorTable.NumDescriptorRanges = static_cast<UINT>(range_storage.back().size());
-            param.DescriptorTable.pDescriptorRanges   = range_storage.back().data();
-            param.ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
+            D3D12_ROOT_PARAMETER param{};
+            param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            param.DescriptorTable.NumDescriptorRanges =
+                static_cast<UINT>(range_storage.back().size());
+            param.DescriptorTable.pDescriptorRanges = range_storage.back().data();
+            param.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
             parameters.push_back(param);
         }
 
@@ -587,11 +622,12 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
         if (!sampler_ranges.empty())
         {
             range_storage.push_back(std::move(sampler_ranges));
-            D3D12_ROOT_PARAMETER param{ };
-            param.ParameterType             = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            param.DescriptorTable.NumDescriptorRanges = static_cast<UINT>(range_storage.back().size());
-            param.DescriptorTable.pDescriptorRanges   = range_storage.back().data();
-            param.ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
+            D3D12_ROOT_PARAMETER param{};
+            param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            param.DescriptorTable.NumDescriptorRanges =
+                static_cast<UINT>(range_storage.back().size());
+            param.DescriptorTable.pDescriptorRanges = range_storage.back().data();
+            param.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
             parameters.push_back(param);
         }
     }
@@ -606,18 +642,19 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
         {
             std::fprintf(stderr,
                          "[RHI][D3D12] CreatePipelineLayout: push constant size %u must be "
-                         "non-zero and a multiple of 4\n", pc.size);
-            return { };
+                         "non-zero and a multiple of 4\n",
+                         pc.size);
+            return {};
         }
 
-        D3D12_ROOT_PARAMETER param{ };
-        param.ParameterType               = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        D3D12_ROOT_PARAMETER param{};
+        param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         // 用 b0 之后的寄存器空间，避免与描述符表冲突。
         // 32 位常量走 b 寄存器（不是 space），所以不会与 CBV 的 space 撞。
-        param.Constants.ShaderRegister    = 0;
-        param.Constants.RegisterSpace     = 0;
-        param.Constants.Num32BitValues    = pc.size / 4;
-        param.ShaderVisibility            = D3D12_SHADER_VISIBILITY_ALL;
+        param.Constants.ShaderRegister = 0;
+        param.Constants.RegisterSpace = 0;
+        param.Constants.Num32BitValues = pc.size / 4;
+        param.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         parameters.push_back(param);
     }
 
@@ -646,7 +683,9 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
         const D3D12_ROOT_PARAMETER& p = parameters[pi];
         if (p.ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
         {
-            std::fprintf(stderr, "[RHI][D3D12] root param[%zu]: type=%d\n", pi,
+            std::fprintf(stderr,
+                         "[RHI][D3D12] root param[%zu]: type=%d\n",
+                         pi,
                          static_cast<int>(p.ParameterType));
             continue;
         }
@@ -659,37 +698,44 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
                              : (r.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SRV)     ? "SRV"
                              : (r.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV)     ? "UAV"
                              : (r.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER) ? "Sampler"
-                                                                                   : "?";
-            std::fprintf(stderr, "  [%s reg=%u count=%u space=%u]", kind,
-                         r.BaseShaderRegister, r.NumDescriptors, r.RegisterSpace);
+                                                                                    : "?";
+            std::fprintf(stderr,
+                         "  [%s reg=%u count=%u space=%u]",
+                         kind,
+                         r.BaseShaderRegister,
+                         r.NumDescriptors,
+                         r.RegisterSpace);
         }
         std::fprintf(stderr, "\n");
     }
 
-    D3D12_ROOT_SIGNATURE_DESC rs_desc{ };
-    rs_desc.NumParameters     = static_cast<UINT>(parameters.size());
-    rs_desc.pParameters       = parameters.empty() ? nullptr : parameters.data();
+    D3D12_ROOT_SIGNATURE_DESC rs_desc{};
+    rs_desc.NumParameters = static_cast<UINT>(parameters.size());
+    rs_desc.pParameters = parameters.empty() ? nullptr : parameters.data();
     rs_desc.NumStaticSamplers = static_cast<UINT>(static_samplers.size());
-    rs_desc.pStaticSamplers   = static_samplers.empty() ? nullptr : static_samplers.data();
+    rs_desc.pStaticSamplers = static_samplers.empty() ? nullptr : static_samplers.data();
     // INPUT_ASSEMBLER_INPUT_LAYOUT 必须开：不开的话带顶点输入的 PSO
     // 会在创建时报 "root signature 与 PSO 不匹配"，而且不提示是标志问题。
     rs_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
     ComPtr<ID3DBlob> blob;
     ComPtr<ID3DBlob> error_blob;
-    const HRESULT hr = D3D12SerializeRootSignature(&rs_desc, D3D_ROOT_SIGNATURE_VERSION_1,
-                                                   &blob, &error_blob);    if (FAILED(hr))
+    const HRESULT hr =
+        D3D12SerializeRootSignature(&rs_desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error_blob);
+    if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] CreatePipelineLayout: serialize failed (hr=0x%08lX)\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CreatePipelineLayout: serialize failed (hr=0x%08lX)\n",
                      static_cast<unsigned long>(hr));
         if (error_blob && error_blob->GetBufferSize() > 0)
         {
             // 序列化器给出的文本比 HRESULT 有用得多 —— 它会直接说
             // 哪个 parameter 有问题。
-            std::fprintf(stderr, "             %s\n",
+            std::fprintf(stderr,
+                         "             %s\n",
                          static_cast<const char*>(error_blob->GetBufferPointer()));
         }
-        return { };
+        return {};
     }
 
     D3D12PipelineLayoutEntry entry;
@@ -697,9 +743,10 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
         0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&entry.root_signature));
     if (FAILED(create_hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] CreateRootSignature failed (hr=0x%08lX)\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CreateRootSignature failed (hr=0x%08lX)\n",
                      static_cast<unsigned long>(create_hr));
-        return { };
+        return {};
     }
 
     // 记下每个 set 对应的 root parameter 下标，绑定时要按它设
@@ -719,7 +766,8 @@ PipelineLayoutHandle D3D12Device::CreatePipelineLayout(const PipelineLayoutDesc&
 
     std::printf("[RHI][D3D12] pipeline layout created: %zu set(s), %zu push constant range(s), "
                 "%u root parameter(s)\n",
-                desc.sets.size(), desc.push_constants.size(),
+                desc.sets.size(),
+                desc.push_constants.size(),
                 static_cast<unsigned>(parameters.size()));
 
     return AddPipelineLayout(std::move(entry));
@@ -783,15 +831,21 @@ D3D12DeviceLayoutParameterMap D3D12Device::BuildParameterMap(const PipelineLayou
         const size_t slot = static_cast<size_t>(set_desc.set);
         if (slot >= slot_count)
         {
-            continue;   // 不可能发生（slot_count 由 max_set 推出），保险起见
+            continue;  // 不可能发生（slot_count 由 max_set 推出），保险起见
         }
 
-        bool has_srv     = false;
+        bool has_srv = false;
         bool has_sampler = false;
         for (const BindingDesc& binding : set_desc.bindings)
         {
-            if (binding.type == BindingType::Sampler) { has_sampler = true; }
-            else                                      { has_srv = true; }
+            if (binding.type == BindingType::Sampler)
+            {
+                has_sampler = true;
+            }
+            else
+            {
+                has_srv = true;
+            }
         }
 
         // 【两个 set 声明了同一个 set 号怎么办】
@@ -802,12 +856,19 @@ D3D12DeviceLayoutParameterMap D3D12Device::BuildParameterMap(const PipelineLayou
             std::fprintf(stderr,
                          "[RHI][D3D12] CreatePipelineLayout: set %u is declared more than once. "
                          "The later declaration overwrites the earlier one's root parameter "
-                         "mapping; only one of them can work.\n", set_desc.set);
+                         "mapping; only one of them can work.\n",
+                         set_desc.set);
         }
         map.present[slot] = true;
 
-        if (has_srv)     { map.srv[slot]     = parameter_index++; }
-        if (has_sampler) { map.sampler[slot] = parameter_index++; }
+        if (has_srv)
+        {
+            map.srv[slot] = parameter_index++;
+        }
+        if (has_sampler)
+        {
+            map.sampler[slot] = parameter_index++;
+        }
     }
 
     if (!desc.push_constants.empty())
@@ -896,27 +957,27 @@ D3D12PipelineEntry* D3D12Device::GetPipelineEntry(PipelineHandle handle)
 // ─────────────────────────────────────────────────────────────────────
 namespace
 {
-    // FNV-1a 64 位。选它是因为实现短、无依赖、分布够用 ——
-    // 这里只需要"内容不同则 hash 不同"的工程保证，不需要密码学强度。
-    void HashCombine(uint64_t& hash, uint64_t value)
-    {
-        constexpr uint64_t kOffset = 1469598103934665603ull;
-        constexpr uint64_t kPrime  = 1099511628211ull;
-        hash ^= value;
-        hash *= kPrime;
-        (void)kOffset;
-    }
+// FNV-1a 64 位。选它是因为实现短、无依赖、分布够用 ——
+// 这里只需要"内容不同则 hash 不同"的工程保证，不需要密码学强度。
+void HashCombine(uint64_t& hash, uint64_t value)
+{
+    constexpr uint64_t kOffset = 1469598103934665603ull;
+    constexpr uint64_t kPrime = 1099511628211ull;
+    hash ^= value;
+    hash *= kPrime;
+    (void)kOffset;
+}
 
-    void HashCombine(uint64_t& hash, const void* data, size_t size)
+void HashCombine(uint64_t& hash, const void* data, size_t size)
+{
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < size; ++i)
     {
-        const auto* bytes = static_cast<const uint8_t*>(data);
-        for (size_t i = 0; i < size; ++i)
-        {
-            hash ^= bytes[i];
-            hash *= 1099511628211ull;
-        }
+        hash ^= bytes[i];
+        hash *= 1099511628211ull;
     }
-} // namespace
+}
+}  // namespace
 
 PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
 {
@@ -926,7 +987,7 @@ PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
                      "[RHI][D3D12] CreateRenderPipeline: desc is invalid.\n"
                      "             Needs a valid layout, valid VS and PS handles, and at least\n"
                      "             one color target format.\n");
-        return { };
+        return {};
     }
 
     D3D12ShaderEntry* vs = GetShaderEntry(desc.vs);
@@ -935,7 +996,7 @@ PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
     if (vs == nullptr || ps == nullptr || layout == nullptr)
     {
         std::fprintf(stderr, "[RHI][D3D12] CreateRenderPipeline: a handle does not resolve\n");
-        return { };
+        return {};
     }
 
     // ── 主动校验着色器阶段 ────────────────────────────────────────
@@ -945,13 +1006,15 @@ PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
     // 这类错误只能靠我们自己拦。
     if (vs->stage != ShaderStage::Vertex)
     {
-        std::fprintf(stderr, "[RHI][D3D12] CreateRenderPipeline: 'vs' handle is not a vertex shader\n");
-        return { };
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CreateRenderPipeline: 'vs' handle is not a vertex shader\n");
+        return {};
     }
     if (ps->stage != ShaderStage::Pixel)
     {
-        std::fprintf(stderr, "[RHI][D3D12] CreateRenderPipeline: 'ps' handle is not a pixel shader\n");
-        return { };
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CreateRenderPipeline: 'ps' handle is not a pixel shader\n");
+        return {};
     }
 
     // ── 缓存键 ───────────────────────────────────────────────────
@@ -1001,10 +1064,10 @@ PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
     }
 
     // ── 未命中：真正创建 ─────────────────────────────────────────
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso_desc{ };
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso_desc{};
     pso_desc.pRootSignature = layout->root_signature.Get();
-    pso_desc.VS = { vs->bytecode.data(), vs->bytecode.size() };
-    pso_desc.PS = { ps->bytecode.data(), ps->bytecode.size() };
+    pso_desc.VS = {vs->bytecode.data(), vs->bytecode.size()};
+    pso_desc.PS = {ps->bytecode.data(), ps->bytecode.size()};
 
     // 顶点输入布局
     std::vector<D3D12_INPUT_ELEMENT_DESC> input_elements;
@@ -1027,117 +1090,123 @@ PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
                      "(it uses SemanticName + SemanticIndex), so this would work here -- but it "
                      "fails on Vulkan, and the abstract layer must not accept a descriptor that "
                      "only one backend can use.\n",
-                     desc.debug_name ? desc.debug_name : "?", why);
-        return { };
+                     desc.debug_name ? desc.debug_name : "?",
+                     why);
+        return {};
     }
 
     for (const VertexAttribute& attr : desc.vertex_layout.attributes)
     {
         if (!ValidateVertexAttribute(attr))
         {
-            return { };
+            return {};
         }
 
-        D3D12_INPUT_ELEMENT_DESC element{ };
+        D3D12_INPUT_ELEMENT_DESC element{};
         // SemanticName 必须与 HLSL 里声明的语义名一致。
         // 语义名缺省为 TEXCOORD —— 那只是"总得填点什么"的兜底，
         // 真实用法一律显式给出（POSITION / TEXCOORD / COLOR / NORMAL…）。
-        element.SemanticName         = attr.semantic ? attr.semantic : "TEXCOORD";
+        element.SemanticName = attr.semantic ? attr.semantic : "TEXCOORD";
         // 【必须用 semantic_index，不能用 location】
         // 见 VertexAttribute 的说明：location 是输入签名的位置，
         // semantic_index 才是 HLSL 语义里的那个编号。
         // 第二个输入是 TEXCOORD0 而其 location 可能是 1 ——
         // 把 location 当语义索引会得到一个"签名不匹配"的报错，
         // 而那句报错会把人引向着色器侧。
-        element.SemanticIndex        = attr.semantic_index;
-        element.Format               = ToDXGIFormat(attr.format);
-        element.InputSlot            = 0;
-        element.AlignedByteOffset    = attr.offset;
-        element.InputSlotClass       = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
+        element.SemanticIndex = attr.semantic_index;
+        element.Format = ToDXGIFormat(attr.format);
+        element.InputSlot = 0;
+        element.AlignedByteOffset = attr.offset;
+        element.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
         element.InstanceDataStepRate = 0;
 
         input_elements.push_back(element);
     }
-    pso_desc.InputLayout = { input_elements.empty() ? nullptr : input_elements.data(),
-                             static_cast<UINT>(input_elements.size()) };
+    pso_desc.InputLayout = {input_elements.empty() ? nullptr : input_elements.data(),
+                            static_cast<UINT>(input_elements.size())};
 
     for (uint32_t i = 0; i < desc.color_count && i < 8; ++i)
     {
         pso_desc.RTVFormats[i] = ToDXGIFormat(desc.color_formats[i]);
     }
     pso_desc.NumRenderTargets = desc.color_count;
-    pso_desc.DSVFormat        = ToDXGIFormat(desc.depth_format);
-    pso_desc.SampleDesc       = { desc.sample_count, 0 };
-    pso_desc.SampleMask       = UINT_MAX;
-    pso_desc.NodeMask         = 0;
+    pso_desc.DSVFormat = ToDXGIFormat(desc.depth_format);
+    pso_desc.SampleDesc = {desc.sample_count, 0};
+    pso_desc.SampleMask = UINT_MAX;
+    pso_desc.NodeMask = 0;
     // 我们的抽象层只画三角形列表。拓扑类型是 PSO 的一部分，
     // 而具体拓扑（TRIANGLELIST / STRIP）是命令列表状态（IASetPrimitiveTopology）。
     pso_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 
-    pso_desc.RasterizerState.FillMode              = (desc.raster.fill_mode == FillMode::Wireframe)
-                                                   ? D3D12_FILL_MODE_WIREFRAME : D3D12_FILL_MODE_SOLID;
-    pso_desc.RasterizerState.CullMode              = ToCullMode(desc.raster.cull_mode);
-    pso_desc.RasterizerState.FrontCounterClockwise = (desc.raster.front_face == FrontFace::CounterClockwise);
-    pso_desc.RasterizerState.DepthBias             = desc.raster.depth_bias;
-    pso_desc.RasterizerState.DepthBiasClamp        = desc.raster.depth_bias_clamp;
-    pso_desc.RasterizerState.SlopeScaledDepthBias  = desc.raster.slope_scaled_depth_bias;
-    pso_desc.RasterizerState.DepthClipEnable       = desc.raster.depth_clip_enable ? TRUE : FALSE;
-    pso_desc.RasterizerState.MultisampleEnable     = FALSE;
+    pso_desc.RasterizerState.FillMode = (desc.raster.fill_mode == FillMode::Wireframe)
+                                          ? D3D12_FILL_MODE_WIREFRAME
+                                          : D3D12_FILL_MODE_SOLID;
+    pso_desc.RasterizerState.CullMode = ToCullMode(desc.raster.cull_mode);
+    pso_desc.RasterizerState.FrontCounterClockwise =
+        (desc.raster.front_face == FrontFace::CounterClockwise);
+    pso_desc.RasterizerState.DepthBias = desc.raster.depth_bias;
+    pso_desc.RasterizerState.DepthBiasClamp = desc.raster.depth_bias_clamp;
+    pso_desc.RasterizerState.SlopeScaledDepthBias = desc.raster.slope_scaled_depth_bias;
+    pso_desc.RasterizerState.DepthClipEnable = desc.raster.depth_clip_enable ? TRUE : FALSE;
+    pso_desc.RasterizerState.MultisampleEnable = FALSE;
     pso_desc.RasterizerState.AntialiasedLineEnable = FALSE;
-    pso_desc.RasterizerState.ForcedSampleCount     = 0;
-    pso_desc.RasterizerState.ConservativeRaster    = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+    pso_desc.RasterizerState.ForcedSampleCount = 0;
+    pso_desc.RasterizerState.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
 
-    pso_desc.BlendState.AlphaToCoverageEnable  = FALSE;
+    pso_desc.BlendState.AlphaToCoverageEnable = FALSE;
     pso_desc.BlendState.IndependentBlendEnable = FALSE;
     for (uint32_t i = 0; i < 8; ++i)
     {
         const BlendState& src = desc.blend[i];
         auto& dst = pso_desc.BlendState.RenderTarget[i];
-        dst.BlendEnable           = src.enable ? TRUE : FALSE;
-        dst.LogicOpEnable         = FALSE;
-        dst.SrcBlend              = ToBlend(src.src_color);
-        dst.DestBlend             = ToBlend(src.dst_color);
-        dst.BlendOp               = ToBlendOp(src.color_op);
-        dst.SrcBlendAlpha         = ToBlend(src.src_alpha);
-        dst.DestBlendAlpha        = ToBlend(src.dst_alpha);
-        dst.BlendOpAlpha          = ToBlendOp(src.alpha_op);
-        dst.LogicOp               = D3D12_LOGIC_OP_NOOP;
+        dst.BlendEnable = src.enable ? TRUE : FALSE;
+        dst.LogicOpEnable = FALSE;
+        dst.SrcBlend = ToBlend(src.src_color);
+        dst.DestBlend = ToBlend(src.dst_color);
+        dst.BlendOp = ToBlendOp(src.color_op);
+        dst.SrcBlendAlpha = ToBlend(src.src_alpha);
+        dst.DestBlendAlpha = ToBlend(src.dst_alpha);
+        dst.BlendOpAlpha = ToBlendOp(src.alpha_op);
+        dst.LogicOp = D3D12_LOGIC_OP_NOOP;
         dst.RenderTargetWriteMask = src.write_mask;
     }
 
-    pso_desc.DepthStencilState.DepthEnable      = desc.depth_stencil.depth_test_enable ? TRUE : FALSE;
-    pso_desc.DepthStencilState.DepthWriteMask   = desc.depth_stencil.depth_write_enable
-                                                ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-    pso_desc.DepthStencilState.DepthFunc        = ToComparisonFunc(desc.depth_stencil.depth_compare);
-    pso_desc.DepthStencilState.StencilEnable    = desc.depth_stencil.stencil_enable ? TRUE : FALSE;
-    pso_desc.DepthStencilState.StencilReadMask  = D3D12_DEFAULT_STENCIL_READ_MASK;
+    pso_desc.DepthStencilState.DepthEnable = desc.depth_stencil.depth_test_enable ? TRUE : FALSE;
+    pso_desc.DepthStencilState.DepthWriteMask = desc.depth_stencil.depth_write_enable
+                                                  ? D3D12_DEPTH_WRITE_MASK_ALL
+                                                  : D3D12_DEPTH_WRITE_MASK_ZERO;
+    pso_desc.DepthStencilState.DepthFunc = ToComparisonFunc(desc.depth_stencil.depth_compare);
+    pso_desc.DepthStencilState.StencilEnable = desc.depth_stencil.stencil_enable ? TRUE : FALSE;
+    pso_desc.DepthStencilState.StencilReadMask = D3D12_DEFAULT_STENCIL_READ_MASK;
     pso_desc.DepthStencilState.StencilWriteMask = D3D12_DEFAULT_STENCIL_WRITE_MASK;
-    pso_desc.DepthStencilState.FrontFace.StencilFailOp      = D3D12_STENCIL_OP_KEEP;
+    pso_desc.DepthStencilState.FrontFace.StencilFailOp = D3D12_STENCIL_OP_KEEP;
     pso_desc.DepthStencilState.FrontFace.StencilDepthFailOp = D3D12_STENCIL_OP_KEEP;
-    pso_desc.DepthStencilState.FrontFace.StencilPassOp      = D3D12_STENCIL_OP_KEEP;
-    pso_desc.DepthStencilState.FrontFace.StencilFunc        = D3D12_COMPARISON_FUNC_ALWAYS;
+    pso_desc.DepthStencilState.FrontFace.StencilPassOp = D3D12_STENCIL_OP_KEEP;
+    pso_desc.DepthStencilState.FrontFace.StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     pso_desc.DepthStencilState.BackFace = pso_desc.DepthStencilState.FrontFace;
 
     D3D12PipelineEntry entry;
     const auto create_start = std::chrono::steady_clock::now();
-    const HRESULT hr = m_device->CreateGraphicsPipelineState(&pso_desc, IID_PPV_ARGS(&entry.pipeline_state));
+    const HRESULT hr =
+        m_device->CreateGraphicsPipelineState(&pso_desc, IID_PPV_ARGS(&entry.pipeline_state));
     const auto create_end = std::chrono::steady_clock::now();
 
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] CreateGraphicsPipelineState failed (hr=0x%08lX)\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] CreateGraphicsPipelineState failed (hr=0x%08lX)\n",
                      static_cast<unsigned long>(hr));
         // 【必须读调试层】E_INVALIDARG 本身不说明原因 ——
         // 真正的原因（输入布局与着色器签名不匹配、格式非法……）
         // 只在 InfoQueue 里。不读它就只能靠猜。
         DumpDebugMessages("CreateGraphicsPipelineState");
-        return { };
+        return {};
     }
 
-    entry.layout            = desc.layout;
-    entry.name              = desc.debug_name ? desc.debug_name : "<unnamed>";
-    entry.content_hash      = hash;
-    entry.first_used_frame  = m_absolute_frame;
+    entry.layout = desc.layout;
+    entry.name = desc.debug_name ? desc.debug_name : "<unnamed>";
+    entry.content_hash = hash;
+    entry.first_used_frame = m_absolute_frame;
 
     const uint64_t elapsed_ms = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(create_end - create_start).count());
@@ -1157,7 +1226,8 @@ PipelineHandle D3D12Device::CreateRenderPipeline(const RenderPipelineDesc& desc)
         std::fprintf(stderr,
                      "[RHI][D3D12] WARNING: PSO creation took %llu ms (hitch threshold is 20 ms) "
                      "for '%s'. Consider precaching it during load.\n",
-                     static_cast<unsigned long long>(elapsed_ms), entry.name.c_str());
+                     static_cast<unsigned long long>(elapsed_ms),
+                     entry.name.c_str());
     }
 
     return AddPipeline(std::move(entry));
@@ -1188,7 +1258,7 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
     if (layout == nullptr)
     {
         std::fprintf(stderr, "[RHI][D3D12] CreateBindGroup: invalid layout handle\n");
-        return { };
+        return {};
     }
     if (desc.set >= layout->map.srv.size() || !layout->map.present[desc.set])
     {
@@ -1196,8 +1266,9 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
                      "[RHI][D3D12] CreateBindGroup: set %u is not declared in this layout "
                      "(highest declared set is %zu). A layout must declare every set it will "
                      "be given a bind group for.\n",
-                     desc.set, layout->map.srv.size() == 0 ? 0 : layout->map.srv.size() - 1);
-        return { };
+                     desc.set,
+                     layout->map.srv.size() == 0 ? 0 : layout->map.srv.size() - 1);
+        return {};
     }
 
     // 按类型分成两组：CBV/SRV/UAV 与 Sampler 必须进不同的堆
@@ -1217,14 +1288,15 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
 
     // 【按 binding 升序排布】见函数头的说明 —— 顺序错了不会报错，
     // 只会让着色器读到别的资源。
-    const auto by_binding = [](const BindGroupItem* a, const BindGroupItem* b) {
+    const auto by_binding = [](const BindGroupItem* a, const BindGroupItem* b)
+    {
         return a->binding < b->binding;
     };
     std::sort(srv_items.begin(), srv_items.end(), by_binding);
     std::sort(sampler_items.begin(), sampler_items.end(), by_binding);
 
     D3D12BindGroupEntry entry;
-    entry.set  = desc.set;
+    entry.set = desc.set;
     entry.name = desc.debug_name ? desc.debug_name : "<unnamed bind group>";
 
     // ── CBV/SRV/UAV ──────────────────────────────────────────────
@@ -1235,12 +1307,12 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
         if (!entry.srv_range.IsValid())
         {
             std::fprintf(stderr, "[RHI][D3D12] CreateBindGroup: descriptor allocation failed\n");
-            return { };
+            return {};
         }
 
         D3D12_CPU_DESCRIPTOR_HANDLE handle = entry.srv_range.cpu;
-        const uint32_t increment = m_device->GetDescriptorHandleIncrementSize(
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        const uint32_t increment =
+            m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
         for (const BindGroupItem* item : srv_items)
         {
@@ -1259,9 +1331,10 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
                 D3D12TextureEntry* tex = GetTextureEntry(item->texture);
                 if (tex == nullptr || tex->resource == nullptr)
                 {
-                    std::fprintf(stderr,
-                                 "[RHI][D3D12] CreateBindGroup: binding %u has an invalid texture\n",
-                                 item->binding);
+                    std::fprintf(
+                        stderr,
+                        "[RHI][D3D12] CreateBindGroup: binding %u has an invalid texture\n",
+                        item->binding);
                     handle.ptr += increment;
                     continue;
                 }
@@ -1272,7 +1345,8 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
                                  "[RHI][D3D12] CreateBindGroup: texture '%s' is in state %s, "
                                  "not ShaderResource. Sample it only after "
                                  "Transition(..., ShaderResource, ...).\n",
-                                 tex->name.c_str(), ToString(tex->state));
+                                 tex->name.c_str(),
+                                 ToString(tex->state));
                     // 报错但仍然写入描述符：一个"状态可能不对但内容正确"的
                     // SRV 比一个空描述符更容易看出问题（空描述符会让着色器
                     // 稳定读到 0，那看起来像"纹理是黑的"，指向完全错误的方向）。
@@ -1286,16 +1360,15 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
                 // 现在保持"与资源同格式"，把 sRGB 处理留给 M6 的材质系统 ——
                 // 那是一个必须整条链路一起决定的事（采样器、混合、输出编码），
                 // 在这里单独做一半会造成更难查的错误。
-                D3D12_SHADER_RESOURCE_VIEW_DESC srv{ };
-                srv.Format                  = tex->info.format == TextureFormat::Unknown
-                                              ? DXGI_FORMAT_UNKNOWN
-                                              : ToDXGIFormat(tex->info.format);
-                srv.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
+                D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+                srv.Format = tex->info.format == TextureFormat::Unknown
+                               ? DXGI_FORMAT_UNKNOWN
+                               : ToDXGIFormat(tex->info.format);
+                srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
                 srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                srv.Texture2D.MostDetailedMip     = 0;
-                srv.Texture2D.MipLevels           = tex->info.mip_levels > 0
-                                                    ? tex->info.mip_levels : 1;
-                srv.Texture2D.PlaneSlice          = 0;
+                srv.Texture2D.MostDetailedMip = 0;
+                srv.Texture2D.MipLevels = tex->info.mip_levels > 0 ? tex->info.mip_levels : 1;
+                srv.Texture2D.PlaneSlice = 0;
                 srv.Texture2D.ResourceMinLODClamp = 0.0f;
 
                 m_device->CreateShaderResourceView(tex->resource.Get(), &srv, handle);
@@ -1316,14 +1389,16 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
                 std::fprintf(stderr,
                              "[RHI][D3D12] CreateBindGroup: binding type %d is not implemented yet "
                              "(only UniformBuffer and SampledTexture). Binding %u left null.\n",
-                             static_cast<int>(item->type), item->binding);
+                             static_cast<int>(item->type),
+                             item->binding);
                 handle.ptr += increment;
                 continue;
             }
 
             if (resource == nullptr)
             {
-                std::fprintf(stderr, "[RHI][D3D12] CreateBindGroup: binding %u has an invalid buffer\n",
+                std::fprintf(stderr,
+                             "[RHI][D3D12] CreateBindGroup: binding %u has an invalid buffer\n",
                              item->binding);
                 handle.ptr += increment;
                 continue;
@@ -1335,9 +1410,9 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
             // 常量缓冲的 size 必须是 256 的倍数吗？不是 —— 但**起始偏移**
             // 必须是 256 的倍数（D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT）。
             // 这一点决定了每帧常量环缓冲的分配策略。
-            D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{ };
+            D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{};
             cbv.BufferLocation = resource->GetGPUVirtualAddress() + item->offset;
-            cbv.SizeInBytes    = static_cast<UINT>(size);
+            cbv.SizeInBytes = static_cast<UINT>(size);
             m_device->CreateConstantBufferView(&cbv, handle);
 
             handle.ptr += increment;
@@ -1352,12 +1427,12 @@ BindGroupHandle D3D12Device::CreateBindGroup(const BindGroupDesc& desc)
         if (!entry.sampler_range.IsValid())
         {
             std::fprintf(stderr, "[RHI][D3D12] CreateBindGroup: sampler allocation failed\n");
-            return { };
+            return {};
         }
 
         D3D12_CPU_DESCRIPTOR_HANDLE handle = entry.sampler_range.cpu;
-        const uint32_t increment = m_device->GetDescriptorHandleIncrementSize(
-            D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+        const uint32_t increment =
+            m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 
         for (const BindGroupItem* item : sampler_items)
         {
@@ -1413,4 +1488,4 @@ D3D12BindGroupEntry* D3D12Device::GetBindGroupEntry(BindGroupHandle handle)
     return m_bind_groups.Get(handle);
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

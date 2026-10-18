@@ -32,17 +32,17 @@ public:
     // before 是「调用者认为自己上次把它留在什么状态」，后端会据此断言校验
     // （Debug 下建议开启状态跟踪，这是早期发现同步错误最有效的手段）。
     virtual void Begin() = 0;
-    virtual void End()   = 0;
+    virtual void End() = 0;
 
     // ── 屏障（显式，粒度 = 整个资源）────────────────────────────
     virtual void Transition(TextureHandle texture, ResourceState before, ResourceState after) = 0;
-    virtual void Transition(BufferHandle  buffer,  ResourceState before, ResourceState after) = 0;
+    virtual void Transition(BufferHandle buffer, ResourceState before, ResourceState after) = 0;
 
     // ── 绑定 ────────────────────────────────────────────────────
     // 顺序无关：layout 与 pipeline 是独立对象。
     // 换 PSO 不需要重设 layout，已绑定的 set 0/1/2 也保持有效。
     virtual void SetPipelineLayout(PipelineLayoutHandle layout) = 0;
-    virtual void SetPipeline(PipelineHandle pipeline)           = 0;
+    virtual void SetPipeline(PipelineHandle pipeline) = 0;
     virtual void SetBindGroup(uint32_t set, BindGroupHandle group) = 0;
 
     // push constant / root constant：放每 draw 变化的小数据（世界矩阵、材质索引）
@@ -54,8 +54,8 @@ public:
 
     // ── 绘制 ────────────────────────────────────────────────────
     virtual void Draw(uint32_t vertex_count, uint32_t first_vertex = 0) = 0;
-    virtual void DrawIndexed(uint32_t index_count, uint32_t first_index = 0,
-                             int32_t base_vertex = 0) = 0;
+    virtual void
+    DrawIndexed(uint32_t index_count, uint32_t first_index = 0, int32_t base_vertex = 0) = 0;
 
     // ── 渲染目标 ────────────────────────────────────────────────
     // 不引入 Framebuffer 对象：直接描述目标集合。
@@ -75,41 +75,56 @@ public:
     // 无法表达 —— 见 types.hpp 里 LoadOp 的说明。
     struct RenderTargets
     {
-        TextureHandle color[8] { };
-        uint32_t      color_count { 0 };
-        TextureHandle depth { };
-        bool          has_depth { false };
+        TextureHandle color[8]{};
+        uint32_t color_count{0};
+        TextureHandle depth{};
+        bool has_depth{false};
 
         // 每个附着点自己的加载语义与清屏值。
         // 只在下标 < color_count（或 depth 附着点）时有意义。
-        LoadOp        color_load[8] { LoadOp::Load, LoadOp::Load, LoadOp::Load, LoadOp::Load,
-                                      LoadOp::Load, LoadOp::Load, LoadOp::Load, LoadOp::Load };
-        float         color_clear[8][4] { };
-        StoreOp       color_store[8] { StoreOp::Store, StoreOp::Store, StoreOp::Store, StoreOp::Store,
-                                       StoreOp::Store, StoreOp::Store, StoreOp::Store, StoreOp::Store };
+        LoadOp color_load[8]{LoadOp::Load,
+                             LoadOp::Load,
+                             LoadOp::Load,
+                             LoadOp::Load,
+                             LoadOp::Load,
+                             LoadOp::Load,
+                             LoadOp::Load,
+                             LoadOp::Load};
+        float color_clear[8][4]{};
+        StoreOp color_store[8]{StoreOp::Store,
+                               StoreOp::Store,
+                               StoreOp::Store,
+                               StoreOp::Store,
+                               StoreOp::Store,
+                               StoreOp::Store,
+                               StoreOp::Store,
+                               StoreOp::Store};
 
-        LoadOp        depth_load { LoadOp::Load };
-        StoreOp       depth_store { StoreOp::Store };
+        LoadOp depth_load{LoadOp::Load};
+        StoreOp depth_store{StoreOp::Store};
         // 深度值 + 模板值。D32_FLOAT 只有深度分量，stencil 被忽略。
-        float         depth_clear_value { 1.0f };
-        uint8_t       stencil_clear_value { 0 };
+        float depth_clear_value{1.0f};
+        uint8_t stencil_clear_value{0};
 
         // 便捷设置：把第 i 个颜色目标设为"开始时清成 rgba"。
         // 写起来比逐个填三个数组清楚得多，也避免了"改了 load 忘了 clear 值"
         // 这类半成品状态（那会产生一个清成黑色的 pass，且不报错）。
         void SetColorClear(uint32_t i, float r, float g, float b, float a)
         {
-            if (i >= 8) { return; }
-            color_load[i]      = LoadOp::Clear;
-            color_clear[i][0]  = r;
-            color_clear[i][1]  = g;
-            color_clear[i][2]  = b;
-            color_clear[i][3]  = a;
+            if (i >= 8)
+            {
+                return;
+            }
+            color_load[i] = LoadOp::Clear;
+            color_clear[i][0] = r;
+            color_clear[i][1] = g;
+            color_clear[i][2] = b;
+            color_clear[i][3] = a;
         }
         void SetDepthClear(float value = 1.0f, uint8_t stencil = 0)
         {
-            depth_load          = LoadOp::Clear;
-            depth_clear_value   = value;
+            depth_load = LoadOp::Clear;
+            depth_clear_value = value;
             stencil_clear_value = stencil;
         }
     };
@@ -144,7 +159,12 @@ public:
     virtual void ClearDepth(TextureHandle depth, float value = 1.0f, uint8_t stencil = 0) = 0;
 
     // ── 拷贝 ────────────────────────────────────────────────────
-    struct BufferCopy { uint64_t src_offset; uint64_t dst_offset; uint64_t size; };
+    struct BufferCopy
+    {
+        uint64_t src_offset;
+        uint64_t dst_offset;
+        uint64_t size;
+    };
     virtual void CopyBuffer(BufferHandle dst, BufferHandle src, const BufferCopy& region) = 0;
 
     virtual void CopyTextureToBuffer(const TextureCopy& region) = 0;
@@ -181,7 +201,10 @@ public:
     // 当前是否处于录制中。默认返回 false，后端可以在有状态可查时覆盖它。
     // 这不是「抽象泄漏」：它对所有后端都有意义，且用于 Device::EndFrame
     // 检测「上层忘记调用 End()」这类错误。
-    virtual bool IsRecording() const { return false; }
+    virtual bool IsRecording() const
+    {
+        return false;
+    }
 };
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

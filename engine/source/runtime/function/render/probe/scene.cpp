@@ -21,6 +21,7 @@
 //   rhi_scene --unbounded  一直跑（想看的时候用）
 //   rhi_scene --grid 8     改成 8x8
 //
+#include "runtime/function/render/renderer/mesh.hpp"
 #include "runtime/function/render/rhi/device.hpp"
 #include "runtime/function/render/rhi/command_list.hpp"
 #include "runtime/function/shader/shader_loader.hpp"
@@ -42,130 +43,136 @@ namespace Daedalus::Render
 
 namespace
 {
-    using namespace Daedalus::Probe;
+using namespace Daedalus::Probe;
 
-    constexpr uint32_t kWidth  = 1280;
-    constexpr uint32_t kHeight = 720;
+constexpr uint32_t kWidth = 1280;
+constexpr uint32_t kHeight = 720;
 
-    struct Vertex
+struct Vertex
+{
+    float position[3];
+    float color[3];
+};
+constexpr uint32_t kVertexStride = sizeof(Vertex);
+
+// 单位立方体的 24 个顶点 / 36 个索引。
+//
+// 【为什么 24 个而不是 8 个】立方体 8 个角，但每个角属于 3 个面，
+// 而每个面的颜色不同。顶点色按顶点插值，所以要让棱边颜色锐利，
+// 必须每个面各用一套顶点 —— 8 × 3 = 24。
+// 所有物体共用这一份索引缓冲。
+const float kCubeFaceColors[6][3] = {
+    {1.00f, 0.30f, 0.30f},  // -Z 红
+    {0.30f, 1.00f, 0.30f},  // +Z 绿
+    {0.30f, 0.30f, 1.00f},  // -X 蓝
+    {1.00f, 1.00f, 0.30f},  // +X 黄
+    {0.30f, 1.00f, 1.00f},  // +Y 青
+    {1.00f, 0.30f, 1.00f},  // -Y 品红
+};
+
+// 六个面各自的 4 个角（顺序：面内逆时针）
+const float kFaceCorners[6][4][3] = {
+    {{-0.5f, -0.5f, -0.5f}, {-0.5f, 0.5f, -0.5f}, {0.5f, 0.5f, -0.5f}, {0.5f, -0.5f, -0.5f}},
+    {{0.5f, -0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}, {-0.5f, 0.5f, 0.5f}, {-0.5f, -0.5f, 0.5f}},
+    {{-0.5f, -0.5f, 0.5f}, {-0.5f, 0.5f, 0.5f}, {-0.5f, 0.5f, -0.5f}, {-0.5f, -0.5f, -0.5f}},
+    {{0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, {0.5f, -0.5f, 0.5f}},
+    {{-0.5f, 0.5f, -0.5f}, {-0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, -0.5f}},
+    {{-0.5f, -0.5f, 0.5f}, {-0.5f, -0.5f, -0.5f}, {0.5f, -0.5f, -0.5f}, {0.5f, -0.5f, 0.5f}},
+};
+
+const uint32_t kCubeIndices[36] = {
+    0,  1,  2,  0,  2,  3,  4,  5,  6,  4,  6,  7,  8,  9,  10, 8,  10, 11,
+    12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23,
+};
+
+// 生成"基础色被整体染色"的立方体顶点。
+//
+// 【为什么把颜色烘进顶点缓冲，而不是走常量缓冲】
+// 常量缓冲的结构体必须与 HLSL 侧逐字节一致，加一个颜色字段就要
+// 同时改 common.hlsli。而每个物体本来就需要独立的顶点数据
+// （16 个立方体 = 18KB，可忽略），所以烘进顶点更简单，
+// 也让"每物体一份常量缓冲"这件事保持单一职责。
+std::vector<Vertex> MakeTintedCube(float tint_r, float tint_g, float tint_b)
+{
+    std::vector<Vertex> vertices;
+    vertices.reserve(24);
+    for (uint32_t face = 0; face < 6; ++face)
     {
-        float position[3];
-        float color[3];
-    };
-    constexpr uint32_t kVertexStride = sizeof(Vertex);
-
-    // 单位立方体的 24 个顶点 / 36 个索引。
-    //
-    // 【为什么 24 个而不是 8 个】立方体 8 个角，但每个角属于 3 个面，
-    // 而每个面的颜色不同。顶点色按顶点插值，所以要让棱边颜色锐利，
-    // 必须每个面各用一套顶点 —— 8 × 3 = 24。
-    // 所有物体共用这一份索引缓冲。
-    const float kCubeFaceColors[6][3] = {
-        { 1.00f, 0.30f, 0.30f },   // -Z 红
-        { 0.30f, 1.00f, 0.30f },   // +Z 绿
-        { 0.30f, 0.30f, 1.00f },   // -X 蓝
-        { 1.00f, 1.00f, 0.30f },   // +X 黄
-        { 0.30f, 1.00f, 1.00f },   // +Y 青
-        { 1.00f, 0.30f, 1.00f },   // -Y 品红
-    };
-
-    // 六个面各自的 4 个角（顺序：面内逆时针）
-    const float kFaceCorners[6][4][3] = {
-        { { -0.5f, -0.5f, -0.5f }, { -0.5f,  0.5f, -0.5f }, {  0.5f,  0.5f, -0.5f }, {  0.5f, -0.5f, -0.5f } },
-        { {  0.5f, -0.5f,  0.5f }, {  0.5f,  0.5f,  0.5f }, { -0.5f,  0.5f,  0.5f }, { -0.5f, -0.5f,  0.5f } },
-        { { -0.5f, -0.5f,  0.5f }, { -0.5f,  0.5f,  0.5f }, { -0.5f,  0.5f, -0.5f }, { -0.5f, -0.5f, -0.5f } },
-        { {  0.5f, -0.5f, -0.5f }, {  0.5f,  0.5f, -0.5f }, {  0.5f,  0.5f,  0.5f }, {  0.5f, -0.5f,  0.5f } },
-        { { -0.5f,  0.5f, -0.5f }, { -0.5f,  0.5f,  0.5f }, {  0.5f,  0.5f,  0.5f }, {  0.5f,  0.5f, -0.5f } },
-        { { -0.5f, -0.5f,  0.5f }, { -0.5f, -0.5f, -0.5f }, {  0.5f, -0.5f, -0.5f }, {  0.5f, -0.5f,  0.5f } },
-    };
-
-    const uint32_t kCubeIndices[36] = {
-         0,  1,  2,   0,  2,  3,
-         4,  5,  6,   4,  6,  7,
-         8,  9, 10,   8, 10, 11,
-        12, 13, 14,  12, 14, 15,
-        16, 17, 18,  16, 18, 19,
-        20, 21, 22,  20, 22, 23,
-    };
-
-    // 生成"基础色被整体染色"的立方体顶点。
-    //
-    // 【为什么把颜色烘进顶点缓冲，而不是走常量缓冲】
-    // 常量缓冲的结构体必须与 HLSL 侧逐字节一致，加一个颜色字段就要
-    // 同时改 common.hlsli。而每个物体本来就需要独立的顶点数据
-    // （16 个立方体 = 18KB，可忽略），所以烘进顶点更简单，
-    // 也让"每物体一份常量缓冲"这件事保持单一职责。
-    std::vector<Vertex> MakeTintedCube(float tint_r, float tint_g, float tint_b)
-    {
-        std::vector<Vertex> vertices;
-        vertices.reserve(24);
-        for (uint32_t face = 0; face < 6; ++face)
+        for (uint32_t corner = 0; corner < 4; ++corner)
         {
-            for (uint32_t corner = 0; corner < 4; ++corner)
-            {
-                Vertex v{ };
-                v.position[0] = kFaceCorners[face][corner][0];
-                v.position[1] = kFaceCorners[face][corner][1];
-                v.position[2] = kFaceCorners[face][corner][2];
-                v.color[0] = kCubeFaceColors[face][0] * tint_r;
-                v.color[1] = kCubeFaceColors[face][1] * tint_g;
-                v.color[2] = kCubeFaceColors[face][2] * tint_b;
-                vertices.push_back(v);
-            }
+            Vertex v{};
+            v.position[0] = kFaceCorners[face][corner][0];
+            v.position[1] = kFaceCorners[face][corner][1];
+            v.position[2] = kFaceCorners[face][corner][2];
+            v.color[0] = kCubeFaceColors[face][0] * tint_r;
+            v.color[1] = kCubeFaceColors[face][1] * tint_g;
+            v.color[2] = kCubeFaceColors[face][2] * tint_b;
+            vertices.push_back(v);
         }
-        return vertices;
+    }
+    return vertices;
+}
+
+Daedalus::RHI::ShaderHandle LoadAndCreateShader(Daedalus::RHI::Device* device,
+                                                const char* output_dir,
+                                                const char* file_name,
+                                                Daedalus::RHI::ShaderStage stage,
+                                                const char* debug_name,
+                                                const char* entry_point)
+{
+    const std::string path = std::string(output_dir) + "/" + file_name;
+    Daedalus::Shader::LoadedBytecode loaded;
+    std::string error;
+    if (!Daedalus::Shader::LoadShaderBytecode(path.c_str(), loaded, error))
+    {
+        std::fprintf(stderr, "[scene] %s\n", error.c_str());
+        return {};
     }
 
-    Daedalus::RHI::ShaderHandle LoadAndCreateShader(Daedalus::RHI::Device* device,
-                                                 const char* output_dir,
-                                                 const char* file_name,
-                                                 Daedalus::RHI::ShaderStage stage,
-                                                 const char* debug_name,
-                                                 const char* entry_point)
+    // 按实际识别结果填三种格式，不写 DXIL/DXBC 的二选一 ——
+    // 那个二分法在加入 SPIR-V 之后会把第三种误判成 DXBC。
+    Daedalus::RHI::ShaderBytecodeFormat format = Daedalus::RHI::ShaderBytecodeFormat::DXIL;
+    switch (loaded.format)
     {
-        const std::string path = std::string(output_dir) + "/" + file_name;
-        Daedalus::Shader::LoadedBytecode loaded;
-        std::string error;
-        if (!Daedalus::Shader::LoadShaderBytecode(path.c_str(), loaded, error))
-        {
-            std::fprintf(stderr, "[scene] %s\n", error.c_str());
-            return { };
-        }
-
-        // 按实际识别结果填三种格式，不写 DXIL/DXBC 的二选一 ——
-        // 那个二分法在加入 SPIR-V 之后会把第三种误判成 DXBC。
-        Daedalus::RHI::ShaderBytecodeFormat format = Daedalus::RHI::ShaderBytecodeFormat::DXIL;
-        switch (loaded.format)
-        {
-            case Daedalus::Shader::BytecodeFormat::RawDxil:      format = Daedalus::RHI::ShaderBytecodeFormat::DXIL; break;
-            case Daedalus::Shader::BytecodeFormat::DxcContainer: format = Daedalus::RHI::ShaderBytecodeFormat::DXBC; break;
-            case Daedalus::Shader::BytecodeFormat::Spirv:        format = Daedalus::RHI::ShaderBytecodeFormat::SPIRV; break;
-            case Daedalus::Shader::BytecodeFormat::Unknown:
-                std::fprintf(stderr, "[scene] '%s' has an unrecognised format\n", path.c_str());
-                return { };
-        }
-
-        Daedalus::RHI::ShaderDesc desc;
-        desc.stage       = stage;
-        desc.format      = format;
-        desc.bytecode    = loaded.bytes.data();
-        desc.size        = loaded.bytes.size();
-        desc.entry_point = entry_point;
-        desc.debug_name  = debug_name;
-        return device->CreateShader(desc);
+        case Daedalus::Shader::BytecodeFormat::RawDxil:
+            format = Daedalus::RHI::ShaderBytecodeFormat::DXIL;
+            break;
+        case Daedalus::Shader::BytecodeFormat::DxcContainer:
+            format = Daedalus::RHI::ShaderBytecodeFormat::DXBC;
+            break;
+        case Daedalus::Shader::BytecodeFormat::Spirv:
+            format = Daedalus::RHI::ShaderBytecodeFormat::SPIRV;
+            break;
+        case Daedalus::Shader::BytecodeFormat::Unknown:
+            std::fprintf(stderr, "[scene] '%s' has an unrecognised format\n", path.c_str());
+            return {};
     }
-} // namespace
 
-int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
-             Daedalus::RHI::BackendApi api, const char* shader_extension,
-             const char* vs_entry, const char* ps_entry)
+    Daedalus::RHI::ShaderDesc desc;
+    desc.stage = stage;
+    desc.format = format;
+    desc.bytecode = loaded.bytes.data();
+    desc.size = loaded.bytes.size();
+    desc.entry_point = entry_point;
+    desc.debug_name = debug_name;
+    return device->CreateShader(desc);
+}
+}  // namespace
+
+int RunScene(const char* shader_output_dir,
+             uint32_t grid_size,
+             bool unbounded,
+             Daedalus::RHI::BackendApi api,
+             const char* shader_extension,
+             const char* vs_entry,
+             const char* ps_entry)
 {
     std::printf("=== rhi_scene: %ux%u grid ===\n", grid_size, grid_size);
 
     Daedalus::RHI::DeviceDesc device_desc;
-    device_desc.api              = api;
+    device_desc.api = api;
     device_desc.frames_in_flight = 2;
-    device_desc.debug_name       = "DaedalusScene";
+    device_desc.debug_name = "DaedalusScene";
 
     Daedalus::RHI::Device* device = Daedalus::RHI::Device::Create(device_desc);
     if (device == nullptr)
@@ -176,15 +183,15 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
 
     auto window = std::make_unique<Daedalus::GlfwWindow>();
     Daedalus::WindowCreateInfo window_info;
-    window_info.width  = static_cast<uint16_t>(kWidth);
+    window_info.width = static_cast<uint16_t>(kWidth);
     window_info.height = static_cast<uint16_t>(kHeight);
-    window_info.title  = "Daedalus - RHI scene";
+    window_info.title = "Daedalus - RHI scene";
     window->Initialize(window_info);
 
     Daedalus::RHI::SwapChainDesc swap_desc;
     swap_desc.native_window = window->GetNativeWindowHandle();
-    swap_desc.width         = kWidth;
-    swap_desc.height        = kHeight;
+    swap_desc.width = kWidth;
+    swap_desc.height = kHeight;
     const Daedalus::RHI::SwapChainHandle swap_chain = device->CreateSwapChain(swap_desc);
     if (!swap_chain.IsValid())
     {
@@ -196,41 +203,47 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
 
     // ── 深度缓冲 ─────────────────────────────────────────────────
     Daedalus::RHI::TextureDesc depth_desc;
-    depth_desc.width            = kWidth;
-    depth_desc.height           = kHeight;
-    depth_desc.format           = Daedalus::RHI::TextureFormat::D32_FLOAT;
+    depth_desc.width = kWidth;
+    depth_desc.height = kHeight;
+    depth_desc.format = Daedalus::RHI::TextureFormat::D32_FLOAT;
     depth_desc.is_depth_stencil = true;
-    depth_desc.initial_state    = Daedalus::RHI::ResourceState::DepthWrite;
-    depth_desc.debug_name       = "SceneDepth";
+    depth_desc.initial_state = Daedalus::RHI::ResourceState::DepthWrite;
+    depth_desc.debug_name = "SceneDepth";
     const Daedalus::RHI::TextureHandle depth_buffer = device->CreateTexture(depth_desc);
 
     // ── 索引缓冲（所有物体共用）───────────────────────────────────
     Daedalus::RHI::BufferDesc ib_desc;
-    ib_desc.size         = sizeof(kCubeIndices);
-    ib_desc.stride       = sizeof(uint32_t);
-    ib_desc.usage        = Daedalus::RHI::BufferUsage::Index | Daedalus::RHI::BufferUsage::CpuWritable;
+    ib_desc.size = sizeof(kCubeIndices);
+    ib_desc.stride = sizeof(uint32_t);
+    ib_desc.usage = Daedalus::RHI::BufferUsage::Index | Daedalus::RHI::BufferUsage::CpuWritable;
     ib_desc.initial_data = kCubeIndices;
-    ib_desc.debug_name   = "SceneIB";
+    ib_desc.debug_name = "SceneIB";
     const Daedalus::RHI::BufferHandle index_buffer = device->CreateBuffer(ib_desc);
 
     // ── 着色器 ───────────────────────────────────────────────────
     const std::string vs_file = std::string("cube.vert.hlsl.") + shader_extension;
     const std::string ps_file = std::string("cube.frag.hlsl.") + shader_extension;
 
-    const Daedalus::RHI::ShaderHandle vs = LoadAndCreateShader(
-        device, shader_output_dir, vs_file.c_str(),
-        Daedalus::RHI::ShaderStage::Vertex, "SceneVS", vs_entry);
-    const Daedalus::RHI::ShaderHandle ps = LoadAndCreateShader(
-        device, shader_output_dir, ps_file.c_str(),
-        Daedalus::RHI::ShaderStage::Pixel, "ScenePS", ps_entry);
+    const Daedalus::RHI::ShaderHandle vs = LoadAndCreateShader(device,
+                                                               shader_output_dir,
+                                                               vs_file.c_str(),
+                                                               Daedalus::RHI::ShaderStage::Vertex,
+                                                               "SceneVS",
+                                                               vs_entry);
+    const Daedalus::RHI::ShaderHandle ps = LoadAndCreateShader(device,
+                                                               shader_output_dir,
+                                                               ps_file.c_str(),
+                                                               Daedalus::RHI::ShaderStage::Pixel,
+                                                               "ScenePS",
+                                                               ps_entry);
 
     // ── 绑定布局：set 0 / binding 0 = 每物体常量缓冲 ────────────────
     Daedalus::RHI::PipelineLayoutDesc layout_desc;
     Daedalus::RHI::BindingSetDesc object_set;
     object_set.set = Daedalus::RHI::BindingSetSlot::kFrame;
     Daedalus::RHI::BindingDesc object_cb;
-    object_cb.binding    = 0;
-    object_cb.type       = Daedalus::RHI::BindingType::UniformBuffer;
+    object_cb.binding = 0;
+    object_cb.type = Daedalus::RHI::BindingType::UniformBuffer;
     object_cb.visibility = Daedalus::RHI::ShaderVisibility::Vertex;
     object_set.bindings.push_back(object_cb);
     layout_desc.sets.push_back(object_set);
@@ -239,30 +252,35 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
 
     // ── PSO ──────────────────────────────────────────────────────
     Daedalus::RHI::RenderPipelineDesc pso_desc;
-    pso_desc.layout           = layout;
-    pso_desc.vs               = vs;
-    pso_desc.ps               = ps;
+    pso_desc.layout = layout;
+    pso_desc.vs = vs;
+    pso_desc.ps = ps;
     pso_desc.color_formats[0] = Daedalus::RHI::TextureFormat::B8G8R8A8_UNORM;
-    pso_desc.color_count      = 1;
-    pso_desc.depth_format     = Daedalus::RHI::TextureFormat::D32_FLOAT;
-    pso_desc.vertex_layout.stride = kVertexStride;
-    {
-        Daedalus::RHI::VertexAttribute pos;
-        pos.location = 0; pos.offset = offsetof(Vertex, position);
-        pos.format = Daedalus::RHI::TextureFormat::R32G32B32_FLOAT; pos.semantic = "POSITION";
-        Daedalus::RHI::VertexAttribute col;
-        // 1 而不是 0 —— 见 cube_probe.cpp 里那段说明：
-        // D3D12 忽略 location（用 semantic + semantic_index），
-        // 而 Vulkan 只有 location，重复会让 PSO 创建失败。
-        col.location = 1; col.offset = offsetof(Vertex, color);
-        col.format = Daedalus::RHI::TextureFormat::R32G32B32_FLOAT; col.semantic = "COLOR";
-        pso_desc.vertex_layout.attributes.push_back(pos);
-        pso_desc.vertex_layout.attributes.push_back(col);
-    }
-    pso_desc.raster        = Daedalus::RHI::RasterStateDefault();
+    pso_desc.color_count = 1;
+    pso_desc.depth_format = Daedalus::RHI::TextureFormat::D32_FLOAT;
+    // 【布局从 renderer 层取 —— 本文件不再手写一份】
+    //
+    // 改之前这段 location/offset/format 在本文件里是**第二份手写副本**
+    // （第一份在 cube_probe）。缺陷 15 就出在这两份副本上：
+    // 两处都把 col 的 location 写成 0，D3D12 零症状、Vulkan PSO 失败，
+    // 修的时候要两处都改。
+    //
+    // 现在两个探针用的是 `MakeStandardVertexLayout()` 的**同一份**定义，
+    // 所以"两处副本不一致"这件事在结构上不可能发生。
+    //
+    // 【注意这里没有用 MeshPool】
+    // 因为本探针的形状与 cube_probe 不同：它**一个索引缓冲配 16 个
+    // 顶点缓冲**（每个物体把自己的颜色烘进顶点里），而 Mesh 假设
+    // VB 与 IB 成对。硬套会让这里多出 15 份重复的索引数据。
+    //
+    // > **共享的应该是布局，不是缓冲。**
+    // 布局被提成独立的一份之后，两种形状都能用它 —— 这才是
+    // 这次重构真正要共享的东西。
+    pso_desc.vertex_layout = Daedalus::Renderer::MakeStandardVertexLayout();
+    pso_desc.raster = Daedalus::RHI::RasterStateDefault();
     pso_desc.depth_stencil = Daedalus::RHI::DepthStencilState::Default();
-    pso_desc.blend[0]      = Daedalus::RHI::BlendState::Opaque();
-    pso_desc.debug_name    = "ScenePSO";
+    pso_desc.blend[0] = Daedalus::RHI::BlendState::Opaque();
+    pso_desc.debug_name = "ScenePSO";
     const Daedalus::RHI::PipelineHandle pipeline = device->CreateRenderPipeline(pso_desc);
 
     // ── 物体 ─────────────────────────────────────────────────────
@@ -291,12 +309,12 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
 
     struct SceneObject
     {
-        Daedalus::RHI::BufferHandle    vertex_buffer;
-        Daedalus::RHI::BufferHandle    constant_buffers[kMaxFramesInFlight];
+        Daedalus::RHI::BufferHandle vertex_buffer;
+        Daedalus::RHI::BufferHandle constant_buffers[kMaxFramesInFlight];
         Daedalus::RHI::BindGroupHandle bind_groups[kMaxFramesInFlight];
-        float                       phase;
-        float                       layout_u;
-        float                       layout_v;
+        float phase;
+        float layout_u;
+        float layout_v;
     };
 
     const uint32_t frames_in_flight = device->GetCaps().frames_in_flight;
@@ -317,18 +335,19 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
     // 上一轮的教训：判据必须能区分"有内容"与"没有内容"。
     // 行距由后端决定 —— 见 triangle_probe 里的长注释。
     Daedalus::RHI::TextureCopy readback_region;
-    readback_region.width      = kWidth;
-    readback_region.height     = kHeight;
-    readback_region.depth      = 1;
+    readback_region.width = kWidth;
+    readback_region.height = kHeight;
+    readback_region.depth = 1;
     readback_region.dst_offset = 0;
-    readback_region.texture    = device->GetCurrentBackBuffer(swap_chain);
+    readback_region.texture = device->GetCurrentBackBuffer(swap_chain);
 
     const Daedalus::RHI::TextureCopyRequirements requirements =
         device->QueryTextureCopyRequirements(readback_region);
 
     Daedalus::RHI::BufferDesc readback_desc;
-    readback_desc.usage      = Daedalus::RHI::BufferUsage::CpuWritable | Daedalus::RHI::BufferUsage::CopyDst;
-    readback_desc.size       = requirements.total_bytes;
+    readback_desc.usage =
+        Daedalus::RHI::BufferUsage::CpuWritable | Daedalus::RHI::BufferUsage::CopyDst;
+    readback_desc.size = requirements.total_bytes;
     readback_desc.debug_name = "SceneReadback";
     const Daedalus::RHI::BufferHandle readback = device->CreateBuffer(readback_desc);
 
@@ -351,20 +370,20 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
 
         const std::vector<Vertex> vertices = MakeTintedCube(r, g, b);
 
-        SceneObject object{ };
+        SceneObject object{};
         object.phase = float(i) * 0.4f;
 
         Daedalus::RHI::BufferDesc vb;
-        vb.size         = vertices.size() * sizeof(Vertex);
-        vb.stride       = kVertexStride;
-        vb.usage        = Daedalus::RHI::BufferUsage::Vertex | Daedalus::RHI::BufferUsage::CpuWritable;
+        vb.size = vertices.size() * sizeof(Vertex);
+        vb.stride = kVertexStride;
+        vb.usage = Daedalus::RHI::BufferUsage::Vertex | Daedalus::RHI::BufferUsage::CpuWritable;
         vb.initial_data = vertices.data();
-        vb.debug_name   = "SceneVB";
+        vb.debug_name = "SceneVB";
         object.vertex_buffer = device->CreateBuffer(vb);
 
         Daedalus::RHI::BufferDesc cb;
-        cb.size       = 256;
-        cb.usage      = Daedalus::RHI::BufferUsage::Constant | Daedalus::RHI::BufferUsage::CpuWritable;
+        cb.size = 256;
+        cb.usage = Daedalus::RHI::BufferUsage::Constant | Daedalus::RHI::BufferUsage::CpuWritable;
         cb.debug_name = "ObjectCB";
         // 每个 frame slot 一份常量缓冲 + 一个 BindGroup
         bool slots_ok = true;
@@ -373,14 +392,14 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
             object.constant_buffers[slot] = device->CreateBuffer(cb);
 
             Daedalus::RHI::BindGroupDesc bg;
-            bg.layout     = layout;
-            bg.set        = Daedalus::RHI::BindingSetSlot::kFrame;
+            bg.layout = layout;
+            bg.set = Daedalus::RHI::BindingSetSlot::kFrame;
             bg.debug_name = "ObjectBindGroup";
             Daedalus::RHI::BindGroupItem item;
             item.binding = 0;
-            item.type    = Daedalus::RHI::BindingType::UniformBuffer;
-            item.buffer  = object.constant_buffers[slot];
-            item.size    = 0;
+            item.type = Daedalus::RHI::BindingType::UniformBuffer;
+            item.buffer = object.constant_buffers[slot];
+            item.size = 0;
             bg.items.push_back(item);
             object.bind_groups[slot] = device->CreateBindGroup(bg);
 
@@ -410,25 +429,27 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
 
     // 每帧更新一个物体的常量缓冲
     // 写进**当前 frame slot** 的那一份，而不是唯一的一份 —— 这就是分槽的意义。
-    const auto update_object = [&](const SceneObject& object, uint32_t slot, float time) {
-        Daedalus::RHI::Device::MappedBuffer mapped = device->MapBuffer(object.constant_buffers[slot]);
+    const auto update_object = [&](const SceneObject& object, uint32_t slot, float time)
+    {
+        Daedalus::RHI::Device::MappedBuffer mapped =
+            device->MapBuffer(object.constant_buffers[slot]);
         if (!mapped.is_valid)
         {
             return;
         }
 
         const float angle = time * 0.7f + object.phase;
-        const float bob   = 0.12f * std::sin(time * 1.5f + object.phase);
+        const float bob = 0.12f * std::sin(time * 1.5f + object.phase);
 
-        const Mat4 world = Multiply(
-            Multiply(MakeRotationY(angle, 0.28f), MakeRotationX(angle * 0.6f)),
-            MakeTranslation(object.layout_u * 1.15f,
-                            object.layout_v * 1.15f + bob,
-                            -0.35f * std::cos(time * 0.9f + object.phase)));
+        const Mat4 world =
+            Multiply(Multiply(MakeRotationY(angle, 0.28f), MakeRotationX(angle * 0.6f)),
+                     MakeTranslation(object.layout_u * 1.15f,
+                                     object.layout_v * 1.15f + bob,
+                                     -0.35f * std::cos(time * 0.9f + object.phase)));
 
-        FrameConstants constants{ };
-        constants.view      = world;
-        constants.proj      = MakePerspective(1.0f, float(kWidth) / float(kHeight), 0.1f, 100.0f);
+        FrameConstants constants{};
+        constants.view = world;
+        constants.proj = MakePerspective(1.0f, float(kWidth) / float(kHeight), 0.1f, 100.0f);
         constants.view_proj = Multiply(MakeViewFromZ(2.6f), constants.proj);
         constants.camera_position[2] = 2.6f;
         constants.time_seconds = time;
@@ -451,7 +472,7 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
     const auto start_time = std::chrono::steady_clock::now();
     uint32_t frame_index = 0;
     uint32_t frames_per_report = 60;
-    double   accumulated = 0.0;
+    double accumulated = 0.0;
     uint32_t reported = 0;
 
     std::printf("\n=== scene loop ===\n");
@@ -489,15 +510,16 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
         cmd->Begin();
 
         const Daedalus::RHI::TextureHandle back_buffer = device->GetCurrentBackBuffer(swap_chain);
-        cmd->Transition(back_buffer, Daedalus::RHI::ResourceState::Present,
+        cmd->Transition(back_buffer,
+                        Daedalus::RHI::ResourceState::Present,
                         Daedalus::RHI::ResourceState::RenderTarget);
 
         Daedalus::RHI::CommandList::RenderTargets targets;
-        targets.color[0]    = back_buffer;
+        targets.color[0] = back_buffer;
         targets.color_count = 1;
         targets.SetColorClear(0, 0.04f, 0.05f, 0.07f, 1.0f);
-        targets.depth       = depth_buffer;
-        targets.has_depth   = true;
+        targets.depth = depth_buffer;
+        targets.has_depth = true;
         targets.SetDepthClear(1.0f, 0);
         cmd->SetRenderTargets(targets);
 
@@ -507,7 +529,8 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
 
         for (const SceneObject& object : objects)
         {
-            cmd->SetBindGroup(Daedalus::RHI::BindingSetSlot::kFrame, object.bind_groups[frame_slot]);
+            cmd->SetBindGroup(Daedalus::RHI::BindingSetSlot::kFrame,
+                              object.bind_groups[frame_slot]);
             cmd->SetVertexBuffer(0, object.vertex_buffer);
             cmd->DrawIndexed(36, 0, 0);
         }
@@ -515,7 +538,8 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
         // 回读是拷贝命令，不能出现在 pass 内 —— 先结束 pass。
         cmd->EndRenderPass();
 
-        cmd->Transition(back_buffer, Daedalus::RHI::ResourceState::RenderTarget,
+        cmd->Transition(back_buffer,
+                        Daedalus::RHI::ResourceState::RenderTarget,
                         Daedalus::RHI::ResourceState::CopySrc);
         // 【这一行漏过一次】TextureCopy 是从另一个 region 拷出来的，
         // 源纹理句柄必须在拷贝**之前**填上。漏了的话
@@ -523,7 +547,8 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
         // 拷贝命令没执行，回读全零，而参数打印看起来一切正常。
         readback_region.texture = back_buffer;
         cmd->CopyTextureToBuffer(readback_region);
-        cmd->Transition(back_buffer, Daedalus::RHI::ResourceState::CopySrc,
+        cmd->Transition(back_buffer,
+                        Daedalus::RHI::ResourceState::CopySrc,
                         Daedalus::RHI::ResourceState::Present);
         cmd->End();
         device->EndFrame();
@@ -533,8 +558,8 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
         {
             reported = 0;
             accumulated = elapsed;
-            std::printf("[scene] frame %5u  %u objects  %.1f s\n",
-                        frame_index, object_count, elapsed);
+            std::printf(
+                "[scene] frame %5u  %u objects  %.1f s\n", frame_index, object_count, elapsed);
             std::fflush(stdout);
         }
 
@@ -546,9 +571,11 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
 
     const Daedalus::RHI::PipelineStats pso_stats = device->GetPipelineStats();
     std::printf("\n[scene] %u frames, %u objects\n", frame_index, object_count);
-    std::fprintf(stderr, "[scene] PSO: created=%u cache_hits=%u total_ms=%llu\n",
-                pso_stats.created_count, pso_stats.cache_hit_count,
-                static_cast<unsigned long long>(pso_stats.total_create_ms));
+    std::fprintf(stderr,
+                 "[scene] PSO: created=%u cache_hits=%u total_ms=%llu\n",
+                 pso_stats.created_count,
+                 pso_stats.cache_hit_count,
+                 static_cast<unsigned long long>(pso_stats.total_create_ms));
 
     // ── 验证：16 个物体真的画出来了吗 ──────────────────────────────
     //
@@ -568,7 +595,7 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
         uint32_t all_zero = 0;
 
         // 把色相粗略分档，用来估计"有几个不同颜色的物体可见"
-        uint32_t hue_buckets[12] = { 0 };
+        uint32_t hue_buckets[12] = {0};
 
         for (uint32_t y = 0; y < kHeight; ++y)
         {
@@ -579,18 +606,34 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
                 const uint8_t g = row[x * 4 + 1];
                 const uint8_t r = row[x * 4 + 2];
 
-                if (r == 0 && g == 0 && b == 0) { ++all_zero; continue; }
+                if (r == 0 && g == 0 && b == 0)
+                {
+                    ++all_zero;
+                    continue;
+                }
                 // 清屏色 (0.04, 0.05, 0.07) -> 约 (10, 13, 18)
-                if (r >= 5 && r <= 32 && g >= 6 && g <= 34 && b >= 12 && b <= 44) { ++clear_pixels; continue; }
-                if (r < 40 && g < 40 && b < 40) { continue; }
+                if (r >= 5 && r <= 32 && g >= 6 && g <= 34 && b >= 12 && b <= 44)
+                {
+                    ++clear_pixels;
+                    continue;
+                }
+                if (r < 40 && g < 40 && b < 40)
+                {
+                    continue;
+                }
 
                 ++geometry_pixels;
                 // 粗粒度色相分档：哪个通道最大 + 次大通道是否接近，共 12 档
                 const uint32_t max_c = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
                 const uint32_t min_c = (r < g) ? ((r < b) ? r : b) : ((g < b) ? g : b);
-                if (max_c == 0) { continue; }
-                const uint32_t bucket = ((max_c == r) ? 0u : (max_c == g) ? 4u : 8u)
-                                      + ((min_c * 3u) / (max_c + 1u));
+                if (max_c == 0)
+                {
+                    continue;
+                }
+                const uint32_t bucket = ((max_c == r)   ? 0u
+                                         : (max_c == g) ? 4u
+                                                        : 8u) +
+                                        ((min_c * 3u) / (max_c + 1u));
                 hue_buckets[bucket < 12 ? bucket : 11]++;
             }
         }
@@ -599,12 +642,21 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
         uint32_t distinct_hues = 0;
         for (uint32_t count : hue_buckets)
         {
-            if (count > 200) { ++distinct_hues; }
+            if (count > 200)
+            {
+                ++distinct_hues;
+            }
         }
 
-        std::fprintf(stderr,
-                     "[scene] readback: geometry=%u clear=%u all_zero=%u distinct_hues=%u (of %ux%u)\n",
-                     geometry_pixels, clear_pixels, all_zero, distinct_hues, kWidth, kHeight);
+        std::fprintf(
+            stderr,
+            "[scene] readback: geometry=%u clear=%u all_zero=%u distinct_hues=%u (of %ux%u)\n",
+            geometry_pixels,
+            clear_pixels,
+            all_zero,
+            distinct_hues,
+            kWidth,
+            kHeight);
 
         // 【这几个数字不能用来做跨后端逐像素比较 —— 说清楚为什么】
         //
@@ -640,9 +692,9 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
         const bool has_geometry = (geometry_pixels > 20000);
         const bool many_colors = (distinct_hues >= 4);
 
-        Probe::Step("scene", not_blank,     "readback is not blank");
-        Probe::Step("scene", has_geometry,  "scene geometry covers pixels");
-        Probe::Step("scene", many_colors,   "multiple differently-coloured objects visible");
+        Probe::Step("scene", not_blank, "readback is not blank");
+        Probe::Step("scene", has_geometry, "scene geometry covers pixels");
+        Probe::Step("scene", many_colors, "multiple differently-coloured objects visible");
         scene_ok = not_blank && has_geometry && many_colors;
     }
     else
@@ -657,8 +709,8 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
         // 缓冲区内容会整个丢掉。
         // 症状很隐蔽：**测试通过了，但结论没打印出来**，验收脚本把它
         // 误判成失败。排查时还以为场景坏了，其实只是输出丢了。
-        std::fprintf(stderr, "[scene] OK: %u objects, per-object VB + CB + BindGroup\n",
-                     object_count);
+        std::fprintf(
+            stderr, "[scene] OK: %u objects, per-object VB + CB + BindGroup\n", object_count);
     }
     else
     {
@@ -671,4 +723,4 @@ int RunScene(const char* shader_output_dir, uint32_t grid_size, bool unbounded,
     return scene_ok ? 0 : 1;
 }
 
-} // namespace Daedalus::Render
+}  // namespace Daedalus::Render

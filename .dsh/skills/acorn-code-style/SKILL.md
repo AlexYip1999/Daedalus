@@ -156,11 +156,74 @@ whenToUse: 在 Daedalus/Daedalus 仓库里新增或修改 C++、CMake、PowerShe
 
 ## 4. 代码格式
 
-- **4 空格缩进**，不用 tab。
-- **默认成员初始化用 `{}`**：`uint32_t count { 0 };`、`bool is_valid { false };`
-  （实测 `{}` 193 处 vs `= 值` 512 处；`=` 多是因为局部变量与函数默认参数，
-  成员声明一律用 `{}`）。
-- **Allman 大括号**：函数与类的大括号另起一行。
+**这一节的权威来源是仓库根目录的 `.clang-format`，不是本文档。**
+下面的文字是它的说明与理由；两者冲突时以 `.clang-format` 为准
+（因为它能被工具执行，而文字不能）。
+
+```powershell
+# 就地格式化（需要 clang-format，VS2022 自带）
+& "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin\clang-format.exe" -i <files>
+
+# 只检查不改（有差异则退出码非 0）
+& "...\clang-format.exe" --dry-run --Werror <files>
+```
+
+### 4.1 大括号一律另起一行 —— 包括 lambda
+
+```cpp
+void DoThing()          // 函数
+{
+    if (ready)          // 控制语句
+    {
+        submit([&]       // lambda 的 { 也另起一行
+        {
+            draw();
+        });
+    }
+}
+```
+
+**唯一的例外是空体** `void Clear() {}` —— 空花括号里没有内容，
+拆成两行只是噪音（`.clang-format` 里的 `SplitEmptyFunction: false`）。
+
+**短语句也不允许挤在一行**：`if (x) { return; }` 违反这条规则，
+因为它的大括号没有换行。留一个例外，规则就变成"大多数情况下换行"，
+而那与"换行"是两条不同的规则。
+
+**但 `case` 标签不受影响**：`case Filter::Linear: return VK_FILTER_LINEAR;`
+里没有大括号。那正是翻译表能一眼核对完的原因 —— 把它拆成两行，
+表格就变成流水账了。
+
+### 4.2 格式化**只准挪空白**
+
+这是验收任何格式化配置的不变量：
+
+> **格式化前后，把文件里的空白与续行反斜杠全部去掉，剩下的文本必须逐字符相同。**
+
+一旦不相等，说明工具改的不只是格式。实测就是这么抓到
+`FixNamespaceComments: true`（LLVM 默认）在每个 `}` 后补
+`// namespace Daedalus` —— 22 个文件因此各多了 19 个非空白字符。
+`.clang-format` 里已经把它、`SortUsingDeclarations`、`ReflowComments`
+一起关掉了：它们都是好习惯，但都不属于"格式"。
+
+### 4.3 两个已知的、无法避免的偏差
+
+| 现象 | 原因 |
+|---|---|
+| `{ }` → `{}`（317 处） | **clang-format 没有保留空花括号内空格的选项**（没有 `SpaceInEmptyBraces` 这个键，实测报 unknown key）。想保留就只能弃用 clang-format 改写检查脚本 |
+| 多行的 `#define` 被拆开并补上 `\` | 合法且必要（续行符），但它确实增加了非空白字符 —— 上面那条不变量因此要额外去掉 `\` 再比 |
+
+### 4.4 其余约定
+
+- **4 空格缩进**，不用 tab；列宽 100。
+- **默认成员初始化紧贴**：`uint32_t count{0};`、`bool is_valid{false};`
+  （格式化之前仓库里写的是 `{ 0 }`，clang-format 会把空格去掉）。
+- **指针/引用靠左**：`const char* name`、`VkBuffer& out`（实测 323 : 0）。
+- **连续赋值/声明不做列对齐**。对齐会让"改一个名字"变成"改一整段"的
+  diff，review 就再也看不出哪一行真的变了。
+- **include 不排序**（`SortIncludes: Never`）。include 顺序有时是语义的
+  （谁依赖谁、谁先声明前置宏），排序器只看字符串。
+  例：`d3d12_device.hpp` 的每条 include 都有注释说明它为什么在那个位置。
 - 参数列表过长时**按语义换行**，不按列对齐：
   ```cpp
   const HRESULT hr = m_device->CreateCommittedResource(
@@ -169,6 +232,13 @@ whenToUse: 在 Daedalus/Daedalus 仓库里新增或修改 C++、CMake、PowerShe
   ```
 - `switch` 覆盖枚举时**每个值都列出来**，不写 `default:` ——
   这样新增枚举值会得到编译警告而不是静默走 default。
+
+### 4.5 还没有自动强制
+
+`.clang-format` 本身**不会**在构建时拦截未格式化的代码。
+目前靠手动跑 `clang-format -i`。要变成强制的，需要像
+`engine/cmake/check_rhi_boundary.ps1` 那样加一个构建期检查目标 ——
+那是一个独立的取舍（多一个构建步骤 vs 规则靠自觉），还没有做。
 
 ## 5. 诊断输出
 

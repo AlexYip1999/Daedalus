@@ -38,32 +38,41 @@
 // 它们用了 D3D12 类型，所以刻意不放在 rhi/ 公共层里。
 namespace Daedalus::Shader
 {
-    int RunShaderProbe(const char* shader_output_dir);          // function/shader/
+int RunShaderProbe(const char* shader_output_dir);  // function/shader/
 }
 
 namespace Daedalus::Render
 {
-    int RunSwapChainProbe(uint32_t frames_to_render,
-                          Daedalus::RHI::BackendApi api);                // function/render/probe/
-    int RunTriangleProbe(const char* shader_output_dir, uint32_t frames,
-                         Daedalus::RHI::BackendApi api,
-                         const char* shader_extension,
-                         const char* vs_entry, const char* ps_entry);      // function/render/probe/
-    int RunCubeProbe(const char* shader_output_dir, uint32_t frames,
+int RunSwapChainProbe(uint32_t frames_to_render,
+                      Daedalus::RHI::BackendApi api);  // function/render/probe/
+int RunTriangleProbe(const char* shader_output_dir,
+                     uint32_t frames,
                      Daedalus::RHI::BackendApi api,
                      const char* shader_extension,
-                     const char* vs_entry, const char* ps_entry);          // function/render/probe/
-    int RunScene(const char* shader_output_dir, uint32_t grid, bool unbounded,
+                     const char* vs_entry,
+                     const char* ps_entry);  // function/render/probe/
+int RunCubeProbe(const char* shader_output_dir,
+                 uint32_t frames,
                  Daedalus::RHI::BackendApi api,
                  const char* shader_extension,
-                 const char* vs_entry, const char* ps_entry);          // probe/scene.cpp
-    int RunContractTest();                                        // probe/contract_test.cpp
-    int RunRenderPassProbe();                                     // probe/render_pass_probe.cpp
-    int RunTextureProbe(const char* shader_output_dir, uint32_t frames,
-                        Daedalus::RHI::BackendApi api,
-                        const char* shader_extension,
-                        const char* vs_entry, const char* ps_entry);      // probe/texture_probe.cpp
-    int RunBackendProbe();                                        // probe/backend_probe.cpp
+                 const char* vs_entry,
+                 const char* ps_entry);  // function/render/probe/
+int RunScene(const char* shader_output_dir,
+             uint32_t grid,
+             bool unbounded,
+             Daedalus::RHI::BackendApi api,
+             const char* shader_extension,
+             const char* vs_entry,
+             const char* ps_entry);  // probe/scene.cpp
+int RunContractTest();  // probe/contract_test.cpp
+int RunRenderPassProbe(Daedalus::RHI::BackendApi api);  // probe/render_pass_probe.cpp
+int RunTextureProbe(const char* shader_output_dir,
+                    uint32_t frames,
+                    Daedalus::RHI::BackendApi api,
+                    const char* shader_extension,
+                    const char* vs_entry,
+                    const char* ps_entry);  // probe/texture_probe.cpp
+int RunBackendProbe();  // probe/backend_probe.cpp
 }
 
 namespace
@@ -80,9 +89,9 @@ std::unique_ptr<Daedalus::WindowSystem> MakeProbeWindow(uint32_t width, uint32_t
     auto window = std::make_unique<Daedalus::GlfwWindow>();
 
     Daedalus::WindowCreateInfo info;
-    info.width  = static_cast<uint16_t>(width);
+    info.width = static_cast<uint16_t>(width);
     info.height = static_cast<uint16_t>(height);
-    info.title  = "Daedalus RHI Probe";
+    info.title = "Daedalus RHI Probe";
     window->Initialize(info);
 
     return window;
@@ -106,11 +115,11 @@ int RunMilestoneCheck()
     PrintHeader("creating D3D12 device");
 
     Daedalus::RHI::DeviceDesc desc;
-    desc.api               = Daedalus::RHI::BackendApi::D3D12;
+    desc.api = Daedalus::RHI::BackendApi::D3D12;
     desc.enable_validation = true;
-    desc.frames_in_flight  = 2;
-    desc.adapter_index     = 0;   // 0 = 自动挑选（跳过软件/虚拟适配器，取显存最大者）
-    desc.debug_name        = "DaedalusProbe";
+    desc.frames_in_flight = 2;
+    desc.adapter_index = 0;  // 0 = 自动挑选（跳过软件/虚拟适配器，取显存最大者）
+    desc.debug_name = "DaedalusProbe";
 
     Daedalus::RHI::Device* device = Daedalus::RHI::Device::Create(desc);
     if (device == nullptr)
@@ -213,10 +222,10 @@ int RunSelfTest()
     PrintHeader("self test: command list misuse detection");
 
     Daedalus::RHI::DeviceDesc desc;
-    desc.api              = Daedalus::RHI::BackendApi::D3D12;
+    desc.api = Daedalus::RHI::BackendApi::D3D12;
     desc.frames_in_flight = 2;
-    desc.adapter_index    = 0;
-    desc.debug_name       = "DaedalusSelfTest";
+    desc.adapter_index = 0;
+    desc.debug_name = "DaedalusSelfTest";
 
     Daedalus::RHI::Device* device = Daedalus::RHI::Device::Create(desc);
     if (device == nullptr)
@@ -296,25 +305,25 @@ int RunSelfTest()
     return 0;
 }
 
-} // namespace
+}  // namespace
 
 int main(int argc, char* argv[])
 {
-    bool self_test       = false;
-    bool shader_probe    = false;
+    bool self_test = false;
+    bool shader_probe = false;
     bool swapchain_probe = false;
-    bool triangle_probe  = false;
-    bool cube_probe      = false;
-    bool scene_mode      = false;
-    bool contract_mode   = false;
+    bool triangle_probe = false;
+    bool cube_probe = false;
+    bool scene_mode = false;
+    bool contract_mode = false;
     bool render_pass_probe = false;
-    bool texture_probe   = false;
-    bool backend_probe   = false;
+    bool texture_probe = false;
+    bool backend_probe = false;
 
     // 探针用哪个后端。默认 D3D12 —— 它是主线，而**默认值必须是
     // "当前该通过的东西"**（这条纪律在 swapchain 探针的注释里写过）。
     Daedalus::RHI::BackendApi probe_backend = Daedalus::RHI::BackendApi::D3D12;
-    uint32_t scene_grid  = 4;
+    uint32_t scene_grid = 4;
     for (int i = 1; i < argc; ++i)
     {
         if (std::strcmp(argv[i], "--selftest") == 0)
@@ -371,7 +380,8 @@ int main(int argc, char* argv[])
                 }
                 else
                 {
-                    std::fprintf(stderr, "[probe] unknown backend: %s (expected d3d12 or vulkan)\n", name);
+                    std::fprintf(
+                        stderr, "[probe] unknown backend: %s (expected d3d12 or vulkan)\n", name);
                     return 2;
                 }
             }
@@ -397,18 +407,19 @@ int main(int argc, char* argv[])
         }
         else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
         {
-            std::printf("usage: rhi_probe [--selftest] [--shader-probe] [--swapchain-probe] [--help]\n"
-                        "\n"
-                        "  (no args)          run the M1 milestone check + shader probe\n"
-                        "  --selftest         deliberately trigger command-list misuse, report on stderr\n"
-                        "  --shader-probe     verify the HLSL -> DXIL pipeline and that the driver\n"
-                        "                     accepts the resulting (UNSIGNED) bytecode\n"
-                        "  --cube-probe       M4: vertex+index+constant buffer+bind group\n"
-                        "  --render-pass-probe  load/store semantics and render-pass constraints\n"
-                        "  --scene [grid]      render a grid of cubes and report stats\n"
-                        "  --contract         abstract-interface checks (no GPU needed)\n"
-                        "  --swapchain-probe  M2 check on a HIDDEN window: create swapchain ->\n"
-                        "                     transition -> clear -> present -> resize -> destroy\n");
+            std::printf(
+                "usage: rhi_probe [--selftest] [--shader-probe] [--swapchain-probe] [--help]\n"
+                "\n"
+                "  (no args)          run the M1 milestone check + shader probe\n"
+                "  --selftest         deliberately trigger command-list misuse, report on stderr\n"
+                "  --shader-probe     verify the HLSL -> DXIL pipeline and that the driver\n"
+                "                     accepts the resulting (UNSIGNED) bytecode\n"
+                "  --cube-probe       M4: vertex+index+constant buffer+bind group\n"
+                "  --render-pass-probe  load/store semantics and render-pass constraints\n"
+                "  --scene [grid]      render a grid of cubes and report stats\n"
+                "  --contract         abstract-interface checks (no GPU needed)\n"
+                "  --swapchain-probe  M2 check on a HIDDEN window: create swapchain ->\n"
+                "                     transition -> clear -> present -> resize -> destroy\n");
             return 0;
         }
         else
@@ -422,7 +433,7 @@ int main(int argc, char* argv[])
     Daedalus::RHI::InitializeRHI();
 
 #ifndef Daedalus_SHADER_OUTPUT_DIR
-    #define Daedalus_SHADER_OUTPUT_DIR "shader"
+#define Daedalus_SHADER_OUTPUT_DIR "shader"
 #endif
 
     // ── ② `--backend` 不能被静默忽略 ──────────────────────────────
@@ -447,19 +458,30 @@ int main(int argc, char* argv[])
     //
     // 【判据用"这个探针收不收 BackendApi 参数"而不是别的】
     // 因为那正是"它能不能跑 Vulkan"的唯一事实来源。
+    // 【白名单现在是空的 —— 每个"渲染类"探针都收 BackendApi 了】
+    //
+    // 这一节在这里保留着，而不是删掉：它的价值不在于当前拦住了谁，
+    // 而在于**下一个新探针作者会看到它**。删掉之后，"新探针必须
+    // 显式声明支持 --backend"这条规矩就没有地方写了 ——
+    // 而那时候加回来的成本是把同一个错误再犯一次。
+    //
+    // > 一段暂时不生效的检查，只要它承载的规矩还成立，就该留着；
+    // > 判断标准是"删掉它，下一个人还会不会知道这件事"。
     if (probe_backend == Daedalus::RHI::BackendApi::Vulkan)
     {
+        // shader-probe 走的是**裸 D3D12**（它验证 DXIL 管线本身），
+        // 与后端无关，所以在下面的分派里不走这条路。
         const bool backend_aware = triangle_probe || swapchain_probe || backend_probe ||
-                                   cube_probe || texture_probe || scene_mode;
-        const bool probe_selected = render_pass_probe;
+                                   cube_probe || texture_probe || scene_mode || render_pass_probe;
+        const bool probe_selected = false;  // 暂时没有 D3D12 专属的渲染类探针
         if (probe_selected && !backend_aware)
         {
             std::fprintf(stderr,
                          "[probe] FATAL: this probe is D3D12-only and would silently ignore "
                          "--backend vulkan, reporting a Vulkan pass that never happened.\n"
                          "        Probes that DO accept --backend: --triangle-probe, "
-                         "--cube-probe, --texture-probe, --scene, --swapchain-probe, "
-                         "--backend-probe\n");
+                         "--cube-probe, --texture-probe, --scene, --render-pass-probe, "
+                         "--swapchain-probe, --backend-probe\n");
             return 2;
         }
     }
@@ -477,8 +499,13 @@ int main(int argc, char* argv[])
 
     if (render_pass_probe)
     {
-        // render pass 语义：load/store 是否真的生效、pass 约束是否真的被拦。
-        return Daedalus::Render::RunRenderPassProbe();
+        // render pass 语义：load/store 是否真的生效、pass 约束是否真的被拦，
+        // 以及 pass 外的独立清屏是否真的清了。
+        //
+        // 【它此前是最后一个 D3D12 专属探针，本轮上了双后端】
+        // 而它是最该上的一个：全程不用着色器，验的是**抽象层的性质**
+        // （load/store 语义、pass 边界约束），不是某个后端的性质。
+        return Daedalus::Render::RunRenderPassProbe(probe_backend);
     }
 
     if (texture_probe)
@@ -490,12 +517,13 @@ int main(int argc, char* argv[])
         // BindGroup 里 SampledTexture/Sampler 的组合，也就是
         // set = 2（每材质）那组绑定的全部内容。
         const bool use_vulkan = (probe_backend == Daedalus::RHI::BackendApi::Vulkan);
-        return Daedalus::Render::RunTextureProbe(
-            use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR : Daedalus_SHADER_OUTPUT_DIR,
-            1, probe_backend,
-            use_vulkan ? "spv" : "dxil",
-            use_vulkan ? "VSMain" : "main",
-            use_vulkan ? "PSMain" : "main");
+        return Daedalus::Render::RunTextureProbe(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
+                                                            : Daedalus_SHADER_OUTPUT_DIR,
+                                                 1,
+                                                 probe_backend,
+                                                 use_vulkan ? "spv" : "dxil",
+                                                 use_vulkan ? "VSMain" : "main",
+                                                 use_vulkan ? "PSMain" : "main");
     }
 
     if (backend_probe)
@@ -509,12 +537,14 @@ int main(int argc, char* argv[])
     {
         // 人看的：多物体场景，真实负载。
         const bool use_vulkan = (probe_backend == Daedalus::RHI::BackendApi::Vulkan);
-        return Daedalus::Render::RunScene(
-            use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR : Daedalus_SHADER_OUTPUT_DIR,
-            scene_grid, false, probe_backend,
-            use_vulkan ? "spv" : "dxil",
-            use_vulkan ? "VSMain" : "main",
-            use_vulkan ? "PSMain" : "main");
+        return Daedalus::Render::RunScene(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
+                                                     : Daedalus_SHADER_OUTPUT_DIR,
+                                          scene_grid,
+                                          false,
+                                          probe_backend,
+                                          use_vulkan ? "spv" : "dxil",
+                                          use_vulkan ? "VSMain" : "main",
+                                          use_vulkan ? "PSMain" : "main");
     }
 
     if (cube_probe)
@@ -530,12 +560,13 @@ int main(int argc, char* argv[])
         // 所以那边**必须**传 VSMain/PSMain —— 传 CubeVS 会报
         // VUID-VkPipelineShaderStageCreateInfo-pName-00707。
         const bool use_vulkan = (probe_backend == Daedalus::RHI::BackendApi::Vulkan);
-        return Daedalus::Render::RunCubeProbe(
-            use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR : Daedalus_SHADER_OUTPUT_DIR,
-            8, probe_backend,
-            use_vulkan ? "spv" : "dxil",
-            use_vulkan ? "VSMain" : "main",
-            use_vulkan ? "PSMain" : "main");
+        return Daedalus::Render::RunCubeProbe(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
+                                                         : Daedalus_SHADER_OUTPUT_DIR,
+                                              8,
+                                              probe_backend,
+                                              use_vulkan ? "spv" : "dxil",
+                                              use_vulkan ? "VSMain" : "main",
+                                              use_vulkan ? "PSMain" : "main");
     }
 
     if (triangle_probe)
@@ -552,12 +583,13 @@ int main(int argc, char* argv[])
         // 三项都放在参数里而不是在探针体里写 if —— 见 triangle_probe
         // 函数头的说明："只换一个参数"这个手法要求探针体里没有后端判断。
         const bool use_vulkan = (probe_backend == Daedalus::RHI::BackendApi::Vulkan);
-        return Daedalus::Render::RunTriangleProbe(
-            use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR : Daedalus_SHADER_OUTPUT_DIR,
-            8, probe_backend,
-            use_vulkan ? "spv" : "dxil",
-            use_vulkan ? "VSMain" : "main",
-            use_vulkan ? "PSMain" : "main");
+        return Daedalus::Render::RunTriangleProbe(use_vulkan ? Daedalus_SPIRV_OUTPUT_DIR
+                                                             : Daedalus_SHADER_OUTPUT_DIR,
+                                                  8,
+                                                  probe_backend,
+                                                  use_vulkan ? "spv" : "dxil",
+                                                  use_vulkan ? "VSMain" : "main",
+                                                  use_vulkan ? "PSMain" : "main");
     }
 
     if (swapchain_probe)

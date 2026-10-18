@@ -42,8 +42,8 @@ enum class BytecodeFormat
 struct LoadedBytecode
 {
     std::vector<uint8_t> bytes;
-    BytecodeFormat       format { BytecodeFormat::Unknown };
-    uint32_t             container_size { 0 };
+    BytecodeFormat format{BytecodeFormat::Unknown};
+    uint32_t container_size{0};
 };
 
 // 读文件并识别容器格式。失败时 error 非空。
@@ -54,4 +54,4 @@ bool LoadShaderBytecode(const char* path, LoadedBytecode& out, std::string& erro
 // 前者是文件格式问题，后者是 RHI 问题。
 const char* FormatName(BytecodeFormat format);
 
-} // namespace Daedalus::Shader
+}  // namespace Daedalus::Shader

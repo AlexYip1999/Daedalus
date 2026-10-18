@@ -20,11 +20,10 @@ namespace Daedalus::RHI
 D3D12CommandList::D3D12CommandList(D3D12Device* device,
                                    ID3D12GraphicsCommandList* list,
                                    std::shared_ptr<D3D12CommandListState> state)
-    : m_device(device)
-    , m_list(list)
-    , m_state(std::move(state))
-{
-}
+    : m_device(device),
+      m_list(list),
+      m_state(std::move(state))
+{}
 
 D3D12CommandList::~D3D12CommandList() = default;
 
@@ -39,30 +38,36 @@ bool D3D12CommandList::IsRecording() const
 // ─────────────────────────────────────────────────────────────────────
 namespace
 {
-    void NotImplemented(const char* where, const char* what)
+void NotImplemented(const char* where, const char* what)
+{
+    static uint32_t s_reported = 0;
+    if (s_reported < 32)  // 避免每帧刷屏，但保证前几次一定看得见
     {
-        static uint32_t s_reported = 0;
-        if (s_reported < 32)   // 避免每帧刷屏，但保证前几次一定看得见
-        {
-            std::fprintf(stderr, "[RHI][D3D12] %s: NOT IMPLEMENTED yet: %s\n", where, what);
-            ++s_reported;
-        }
-    }
-
-    // 带文件/行号的错误报告。
-    //
-    // 为什么值得多写一个宏：命令列表的误用（Begin 两次、End 没配对、
-    // 帧内漏调 End）在大型渲染代码里是高频问题，而这类错误的表现往往
-    // 只是「画面不对」，不会崩溃。让报错直接指出调用点，是把
-    // 「现象」变成「位置」的最低成本手段。
-    void ReportMisuse(const char* where, const char* what)
-    {
-        std::fprintf(stderr, "[RHI][D3D12] %s: MISUSE: %s\n", where, what);
+        std::fprintf(stderr, "[RHI][D3D12] %s: NOT IMPLEMENTED yet: %s\n", where, what);
+        ++s_reported;
     }
 }
 
-#define Daedalus_CMD_WHERE() ([] { static char s[160]; \
-        std::snprintf(s, sizeof(s), "%s(%d)", __FILE__, __LINE__); return s; }())
+// 带文件/行号的错误报告。
+//
+// 为什么值得多写一个宏：命令列表的误用（Begin 两次、End 没配对、
+// 帧内漏调 End）在大型渲染代码里是高频问题，而这类错误的表现往往
+// 只是「画面不对」，不会崩溃。让报错直接指出调用点，是把
+// 「现象」变成「位置」的最低成本手段。
+void ReportMisuse(const char* where, const char* what)
+{
+    std::fprintf(stderr, "[RHI][D3D12] %s: MISUSE: %s\n", where, what);
+}
+}
+
+#define Daedalus_CMD_WHERE()                                           \
+    (                                                                  \
+        []                                                             \
+        {                                                              \
+            static char s[160];                                        \
+            std::snprintf(s, sizeof(s), "%s(%d)", __FILE__, __LINE__); \
+            return s;                                                  \
+        }())
 
 // ─────────────────────────────────────────────────────────────────────
 // 录制边界
@@ -86,7 +91,7 @@ void D3D12CommandList::Begin()
     {
         ReportMisuse(Daedalus_CMD_WHERE(), "Begin() called twice without End()");
     }
-    m_state->is_open       = true;
+    m_state->is_open = true;
     m_state->any_recording = true;
 
     // ── 把描述符堆设进命令列表 ───────────────────────────────────
@@ -102,19 +107,19 @@ void D3D12CommandList::Begin()
     //
     // 【每帧都要设一次】堆的绑定是命令列表状态，而我们的命令列表
     // 每帧重新创建，所以必须每次 Begin 都设。
-    ID3D12DescriptorHeap* heaps[] = { m_device->GetDescriptorAllocator().GetCbvSrvUavHeap() };
+    ID3D12DescriptorHeap* heaps[] = {m_device->GetDescriptorAllocator().GetCbvSrvUavHeap()};
     m_list->SetDescriptorHeaps(1, heaps);
     m_push_constant_index = 0xFFFFFFFFu;
-    m_current_layout = { };
+    m_current_layout = {};
     m_draw_call_count = 0;
 
     // pass 记账必须跟着命令列表一起归零。
     // 命令列表是每帧新建的，但 D3D12CommandList 包装对象会跨帧复用，
     // 所以不重置的话，上一帧遗留的 m_in_pass=true 会让这一帧第一次
     // ClearRenderTarget 被误判为"在 pass 内调用"。
-    m_in_pass          = false;
+    m_in_pass = false;
     m_pass_color_count = 0;
-    m_pass_has_depth   = false;
+    m_pass_has_depth = false;
 }
 
 void D3D12CommandList::End()
@@ -148,8 +153,10 @@ void D3D12CommandList::End()
     const HRESULT hr = m_list->Close();
     if (FAILED(hr))
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: ID3D12GraphicsCommandList::Close failed (hr=0x%08lX)\n",
-                     Daedalus_CMD_WHERE(), static_cast<unsigned long>(hr));
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: ID3D12GraphicsCommandList::Close failed (hr=0x%08lX)\n",
+                     Daedalus_CMD_WHERE(),
+                     static_cast<unsigned long>(hr));
     }
     m_state->is_open = false;
 }
@@ -174,7 +181,8 @@ void D3D12CommandList::Transition(TextureHandle texture, ResourceState before, R
     ID3D12Resource* resource = m_device->ResolveResource(texture);
     if (resource == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: Transition on an invalid texture handle\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: Transition on an invalid texture handle\n",
                      Daedalus_CMD_WHERE());
         return;
     }
@@ -213,21 +221,23 @@ void D3D12CommandList::Transition(TextureHandle texture, ResourceState before, R
                          "[RHI][D3D12] %s: transition REJECTED -- caller says before=%s, "
                          "but the resource is actually in %s. No barrier was emitted. "
                          "Query Device::GetTextureInfo(current_state) to check.\n",
-                         Daedalus_CMD_WHERE(), ToString(before), ToString(tracked));
+                         Daedalus_CMD_WHERE(),
+                         ToString(before),
+                         ToString(tracked));
             return;
         }
     }
 
     if (before != after)
     {
-        D3D12_RESOURCE_BARRIER barrier{ };
-        barrier.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        barrier.Flags                  = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        barrier.Transition.pResource   = resource;
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+        barrier.Transition.pResource = resource;
         // 整资源粒度。子资源屏障（mip / array slice）留到有 mipmap 链之后再引入。
         barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         barrier.Transition.StateBefore = ToD3D12ResourceState(before);
-        barrier.Transition.StateAfter  = ToD3D12ResourceState(after);
+        barrier.Transition.StateAfter = ToD3D12ResourceState(after);
         m_list->ResourceBarrier(1, &barrier);
     }
 
@@ -239,7 +249,8 @@ void D3D12CommandList::Transition(BufferHandle buffer, ResourceState before, Res
     ID3D12Resource* resource = m_device->ResolveResource(buffer);
     if (resource == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: Transition on an invalid buffer handle\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: Transition on an invalid buffer handle\n",
                      Daedalus_CMD_WHERE());
         return;
     }
@@ -252,13 +263,25 @@ void D3D12CommandList::Transition(BufferHandle buffer, ResourceState before, Res
     // 两条路径的校验强度才一致 —— "对一个后端做了校验、另一个没做"
     // 这类不一致本身就是缺陷。
     ResourceState tracked = ResourceState::Undefined;
+    if (m_device->GetTrackedBufferState(buffer, tracked))
+    {
+        // 【缓冲与纹理用同一组计数】
+        // 从前只有纹理计 —— 理由是缓冲转换还是 NotImplemented，
+        // 计进来会让 total 混入不做校验的那一半。现在两边都实现了，
+        // 缓冲也必须计，否则"两个后端都校验缓冲"没有观测手段
+        // （见 descriptors.hpp 里 TransitionStats 的说明）。
+        ++m_device->m_transition_stats.total;
+    }
     if (m_device->GetTrackedBufferState(buffer, tracked) && tracked != before)
     {
+        ++m_device->m_transition_stats.mismatched_before;
         std::fprintf(stderr,
                      "[RHI][D3D12] %s: buffer transition REJECTED -- caller says before=%s, "
                      "but the buffer is actually in %s. No barrier was emitted. "
                      "Query Device::GetBufferInfo(current_state) to check.\n",
-                     Daedalus_CMD_WHERE(), ToString(before), ToString(tracked));
+                     Daedalus_CMD_WHERE(),
+                     ToString(before),
+                     ToString(tracked));
         return;
     }
 
@@ -267,13 +290,13 @@ void D3D12CommandList::Transition(BufferHandle buffer, ResourceState before, Res
         return;
     }
 
-    D3D12_RESOURCE_BARRIER barrier{ };
-    barrier.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Flags                  = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    barrier.Transition.pResource   = resource;
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+    barrier.Transition.pResource = resource;
     barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     barrier.Transition.StateBefore = ToD3D12ResourceState(before);
-    barrier.Transition.StateAfter  = ToD3D12ResourceState(after);
+    barrier.Transition.StateAfter = ToD3D12ResourceState(after);
     m_list->ResourceBarrier(1, &barrier);
 
     m_device->SetTrackedBufferState(buffer, after);
@@ -303,7 +326,8 @@ void D3D12CommandList::SetPipelineLayout(PipelineLayoutHandle layout)
     D3D12PipelineLayoutEntry* entry = m_device->GetPipelineLayoutEntry(layout);
     if (entry == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: SetPipelineLayout on an invalid handle\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: SetPipelineLayout on an invalid handle\n",
                      Daedalus_CMD_WHERE());
         return;
     }
@@ -318,8 +342,8 @@ void D3D12CommandList::SetPipeline(PipelineHandle pipeline)
     D3D12PipelineEntry* entry = m_device->GetPipelineEntry(pipeline);
     if (entry == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: SetPipeline on an invalid handle\n",
-                     Daedalus_CMD_WHERE());
+        std::fprintf(
+            stderr, "[RHI][D3D12] %s: SetPipeline on an invalid handle\n", Daedalus_CMD_WHERE());
         return;
     }
 
@@ -342,7 +366,8 @@ void D3D12CommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
     D3D12BindGroupEntry* entry = m_device->GetBindGroupEntry(group);
     if (entry == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: SetBindGroup on an invalid handle\n", Daedalus_CMD_WHERE());
+        std::fprintf(
+            stderr, "[RHI][D3D12] %s: SetBindGroup on an invalid handle\n", Daedalus_CMD_WHERE());
         return;
     }
 
@@ -356,7 +381,8 @@ void D3D12CommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
         std::fprintf(stderr,
                      "[RHI][D3D12] %s: SetBindGroup before SetPipelineLayout. "
                      "The root parameter index comes from the layout, so the layout must be "
-                     "bound first.\n", Daedalus_CMD_WHERE());
+                     "bound first.\n",
+                     Daedalus_CMD_WHERE());
         return;
     }
 
@@ -374,14 +400,18 @@ void D3D12CommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
             std::fprintf(stderr,
                          "[RHI][D3D12] %s: set %u is not declared in the bound layout "
                          "(the layout has %zu slot(s); declared sets are not contiguous).\n",
-                         Daedalus_CMD_WHERE(), set, layout->map.srv.size());
+                         Daedalus_CMD_WHERE(),
+                         set,
+                         layout->map.srv.size());
         }
         else
         {
             std::fprintf(stderr,
                          "[RHI][D3D12] %s: set %u is out of range for the bound layout "
                          "(highest declared set is %zu).\n",
-                         Daedalus_CMD_WHERE(), set, layout->map.srv.size() - 1);
+                         Daedalus_CMD_WHERE(),
+                         set,
+                         layout->map.srv.size() - 1);
         }
         return;
     }
@@ -406,8 +436,7 @@ void D3D12CommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
     // 这里选"用到才两个一起设"——关键点是**两个必须同时出现**，
     // 数量参数写 1 而数组里有 2 个元素是同样的错误。
     {
-        ID3D12DescriptorHeap* heaps[2] = 
-        {
+        ID3D12DescriptorHeap* heaps[2] = {
             m_device->GetDescriptorAllocator().GetCbvSrvUavHeap(),
             m_device->GetDescriptorAllocator().GetSamplerHeap(),
         };
@@ -425,7 +454,8 @@ void D3D12CommandList::SetBindGroup(uint32_t set, BindGroupHandle group)
             std::fprintf(stderr,
                          "[RHI][D3D12] %s: set %u has no CBV/SRV/UAV descriptors in this bind "
                          "group, but the layout declares some. Leaving the previous table bound.\n",
-                         Daedalus_CMD_WHERE(), set);
+                         Daedalus_CMD_WHERE(),
+                         set);
         }
         else
         {
@@ -456,7 +486,8 @@ void D3D12CommandList::SetPushConstants(const void* data, uint32_t size)
     {
         std::fprintf(stderr,
                      "[RHI][D3D12] %s: SetPushConstants called but the bound pipeline layout "
-                     "declares no push constant range\n", Daedalus_CMD_WHERE());
+                     "declares no push constant range\n",
+                     Daedalus_CMD_WHERE());
         return;
     }
 
@@ -475,7 +506,8 @@ void D3D12CommandList::SetVertexBuffer(uint32_t slot, BufferHandle buffer, uint6
     D3D12BufferEntry* entry = m_device->GetBufferEntry(buffer);
     if (resource == nullptr || entry == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: SetVertexBuffer on an invalid handle\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: SetVertexBuffer on an invalid handle\n",
                      Daedalus_CMD_WHERE());
         return;
     }
@@ -489,17 +521,18 @@ void D3D12CommandList::SetVertexBuffer(uint32_t slot, BufferHandle buffer, uint6
         std::fprintf(stderr,
                      "[RHI][D3D12] %s: buffer '%s' is bound as a vertex buffer but its usage "
                      "does not include BufferUsage::Vertex\n",
-                     Daedalus_CMD_WHERE(), entry->name.c_str());
+                     Daedalus_CMD_WHERE(),
+                     entry->name.c_str());
     }
 
-    D3D12_VERTEX_BUFFER_VIEW view{ };
+    D3D12_VERTEX_BUFFER_VIEW view{};
     view.BufferLocation = resource->GetGPUVirtualAddress() + offset;
-    view.SizeInBytes    = static_cast<UINT>(entry->size - offset);
+    view.SizeInBytes = static_cast<UINT>(entry->size - offset);
     // 【Stride 必须是 PSO 输入布局里那个 stride】
     // 两者不一致的表现是"顶点数据错位"，画出的是乱七八膜的形状，
     // 而且不报错。所以这里用 vertex_layout 的 stride 而不是 desc.stride ——
     // 前者才是 PSO 实际使用的那个。
-    view.StrideInBytes  = entry->stride;
+    view.StrideInBytes = entry->stride;
 
     m_list->IASetVertexBuffers(slot, 1, &view);
 }
@@ -510,17 +543,17 @@ void D3D12CommandList::SetIndexBuffer(BufferHandle buffer, uint64_t offset, bool
     D3D12BufferEntry* entry = m_device->GetBufferEntry(buffer);
     if (resource == nullptr || entry == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: SetIndexBuffer on an invalid handle\n",
-                     Daedalus_CMD_WHERE());
+        std::fprintf(
+            stderr, "[RHI][D3D12] %s: SetIndexBuffer on an invalid handle\n", Daedalus_CMD_WHERE());
         return;
     }
 
-    D3D12_INDEX_BUFFER_VIEW view{ };
+    D3D12_INDEX_BUFFER_VIEW view{};
     view.BufferLocation = resource->GetGPUVirtualAddress() + offset;
-    view.SizeInBytes    = static_cast<UINT>(entry->size - offset);
+    view.SizeInBytes = static_cast<UINT>(entry->size - offset);
     // 索引格式写错的表现是"画出来的拓扑完全不对"或调试层报
     // "index buffer format mismatch"。R16 省一半带宽，R32 免去 65536 顶点上限。
-    view.Format         = index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
+    view.Format = index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
 
     m_list->IASetIndexBuffer(&view);
 }
@@ -594,14 +627,16 @@ bool D3D12CommandList::ValidateAttachmentStates(const RenderTargets& targets) co
         ResourceState state = ResourceState::Undefined;
         if (!m_device->GetTrackedState(targets.color[i], state))
         {
-            continue;   // 句柄无效 —— GetRTV 那一步会报，不在这里重复
+            continue;  // 句柄无效 —— GetRTV 那一步会报，不在这里重复
         }
         if (state != ResourceState::RenderTarget)
         {
             std::fprintf(stderr,
                          "[RHI][D3D12] %s: color target %u is in state %s, not RenderTarget. "
                          "Did you forget Transition(..., RenderTarget) before SetRenderTargets?\n",
-                         Daedalus_CMD_WHERE(), i, ToString(state));
+                         Daedalus_CMD_WHERE(),
+                         i,
+                         ToString(state));
             ok = false;
         }
     }
@@ -615,10 +650,12 @@ bool D3D12CommandList::ValidateAttachmentStates(const RenderTargets& targets) co
             // （只读深度、不写）—— 取决于 PSO 的深度状态。两者都合法。
             if (state != ResourceState::DepthWrite && state != ResourceState::DepthRead)
             {
-                std::fprintf(stderr,
-                             "[RHI][D3D12] %s: depth target is in state %s, not DepthWrite/DepthRead. "
-                             "Did you forget Transition(..., DepthWrite) before SetRenderTargets?\n",
-                             Daedalus_CMD_WHERE(), ToString(state));
+                std::fprintf(
+                    stderr,
+                    "[RHI][D3D12] %s: depth target is in state %s, not DepthWrite/DepthRead. "
+                    "Did you forget Transition(..., DepthWrite) before SetRenderTargets?\n",
+                    Daedalus_CMD_WHERE(),
+                    ToString(state));
                 ok = false;
             }
         }
@@ -649,9 +686,9 @@ void D3D12CommandList::EndPassInternal(const char* why)
     // 这个函数存在的意义是把"pass 结束"这个时刻显式化 —— 将来要接
     // 性能统计（每个 pass 的带宽、draw call 数）时，挂钩点就在这里。
     (void)why;
-    m_in_pass          = false;
+    m_in_pass = false;
     m_pass_color_count = 0;
-    m_pass_has_depth   = false;
+    m_pass_has_depth = false;
 }
 
 void D3D12CommandList::EndRenderPass()
@@ -662,18 +699,20 @@ void D3D12CommandList::EndRenderPass()
 void D3D12CommandList::BindAttachments(const RenderTargets& targets)
 {
     // 把 RHI 句柄解析成 RTV/DSV。
-    D3D12_CPU_DESCRIPTOR_HANDLE rtvs[8] { };
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvs[8]{};
     for (uint32_t i = 0; i < targets.color_count && i < 8; ++i)
     {
         if (!m_device->GetRTV(targets.color[i], rtvs[i]))
         {
-            std::fprintf(stderr, "[RHI][D3D12] %s: SetRenderTargets -- target %u has no RTV\n",
-                         Daedalus_CMD_WHERE(), i);
+            std::fprintf(stderr,
+                         "[RHI][D3D12] %s: SetRenderTargets -- target %u has no RTV\n",
+                         Daedalus_CMD_WHERE(),
+                         i);
             return;
         }
     }
 
-    D3D12_CPU_DESCRIPTOR_HANDLE dsv{ };
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
     const D3D12_CPU_DESCRIPTOR_HANDLE* dsv_ptr = nullptr;
     if (targets.has_depth)
     {
@@ -683,9 +722,12 @@ void D3D12CommandList::BindAttachments(const RenderTargets& targets)
         }
         else
         {
-            std::fprintf(stderr,
-                         "[RHI][D3D12] %s: SetRenderTargets -- depth target (idx=%u gen=%u) has no DSV\n",
-                         Daedalus_CMD_WHERE(), targets.depth.index, targets.depth.generation);
+            std::fprintf(
+                stderr,
+                "[RHI][D3D12] %s: SetRenderTargets -- depth target (idx=%u gen=%u) has no DSV\n",
+                Daedalus_CMD_WHERE(),
+                targets.depth.index,
+                targets.depth.generation);
         }
     }
 
@@ -700,7 +742,7 @@ void D3D12CommandList::BindAttachments(const RenderTargets& targets)
     //
     // 尺寸取自正在渲染的目标，而不是交换链 —— 渲染到离屏纹理时
     // （M6 的阴影贴图、后处理）两者尺寸不同。
-    uint32_t width  = 1;
+    uint32_t width = 1;
     uint32_t height = 1;
     if (targets.color_count > 0)
     {
@@ -708,7 +750,7 @@ void D3D12CommandList::BindAttachments(const RenderTargets& targets)
         const D3D12Device::TextureInfo info = m_device->GetTextureInfo(targets.color[0]);
         if (info.is_valid)
         {
-            width  = info.width;
+            width = info.width;
             height = info.height;
         }
     }
@@ -717,24 +759,24 @@ void D3D12CommandList::BindAttachments(const RenderTargets& targets)
         const D3D12Device::TextureInfo info = m_device->GetTextureInfo(targets.depth);
         if (info.is_valid)
         {
-            width  = info.width;
+            width = info.width;
             height = info.height;
         }
     }
 
-    D3D12_VIEWPORT viewport{ };
+    D3D12_VIEWPORT viewport{};
     viewport.TopLeftX = 0.0f;
     viewport.TopLeftY = 0.0f;
-    viewport.Width    = static_cast<float>(width);
-    viewport.Height   = static_cast<float>(height);
+    viewport.Width = static_cast<float>(width);
+    viewport.Height = static_cast<float>(height);
     viewport.MinDepth = 0.0f;
     viewport.MaxDepth = 1.0f;
     m_list->RSSetViewports(1, &viewport);
 
-    D3D12_RECT scissor{ };
-    scissor.left   = 0;
-    scissor.top    = 0;
-    scissor.right  = static_cast<LONG>(width);
+    D3D12_RECT scissor{};
+    scissor.left = 0;
+    scissor.top = 0;
+    scissor.right = static_cast<LONG>(width);
     scissor.bottom = static_cast<LONG>(height);
     m_list->RSSetScissorRects(1, &scissor);
 }
@@ -786,7 +828,7 @@ void D3D12CommandList::SetRenderTargets(const RenderTargets& targets)
             {
                 continue;
             }
-            D3D12_CPU_DESCRIPTOR_HANDLE rtv{ };
+            D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
             if (m_device->GetRTV(targets.color[i], rtv))
             {
                 m_list->ClearRenderTargetView(rtv, targets.color_clear[i], 0, nullptr);
@@ -795,14 +837,17 @@ void D3D12CommandList::SetRenderTargets(const RenderTargets& targets)
 
         if (targets.has_depth && targets.depth_load == LoadOp::Clear)
         {
-            D3D12_CPU_DESCRIPTOR_HANDLE dsv{ };
+            D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
             if (m_device->GetDSV(targets.depth, dsv))
             {
                 // D32_FLOAT 没有模板分量。带上 STENCIL 标志在部分驱动上
                 // 会被忽略、在另一些上会报错 —— 只清 DEPTH。
-                m_list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH,
+                m_list->ClearDepthStencilView(dsv,
+                                              D3D12_CLEAR_FLAG_DEPTH,
                                               targets.depth_clear_value,
-                                              targets.stencil_clear_value, 0, nullptr);
+                                              targets.stencil_clear_value,
+                                              0,
+                                              nullptr);
             }
         }
     }
@@ -819,9 +864,9 @@ void D3D12CommandList::SetRenderTargets(const RenderTargets& targets)
     {
         m_pass_color[i] = targets.color[i];
     }
-    m_pass_depth     = targets.depth;
+    m_pass_depth = targets.depth;
     m_pass_has_depth = targets.has_depth;
-    m_in_pass        = true;
+    m_in_pass = true;
 }
 
 void D3D12CommandList::ClearRenderTarget(TextureHandle color, const float rgba[4])
@@ -851,18 +896,21 @@ void D3D12CommandList::ClearRenderTarget(TextureHandle color, const float rgba[4
     ResourceState state = ResourceState::Undefined;
     if (m_device->GetTrackedState(color, state) && state != ResourceState::RenderTarget)
     {
-        std::fprintf(stderr,
-                     "[RHI][D3D12] %s: ClearRenderTarget -- target is in state %s, not RenderTarget. "
-                     "A standalone clear needs the texture in RenderTarget state; afterwards "
-                     "transition it wherever the next use needs it.\n",
-                     Daedalus_CMD_WHERE(), ToString(state));
+        std::fprintf(
+            stderr,
+            "[RHI][D3D12] %s: ClearRenderTarget -- target is in state %s, not RenderTarget. "
+            "A standalone clear needs the texture in RenderTarget state; afterwards "
+            "transition it wherever the next use needs it.\n",
+            Daedalus_CMD_WHERE(),
+            ToString(state));
         return;
     }
 
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv{ };
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
     if (!m_device->GetRTV(color, rtv))
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: ClearRenderTarget -- target has no RTV\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: ClearRenderTarget -- target has no RTV\n",
                      Daedalus_CMD_WHERE());
         return;
     }
@@ -881,20 +929,22 @@ void D3D12CommandList::ClearDepth(TextureHandle depth, float value, uint8_t sten
     }
 
     ResourceState state = ResourceState::Undefined;
-    if (m_device->GetTrackedState(depth, state) &&
-        state != ResourceState::DepthWrite && state != ResourceState::DepthRead)
+    if (m_device->GetTrackedState(depth, state) && state != ResourceState::DepthWrite &&
+        state != ResourceState::DepthRead)
     {
-        std::fprintf(stderr,
-                     "[RHI][D3D12] %s: ClearDepth -- target is in state %s, not DepthWrite/DepthRead.\n",
-                     Daedalus_CMD_WHERE(), ToString(state));
+        std::fprintf(
+            stderr,
+            "[RHI][D3D12] %s: ClearDepth -- target is in state %s, not DepthWrite/DepthRead.\n",
+            Daedalus_CMD_WHERE(),
+            ToString(state));
         return;
     }
 
-    D3D12_CPU_DESCRIPTOR_HANDLE dsv{ };
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
     if (!m_device->GetDSV(depth, dsv))
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: ClearDepth -- target has no DSV\n",
-                     Daedalus_CMD_WHERE());
+        std::fprintf(
+            stderr, "[RHI][D3D12] %s: ClearDepth -- target has no DSV\n", Daedalus_CMD_WHERE());
         return;
     }
     // 【只清深度，不清模板】D32_FLOAT 没有模板分量，带上 STENCIL 标志
@@ -920,7 +970,8 @@ void D3D12CommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const Buff
     {
         std::fprintf(stderr,
                      "[RHI][D3D12] %s: CopyBuffer is not allowed inside a render pass. "
-                     "Call EndRenderPass() first.\n", Daedalus_CMD_WHERE());
+                     "Call EndRenderPass() first.\n",
+                     Daedalus_CMD_WHERE());
         return;
     }
 
@@ -928,12 +979,13 @@ void D3D12CommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const Buff
     ID3D12Resource* src_resource = m_device->ResolveResource(src);
     if (dst_resource == nullptr || src_resource == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: CopyBuffer on an invalid handle\n", Daedalus_CMD_WHERE());
+        std::fprintf(
+            stderr, "[RHI][D3D12] %s: CopyBuffer on an invalid handle\n", Daedalus_CMD_WHERE());
         return;
     }
 
-    m_list->CopyBufferRegion(dst_resource, region.dst_offset,
-                             src_resource, region.src_offset, region.size);
+    m_list->CopyBufferRegion(
+        dst_resource, region.dst_offset, src_resource, region.src_offset, region.size);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -970,8 +1022,7 @@ void D3D12CommandList::CopyBuffer(BufferHandle dst, BufferHandle src, const Buff
 // ─────────────────────────────────────────────────────────────────────
 namespace
 {
-uint32_t ComputeReadbackRowPitch(const TextureCopy& region, DXGI_FORMAT format,
-                                 const char* where)
+uint32_t ComputeReadbackRowPitch(const TextureCopy& region, DXGI_FORMAT format, const char* where)
 {
     if (region.desired_row_pitch != 0)
     {
@@ -984,7 +1035,8 @@ uint32_t ComputeReadbackRowPitch(const TextureCopy& region, DXGI_FORMAT format,
                          "[RHI][D3D12] %s: desired_row_pitch (%u) is not a multiple of %u "
                          "(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT). Pass 0 to let the backend "
                          "choose a valid pitch.\n",
-                         where, region.desired_row_pitch,
+                         where,
+                         region.desired_row_pitch,
                          D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
             return 0;
         }
@@ -995,45 +1047,46 @@ uint32_t ComputeReadbackRowPitch(const TextureCopy& region, DXGI_FORMAT format,
     uint32_t bytes_per_pixel = 4;
     switch (format)
     {
-        case DXGI_FORMAT_R8_UNORM:              bytes_per_pixel = 1; break;
-        case DXGI_FORMAT_R16_FLOAT:             bytes_per_pixel = 2; break;
+        case DXGI_FORMAT_R8_UNORM: bytes_per_pixel = 1; break;
+        case DXGI_FORMAT_R16_FLOAT: bytes_per_pixel = 2; break;
         case DXGI_FORMAT_R8G8B8A8_UNORM:
         case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
         case DXGI_FORMAT_B8G8R8A8_UNORM:
         case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
         case DXGI_FORMAT_R32_FLOAT:
-        case DXGI_FORMAT_D32_FLOAT:             bytes_per_pixel = 4; break;
+        case DXGI_FORMAT_D32_FLOAT: bytes_per_pixel = 4; break;
         case DXGI_FORMAT_R16G16B16A16_FLOAT:
-        case DXGI_FORMAT_R32G32_FLOAT:          bytes_per_pixel = 8; break;
-        case DXGI_FORMAT_R32G32B32A32_FLOAT:    bytes_per_pixel = 16; break;
+        case DXGI_FORMAT_R32G32_FLOAT: bytes_per_pixel = 8; break;
+        case DXGI_FORMAT_R32G32B32A32_FLOAT: bytes_per_pixel = 16; break;
         default:
             // 【不要静默用一个猜测值】未知格式意味着我们不知道该按几字节
             // 跨行，猜错的表现是解出一堆错位的像素而不报错。
             std::fprintf(stderr,
                          "[RHI][D3D12] %s: cannot compute a row pitch for DXGI_FORMAT %d -- "
                          "add it to ComputeReadbackRowPitch.\n",
-                         where, static_cast<int>(format));
+                         where,
+                         static_cast<int>(format));
             return 0;
     }
 
     const uint32_t tight = region.width * bytes_per_pixel;
-    return ((tight + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) / D3D12_TEXTURE_DATA_PITCH_ALIGNMENT)
-           * D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+    return ((tight + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) / D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) *
+           D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
 }
-} // namespace
+}  // namespace
 
 // 【这个查询现在属于 Device，不属于命令列表】
 // 见 device.hpp 的说明：它是纯查询，放在 CommandList 上会迫使调用方
 // 在 BeginFrame 之前取命令列表，进而破坏分配器的重置。
-TextureCopyRequirements
-D3D12Device::QueryTextureCopyRequirements(const TextureCopy& region) const
+TextureCopyRequirements D3D12Device::QueryTextureCopyRequirements(const TextureCopy& region) const
 {
     TextureCopyRequirements requirements;
 
     ID3D12Resource* src_resource = ResolveResource(region.texture);
     if (src_resource == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: QueryTextureCopyRequirements -- invalid texture\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: QueryTextureCopyRequirements -- invalid texture\n",
                      Daedalus_CMD_WHERE());
         return requirements;
     }
@@ -1044,7 +1097,8 @@ D3D12Device::QueryTextureCopyRequirements(const TextureCopy& region) const
     {
         return requirements;
     }
-    requirements.total_bytes = static_cast<uint64_t>(requirements.row_pitch) * region.height * region.depth;
+    requirements.total_bytes =
+        static_cast<uint64_t>(requirements.row_pitch) * region.height * region.depth;
     return requirements;
 }
 
@@ -1054,7 +1108,8 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
     {
         std::fprintf(stderr,
                      "[RHI][D3D12] %s: CopyTextureToBuffer is not allowed inside a render pass. "
-                     "Call EndRenderPass() first.\n", Daedalus_CMD_WHERE());
+                     "Call EndRenderPass() first.\n",
+                     Daedalus_CMD_WHERE());
         return;
     }
 
@@ -1062,7 +1117,8 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
     ID3D12Resource* dst_resource = m_device->ResolveResource(region.dst_buffer);
     if (src_resource == nullptr || dst_resource == nullptr)
     {
-        std::fprintf(stderr, "[RHI][D3D12] %s: CopyTextureToBuffer on an invalid handle\n",
+        std::fprintf(stderr,
+                     "[RHI][D3D12] %s: CopyTextureToBuffer on an invalid handle\n",
                      Daedalus_CMD_WHERE());
         return;
     }
@@ -1082,7 +1138,8 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
         dst_entry = m_device->GetBufferEntry(region.dst_buffer);
         if (dst_entry == nullptr || dst_entry->resource == nullptr)
         {
-            std::fprintf(stderr, "[RHI][D3D12] %s: CopyTextureToBuffer -- invalid dst buffer\n",
+            std::fprintf(stderr,
+                         "[RHI][D3D12] %s: CopyTextureToBuffer -- invalid dst buffer\n",
                          Daedalus_CMD_WHERE());
             return;
         }
@@ -1092,14 +1149,16 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
                          "[RHI][D3D12] %s: CopyTextureToBuffer destination '%s' is in a DEFAULT "
                          "heap -- the copy will succeed but the CPU can never read it. "
                          "Create it with CpuWritable | CopyDst so it lands on a READBACK heap.\n",
-                         Daedalus_CMD_WHERE(), dst_entry->name.c_str());
+                         Daedalus_CMD_WHERE(),
+                         dst_entry->name.c_str());
             return;
         }
     }
 
     const D3D12_RESOURCE_DESC src_desc = src_resource->GetDesc();
 
-    const uint32_t row_pitch = ComputeReadbackRowPitch(region, src_desc.Format, Daedalus_CMD_WHERE());
+    const uint32_t row_pitch =
+        ComputeReadbackRowPitch(region, src_desc.Format, Daedalus_CMD_WHERE());
     if (row_pitch == 0)
     {
         return;
@@ -1114,7 +1173,8 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
                      "[RHI][D3D12] %s: readback buffer '%s' is too small: need %llu bytes at "
                      "offset %llu, but the buffer is %llu bytes.\n"
                      "             Use QueryTextureCopyRequirements() to size it.\n",
-                     Daedalus_CMD_WHERE(), dst_entry->name.c_str(),
+                     Daedalus_CMD_WHERE(),
+                     dst_entry->name.c_str(),
                      static_cast<unsigned long long>(needed),
                      static_cast<unsigned long long>(region.dst_offset),
                      static_cast<unsigned long long>(dst_entry->size));
@@ -1125,26 +1185,28 @@ void D3D12CommandList::CopyTextureToBuffer(const TextureCopy& region)
     // 见 d3d12_buffer.cpp —— MappedBuffer::row_pitch 曾经永远是 0。
     m_device->SetReadbackRowPitch(region.dst_buffer, row_pitch);
 
-    D3D12_TEXTURE_COPY_LOCATION dst{ };
-    dst.pResource       = dst_resource;
-    dst.Type            = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    D3D12_TEXTURE_COPY_LOCATION dst{};
+    dst.pResource = dst_resource;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Offset = region.dst_offset;
-    dst.PlacedFootprint.Footprint.Format   = src_desc.Format;
-    dst.PlacedFootprint.Footprint.Width    = region.width;
-    dst.PlacedFootprint.Footprint.Height   = region.height;
-    dst.PlacedFootprint.Footprint.Depth    = region.depth;
+    dst.PlacedFootprint.Footprint.Format = src_desc.Format;
+    dst.PlacedFootprint.Footprint.Width = region.width;
+    dst.PlacedFootprint.Footprint.Height = region.height;
+    dst.PlacedFootprint.Footprint.Depth = region.depth;
     dst.PlacedFootprint.Footprint.RowPitch = row_pitch;
 
-    D3D12_TEXTURE_COPY_LOCATION src{ };
-    src.pResource        = src_resource;
-    src.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION src{};
+    src.pResource = src_resource;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     // 子资源下标 = mip + array_slice * mip_levels
     src.SubresourceIndex = region.mip_level + region.array_slice * src_desc.MipLevels;
 
-    const D3D12_BOX box{ region.x, region.y, region.z,
-                         region.x + region.width,
-                         region.y + region.height,
-                         region.z + region.depth };
+    const D3D12_BOX box{region.x,
+                        region.y,
+                        region.z,
+                        region.x + region.width,
+                        region.y + region.height,
+                        region.z + region.depth};
 
     // 【把关键参数打出来】
     // 曾经出现"拷贝执行了但目标缓冲全是 0"，而调用方从另一个 region
@@ -1183,4 +1245,4 @@ void D3D12CommandList::EndEvent()
 // 不需要这个自由函数。**死代码不只是占地方** ——
 // 它让"这个后端是怎么解析句柄的"多出一个看起来可能的答案。
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

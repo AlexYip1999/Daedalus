@@ -33,21 +33,28 @@ namespace Daedalus::Render
 
 namespace
 {
-    // 每一步都返回 bool，失败时调用点已经打印了具体步骤 ——
-    // 这比"某处失败了"有用得多。渲染问题的排查成本主要来自
-    // "不知道该怀疑哪一步"。
-    //
-    // 【为什么走 stderr 而不是 stdout】
-    // stdout 是块缓冲的：程序崩溃时缓冲区里的内容会**全部丢失**，
-    // 表现是"没有任何输出就崩了"，让人以为是启动阶段就挂了。
-    // stderr 无缓冲，能看到崩溃前究竟走到哪一步。
-    // 排查阶段用 stderr，确定稳定之后再换回 stdout。
-    bool Step(bool ok, const char* what)
+// 每一步都返回 bool，失败时调用点已经打印了具体步骤 ——
+// 这比"某处失败了"有用得多。渲染问题的排查成本主要来自
+// "不知道该怀疑哪一步"。
+//
+// 【为什么走 stderr 而不是 stdout】
+// stdout 是块缓冲的：程序崩溃时缓冲区里的内容会**全部丢失**，
+// 表现是"没有任何输出就崩了"，让人以为是启动阶段就挂了。
+// stderr 无缓冲，能看到崩溃前究竟走到哪一步。
+// 排查阶段用 stderr，确定稳定之后再换回 stdout。
+// The exit code is derived from this counter, not from ok -- see the note above.
+int g_step_failures = 0;
+
+bool Step(bool ok, const char* what)
+{
+    if (!ok)
     {
-        std::fprintf(stderr, "[swapchain-probe] %-46s %s\n", what, ok ? "ok" : "FAILED");
-        return ok;
+        ++g_step_failures;
     }
-} // namespace
+    std::fprintf(stderr, "[swapchain-probe] %-46s %s\n", what, ok ? "ok" : "FAILED");
+    return ok;
+}
+}  // namespace
 
 // 【本探针的签名在本轮改过：加了一个 BackendApi 参数】
 //
@@ -70,7 +77,7 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     const bool resize_before_render = (std::getenv("Daedalus_RESIZE_BEFORE_RENDER") != nullptr);
 
     Daedalus::RHI::DeviceDesc device_desc;
-    device_desc.api               = api;
+    device_desc.api = api;
     // 诊断开关：Daedalus_NO_VALIDATION=1 关掉调试层。
     //
     // 【为什么这个开关重要】D3D12 的调试层用**抛异常直接终止进程**的方式
@@ -84,14 +91,15 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     // 只影响消息量 —— 而**同一个开关在两个后端上的语义不同**，
     // 这本身值得一提，但它不需要抽象层处理（它是诊断手段，不是功能）。
     device_desc.enable_validation = (std::getenv("Daedalus_NO_VALIDATION") == nullptr);
-    device_desc.frames_in_flight  = 2;
-    device_desc.adapter_index     = 0;
-    device_desc.debug_name        = "DaedalusSwapChainProbe";
+    device_desc.frames_in_flight = 2;
+    device_desc.adapter_index = 0;
+    device_desc.debug_name = "DaedalusSwapChainProbe";
 
     Daedalus::RHI::Device* device = Daedalus::RHI::Device::Create(device_desc);
     if (device == nullptr)
     {
-        std::fprintf(stderr, "[swapchain-probe] FAILED: could not create device (backend=%s)\n", api_name);
+        std::fprintf(
+            stderr, "[swapchain-probe] FAILED: could not create device (backend=%s)\n", api_name);
         return 1;
     }
     std::fprintf(stderr, "[swapchain-probe] device created (backend=%s)\n", api_name);
@@ -99,9 +107,9 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     // 隐藏窗口。句柄依然真实有效 —— DXGI 要的是 HWND，不是"可见的窗口"。
     auto window = std::make_unique<Daedalus::GlfwWindow>();
     Daedalus::WindowCreateInfo window_info;
-    window_info.width      = 640;
-    window_info.height     = 360;
-    window_info.title      = "Daedalus swapchain probe (hidden)";
+    window_info.width = 640;
+    window_info.height = 360;
+    window_info.title = "Daedalus swapchain probe (hidden)";
     // TEMP: 诊断用 —— 判断 CreateSwapChainForHwnd 的 E_ACCESSDENIED 是否与窗口可见性有关
     window_info.is_visible = true;
     window->Initialize(window_info);
@@ -115,10 +123,10 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
 
     Daedalus::RHI::SwapChainDesc swap_desc;
     swap_desc.native_window = window->GetNativeWindowHandle();
-    swap_desc.width         = 640;
-    swap_desc.height        = 360;
+    swap_desc.width = 640;
+    swap_desc.height = 360;
     // TEMP: 诊断用 —— 先关掉 tearing 路径，判断 E_ACCESSDENIED 是否与它有关
-    swap_desc.vsync         = true;
+    swap_desc.vsync = true;
 
     Daedalus::RHI::SwapChainHandle swap_chain = device->CreateSwapChain(swap_desc);
     if (!Step(swap_chain.IsValid(), "CreateSwapChain returned a valid handle"))
@@ -127,7 +135,7 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
                      "[swapchain-probe] M2 not implemented yet -- see\n"
                      "                  docs/M2-getting-started.md and the TODO in\n"
                      "                  rhi/d3d12/d3d12_resources.cpp\n");
-        device->DestroySwapChain(swap_chain);   // 无效句柄也应安全
+        device->DestroySwapChain(swap_chain);  // 无效句柄也应安全
         Daedalus::RHI::Device::Destroy(device);
         window->ShutdownSystem();
         return 1;
@@ -159,7 +167,8 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
         const Daedalus::RHI::TextureHandle back_buffer = device->GetCurrentBackBuffer(swap_chain);
         if (!back_buffer.IsValid())
         {
-            std::fprintf(stderr, "[swapchain-probe] FAILED: GetCurrentBackBuffer invalid at frame %u\n",
+            std::fprintf(stderr,
+                         "[swapchain-probe] FAILED: GetCurrentBackBuffer invalid at frame %u\n",
                          frame);
             all_frames_ok = false;
             cmd->End();
@@ -177,7 +186,7 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
         //    颜色随帧变化，方便肉眼在可见窗口里对照。
         const float t = static_cast<float>(frame) / static_cast<float>(frames_to_render);
         Daedalus::RHI::CommandList::RenderTargets targets;
-        targets.color[0]    = back_buffer;
+        targets.color[0] = back_buffer;
         targets.color_count = 1;
         targets.SetColorClear(0, t, 1.0f - t, 0.5f, 1.0f);
         cmd->SetRenderTargets(targets);
@@ -189,7 +198,7 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
                         Daedalus::RHI::ResourceState::Present);
 
         cmd->End();
-        device->EndFrame();   // 内部：提交 + Signal + Present
+        device->EndFrame();  // 内部：提交 + Signal + Present
     }
 
     if (!Step(all_frames_ok, "rendered all frames without a hard failure"))
@@ -246,8 +255,9 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     }
     else
     {
-        std::fprintf(stderr, "[swapchain-probe] resize SKIPPED "
-                             "(set Daedalus_RESIZE=1 to run it; see the comment in this file)\n");
+        std::fprintf(stderr,
+                     "[swapchain-probe] resize SKIPPED "
+                     "(set Daedalus_RESIZE=1 to run it; see the comment in this file)\n");
     }
 
     // resize 之后再渲染一帧，确认交换链确实还能用 ——
@@ -263,7 +273,7 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
                             Daedalus::RHI::ResourceState::Present,
                             Daedalus::RHI::ResourceState::RenderTarget);
             Daedalus::RHI::CommandList::RenderTargets targets;
-            targets.color[0]    = back_buffer;
+            targets.color[0] = back_buffer;
             targets.color_count = 1;
             targets.SetColorClear(0, 0.1f, 0.9f, 0.2f, 1.0f);
             cmd->SetRenderTargets(targets);
@@ -287,25 +297,33 @@ int RunSwapChainProbe(uint32_t frames_to_render, Daedalus::RHI::BackendApi api)
     // ── 销毁 ─────────────────────────────────────────────────────
     // 逐步打标记：这段历史上崩过，标记能把"退出路径"的问题
     // 与"渲染路径"的问题分开。
-    std::fprintf(stderr, "[swapchain-probe] cleanup: DestroySwapChain\n"); std::fflush(stderr);
+    std::fprintf(stderr, "[swapchain-probe] cleanup: DestroySwapChain\n");
+    std::fflush(stderr);
     device->DestroySwapChain(swap_chain);
 
     // 退役队列应当最终清空。此处只是打印，不做断言 ——
     // 真正"有没有泄漏"的权威判据是 M4 的句柄池统计，
     // 现在这两个字段恒为 0（见 device.hpp 的说明）。
     const Daedalus::RHI::Device::MemoryStats stats = device->GetMemoryStats();
-    std::fprintf(stderr, "[swapchain-probe] cleanup: pending_retire=%llu\n",
+    std::fprintf(stderr,
+                 "[swapchain-probe] cleanup: pending_retire=%llu\n",
                  static_cast<unsigned long long>(stats.pending_retire_count));
     std::fflush(stderr);
 
-    std::fprintf(stderr, "[swapchain-probe] cleanup: Device::Destroy\n"); std::fflush(stderr);
+    std::fprintf(stderr, "[swapchain-probe] cleanup: Device::Destroy\n");
+    std::fflush(stderr);
     Daedalus::RHI::Device::Destroy(device);
 
-    std::fprintf(stderr, "[swapchain-probe] cleanup: window shutdown\n"); std::fflush(stderr);
+    std::fprintf(stderr, "[swapchain-probe] cleanup: window shutdown\n");
+    std::fflush(stderr);
     window->ShutdownSystem();
 
     std::fprintf(stderr, "[swapchain-probe] OK: create -> clear -> present -> destroy passed\n");
-    return 0;
+    // 【与另外五个探针同一个形状：退出码由计数决定】
+    // 本探针全程用 `if (!Step(...)) { return 1; }` 的写法，所以失败本来
+    // 就会早退 —— 但那是"靠每个调用点都记得早退"。
+    // 计数让"忘记早退"也不至于让失败溜过去，与另外五个保持一致。
+    return g_step_failures == 0 ? 0 : 1;
 }
 
-} // namespace Daedalus::Render
+}  // namespace Daedalus::Render

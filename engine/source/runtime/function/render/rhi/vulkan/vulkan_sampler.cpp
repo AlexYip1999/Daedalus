@@ -33,8 +33,8 @@ VkFilter ToVkFilter(SamplerDesc::Filter filter)
 {
     switch (filter)
     {
-        case SamplerDesc::Filter::Nearest:     return VK_FILTER_NEAREST;
-        case SamplerDesc::Filter::Linear:      return VK_FILTER_LINEAR;
+        case SamplerDesc::Filter::Nearest: return VK_FILTER_NEAREST;
+        case SamplerDesc::Filter::Linear: return VK_FILTER_LINEAR;
         // 【各向异性在 Vulkan 上不是一种 VkFilter】
         // 它是"用 LINEAR + 打开 anisotropyEnable"。所以这里返回 LINEAR ——
         // 真正的开关在 CreateSampler 里，而它依赖设备是否支持。
@@ -51,8 +51,8 @@ VkSamplerMipmapMode ToVkMipmapMode(SamplerDesc::Filter filter)
     // 取最近一层或线性混合两层。所以 Anisotropic 也落到 LINEAR。
     switch (filter)
     {
-        case SamplerDesc::Filter::Nearest:     return VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        case SamplerDesc::Filter::Linear:      return VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        case SamplerDesc::Filter::Nearest: return VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        case SamplerDesc::Filter::Linear: return VK_SAMPLER_MIPMAP_MODE_LINEAR;
         case SamplerDesc::Filter::Anisotropic: return VK_SAMPLER_MIPMAP_MODE_LINEAR;
     }
     return VK_SAMPLER_MIPMAP_MODE_LINEAR;
@@ -66,8 +66,8 @@ VkSamplerAddressMode ToVkAddressMode(SamplerDesc::AddressMode mode)
         // 抽象层的 Wrap 对应 Vulkan 的 **REPEAT**，而不是某个叫 WRAP 的东西。
         // D3D12 那边叫 D3D12_TEXTURE_ADDRESS_MODE_WRAP —— 两个 API
         // 对同一个行为用了不同的词，所以这张表不能靠名字对齐来写。
-        case SamplerDesc::AddressMode::Wrap:   return VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        case SamplerDesc::AddressMode::Clamp:  return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        case SamplerDesc::AddressMode::Wrap: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        case SamplerDesc::AddressMode::Clamp: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         case SamplerDesc::AddressMode::Border: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
         case SamplerDesc::AddressMode::Mirror: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
     }
@@ -89,10 +89,10 @@ VkCompareOp ToVkCompareOpForSampler(SamplerDesc::CompareOp op)
         // 静默丢弃所有采样"的值 —— 如果哪天 compareEnable 被错误地打开，
         // ALWAYS 的表现是"比较永远通过"，比 NEVER（永远不通过、
         // 画面全黑）容易看出问题。
-        case SamplerDesc::CompareOp::None:         return VK_COMPARE_OP_ALWAYS;
-        case SamplerDesc::CompareOp::Less:         return VK_COMPARE_OP_LESS;
-        case SamplerDesc::CompareOp::LessEqual:    return VK_COMPARE_OP_LESS_OR_EQUAL;
-        case SamplerDesc::CompareOp::Greater:      return VK_COMPARE_OP_GREATER;
+        case SamplerDesc::CompareOp::None: return VK_COMPARE_OP_ALWAYS;
+        case SamplerDesc::CompareOp::Less: return VK_COMPARE_OP_LESS;
+        case SamplerDesc::CompareOp::LessEqual: return VK_COMPARE_OP_LESS_OR_EQUAL;
+        case SamplerDesc::CompareOp::Greater: return VK_COMPARE_OP_GREATER;
         case SamplerDesc::CompareOp::GreaterEqual: return VK_COMPARE_OP_GREATER_OR_EQUAL;
     }
     return VK_COMPARE_OP_ALWAYS;
@@ -120,14 +120,14 @@ SamplerHandle VulkanDevice::CreateSampler(const SamplerDesc& desc)
                      "this device does not report samplerAnisotropy. Refusing rather than "
                      "silently degrading to Linear.\n",
                      desc.debug_name ? desc.debug_name : "?");
-        return { };
+        return {};
     }
 
-    VkSamplerCreateInfo info{ };
-    info.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    info.minFilter    = ToVkFilter(desc.min_filter);
-    info.magFilter    = ToVkFilter(desc.mag_filter);
-    info.mipmapMode   = ToVkMipmapMode(desc.mip_filter);
+    VkSamplerCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    info.minFilter = ToVkFilter(desc.min_filter);
+    info.magFilter = ToVkFilter(desc.mag_filter);
+    info.mipmapMode = ToVkMipmapMode(desc.mip_filter);
     info.addressModeU = ToVkAddressMode(desc.address_u);
     info.addressModeV = ToVkAddressMode(desc.address_v);
     info.addressModeW = ToVkAddressMode(desc.address_w);
@@ -140,7 +140,7 @@ SamplerHandle VulkanDevice::CreateSampler(const SamplerDesc& desc)
 
     // 【各向异性】
     info.anisotropyEnable = wants_anisotropy ? VK_TRUE : VK_FALSE;
-    info.maxAnisotropy    = wants_anisotropy ? desc.max_anisotropy : 1.0f;
+    info.maxAnisotropy = wants_anisotropy ? desc.max_anisotropy : 1.0f;
     // 【maxAnisotropy 的有效范围取决于是否开了各向异性】
     // 关着的时候规范要求它必须是 1.0（不是"随便填"，校验层会报
     // VUID-VkSamplerCreateInfo-anisotropyEnable-01070），所以上面
@@ -152,7 +152,7 @@ SamplerHandle VulkanDevice::CreateSampler(const SamplerDesc& desc)
     // 画面会变成黑白硬边 —— 所以它必须由 desc.compare 决定，
     // 而不是"默认打开更安全"。
     info.compareEnable = IsCompareSampler(desc.compare) ? VK_TRUE : VK_FALSE;
-    info.compareOp     = ToVkCompareOpForSampler(desc.compare);
+    info.compareOp = ToVkCompareOpForSampler(desc.compare);
 
     info.minLod = desc.min_lod;
     info.maxLod = desc.max_lod;
@@ -169,7 +169,7 @@ SamplerHandle VulkanDevice::CreateSampler(const SamplerDesc& desc)
     //       这一条曾经写成 `info.reductionMode = ...`，编译报
     //       "is not a member" —— 那个报错正好说明了它不在这一层。
     info.unnormalizedCoordinates = VK_FALSE;
-    info.mipLodBias              = 0.0f;
+    info.mipLodBias = 0.0f;
 
     SamplerEntry entry;
     entry.desc = desc;
@@ -178,22 +178,27 @@ SamplerHandle VulkanDevice::CreateSampler(const SamplerDesc& desc)
     const VkResult r = vkCreateSampler(m_device, &info, nullptr, &entry.sampler);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkCreateSampler('%s') failed (%d)\n",
-                     entry.name.c_str(), static_cast<int>(r));
-        return { };
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] vkCreateSampler('%s') failed (%d)\n",
+                     entry.name.c_str(),
+                     static_cast<int>(r));
+        return {};
     }
 
     std::fprintf(stderr,
                  "[RHI][Vulkan] sampler created: '%s' min=%s mag=%s mip=%s "
                  "addr=(%d,%d,%d) aniso=%.1f compare=%s lod=[%.1f,%.1f]\n",
                  entry.name.c_str(),
-                 ToString(desc.min_filter), ToString(desc.mag_filter), ToString(desc.mip_filter),
+                 ToString(desc.min_filter),
+                 ToString(desc.mag_filter),
+                 ToString(desc.mip_filter),
                  static_cast<int>(info.addressModeU),
                  static_cast<int>(info.addressModeV),
                  static_cast<int>(info.addressModeW),
                  static_cast<double>(info.maxAnisotropy),
                  info.compareEnable ? "on" : "off",
-                 static_cast<double>(info.minLod), static_cast<double>(info.maxLod));
+                 static_cast<double>(info.minLod),
+                 static_cast<double>(info.maxLod));
 
     // 【与 D3D12 侧同一行代码 —— 这正是池放在公共层的意义】
     // 句柄的世代由池分配，不再手工写 generation = 1。
@@ -217,7 +222,8 @@ void VulkanDevice::Destroy(SamplerHandle handle)
             std::fprintf(stderr,
                          "[RHI][Vulkan] Destroy(sampler): stale handle (idx=%u gen=%u) -- "
                          "the slot was already released and possibly reused.\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
         return;
     }
@@ -259,13 +265,13 @@ void VulkanDevice::SetObjectName(SamplerHandle handle, const char* name)
     // 在此之前 VkSampler 还没创建，所以名字只能停在池条目里。
     if (entry->sampler != VK_NULL_HANDLE && m_set_object_name_fn != nullptr && !entry->name.empty())
     {
-        VkDebugUtilsObjectNameInfoEXT info{ };
-        info.sType        = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
-        info.objectType   = VK_OBJECT_TYPE_SAMPLER;
+        VkDebugUtilsObjectNameInfoEXT info{};
+        info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT;
+        info.objectType = VK_OBJECT_TYPE_SAMPLER;
         info.objectHandle = reinterpret_cast<uint64_t>(entry->sampler);
-        info.pObjectName  = entry->name.c_str();
+        info.pObjectName = entry->name.c_str();
         m_set_object_name_fn(m_device, &info);
     }
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

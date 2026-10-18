@@ -61,14 +61,66 @@ powershell -File engine/cmake/check_rhi_boundary.ps1 -RenderDir <render 目录>
 它仍然受一条**更弱但仍有意义**的约束：不得直接调用原始后端 API
 （`ID3D12Device::` 等），只能通过 RHI 接口。见 `engine/cmake/README.md`。
 
+### 渲染器层 `renderer/`
+
+M6 开始填。**目前只有网格这一块**，其余（帧结构、pass 组织、材质、相机）
+还是计划中的。
+
+| 文件 | 内容 | 关键设计点 |
+|---|---|---|
+| `mesh.hpp/.cpp` | `Mesh` / `MeshDesc` / `MeshPool` / **`MakeStandardVertexLayout()`** | **顶点布局只有一处定义**；缓冲与布局是两件事 |
+
+#### 顶点布局：一处定义（这一块的实际内容）
+
+顶点布局（"POSITION 在 location 0、COLOR 在 1、各是什么格式、偏移多少"）
+原本散在三个探针里各写一遍。那是缺陷 15 的发生地：`cube_probe` 与 `scene`
+都把两个属性的 `location` 写成 0 —— 在 D3D12 上零症状（它用
+`SemanticName` + `SemanticIndex`，**根本不看 location**），
+在 Vulkan 上 PSO 创建失败。修的时候要两处都改，而"两处"正是问题所在。
+
+现在它是 `MakeStandardVertexLayout()` 里的**一份定义**，两个探针都从那里取。
+
+**可证伪性已验证**：在这一处把 `location` 改回重复，
+**两个探针、两个后端全部失败** —— 一处注入影响四个组合。
+
+而且它们**失败在不同的阶段**，这一点验证了"两处检查都要留"：
+
+| 探针 | 在哪一步被拦下 | 为什么 |
+|---|---|---|
+| `--cube-probe` | `CreateMesh` | 它走 `MeshPool`，建网格时就校验 |
+| `--scene` | `CreateRenderPipeline` | 它**不用** `MeshPool`（见下），只把布局交给 PSO |
+
+所以"只在 `CreateMesh` 里校验"是不够的 —— scene 那条路径绕过它。
+两处检查不是重复，是覆盖两条不同的路径。
+
+#### 为什么 `scene` 没有用 `MeshPool`
+
+因为它的形状**不一样**：`scene` 是"**一个索引缓冲配 16 个顶点缓冲**"
+（每个物体把自己的颜色烘进顶点里），而 `Mesh` 假设 VB 与 IB 成对。
+
+上一版把布局绑在 `Mesh` 上，结果装不下 scene。把布局单独提出来之后，
+两种形状都能用同一份定义：
+
+> **共享的应该是布局，不是缓冲。**
+
+把 scene 硬套进 `Mesh` 需要它建 16 份重复的索引数据 —— 那是让抽象
+反过来扭曲使用方。**抽象装不下第二种形状时，先问是不是抽象切错了地方。**
+
+### 计划中的部分
+
+`RenderObject` 与 `Renderer`（帧结构、pass 组织）**还没有实现**。
+接口草案在 `docs/renderer-layer-proposal.md` —— 那一份是提案，
+等 review 之后再写代码。原因见该文档开头。
+
 ### 公共层 `rhi/`
 
 | 文件 | 内容 | 关键设计点 |
 |---|---|---|
-| `types.hpp` | `Handle<Tag>`、枚举、`DeviceCaps` | 句柄 = `{index, generation}`；能力查询走结构体不走 `#if` |
+| `types.hpp` | `Handle<Tag>`、枚举、`DeviceCaps` | 句柄 = `{index, generation}`；能力查询走结构体不走 `#if`；**能力字段说"能用"不说"硬件有"** |
 | `descriptors.hpp` | 全部 Desc 结构体 | `PipelineLayoutDesc` 是绑定的唯一真源；set 0/1/2/3 按更新频率分区 |
 | `device.hpp` | `Device` 抽象 + 后端注册 | 资源创建只在这里；多态止于 `Device` |
 | `command_list.hpp` | 录制接口 | **没有、也永远不会有 `Create*`** |
+| `resource_pool.hpp` | 句柄池 | 公共层共享，两个后端一份实现；renderer 层也复用它 |
 | `rhi.cpp` | `InitializeRHI()` | 后端注册用显式调用，不用静态初始化自注册（链接器会丢目标文件） |
 | `backend.cpp` | 注册表实现 + 枚举转字符串 + 状态预设 | |
 

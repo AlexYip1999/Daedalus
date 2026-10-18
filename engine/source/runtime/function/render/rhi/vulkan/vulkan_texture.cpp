@@ -47,11 +47,10 @@ bool IsDepthTextureFormat(TextureFormat format)
 // 漏改一处的症状是"纹理创建成功但当作深度用时完全没有深度测试"。
 VkImageAspectFlags TextureAspect(TextureFormat format)
 {
-    return IsDepthTextureFormat(format) ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                        : VK_IMAGE_ASPECT_COLOR_BIT;
+    return IsDepthTextureFormat(format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
-} // namespace
+}  // namespace
 
 // ─────────────────────────────────────────────────────────────────────
 // 创建
@@ -60,17 +59,18 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
 {
     if (desc.width == 0 || desc.height == 0)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] CreateTexture: zero extent (%ux%u)\n",
-                     desc.width, desc.height);
-        return { };
+        std::fprintf(
+            stderr, "[RHI][Vulkan] CreateTexture: zero extent (%ux%u)\n", desc.width, desc.height);
+        return {};
     }
 
     const VkFormat format = ToVkFormat(desc.format);
     if (format == VK_FORMAT_UNDEFINED)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] CreateTexture: format %s is not a valid texture format\n",
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] CreateTexture: format %s is not a valid texture format\n",
                      ToString(desc.format));
-        return { };
+        return {};
     }
 
     const bool is_depth = IsDepthTextureFormat(desc.format);
@@ -91,8 +91,7 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
     //   STORAGE 只在 allow_uav 时加 —— **它不是无害的**：
     //     带 STORAGE 的图像在很多驱动上会失去压缩，代价是真实的带宽。
     //     这与 d3d12_texture.cpp 里 ALLOW_UNORDERED_ACCESS 同一个道理。
-    VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (is_depth)
     {
@@ -107,20 +106,20 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     }
 
-    VkImageCreateInfo image_info{ };
-    image_info.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    image_info.imageType     = VK_IMAGE_TYPE_2D;
-    image_info.format        = format;
-    image_info.extent        = { desc.width, desc.height, 1 };
-    image_info.mipLevels     = desc.mip_levels;
-    image_info.arrayLayers   = desc.array_size;
-    image_info.samples       = VK_SAMPLE_COUNT_1_BIT;
+    VkImageCreateInfo image_info{};
+    image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image_info.imageType = VK_IMAGE_TYPE_2D;
+    image_info.format = format;
+    image_info.extent = {desc.width, desc.height, 1};
+    image_info.mipLevels = desc.mip_levels;
+    image_info.arrayLayers = desc.array_size;
+    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
     // 【OPTIMAL 而不是 LINEAR】LINEAR 是给 CPU 直接读写的
     // （相当于 D3D12 的 ROW_MAJOR 布局），GPU 采样它极慢。
     // 教学阶段不需要 CPU 直接映射纹理，所以统一 OPTIMAL。
-    image_info.tiling        = VK_IMAGE_TILING_OPTIMAL;
-    image_info.usage         = usage;
-    image_info.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+    image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_info.usage = usage;
+    image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     // 【初始布局只有 UNDEFINED 这一个合法值】
     // 规范要求 initialLayout 必须是 UNDEFINED 或 PREINITIALIZED，
     // 填别的会被校验层直接拒绝。这与 D3D12 的 creation state 形成
@@ -128,25 +127,29 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
     image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     TextureMapEntry entry;
-    entry.layout          = VK_IMAGE_LAYOUT_UNDEFINED;
-    entry.info.width      = desc.width;
-    entry.info.height     = desc.height;
-    entry.info.depth      = desc.depth;
+    entry.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    entry.info.width = desc.width;
+    entry.info.height = desc.height;
+    entry.info.depth = desc.depth;
     entry.info.mip_levels = desc.mip_levels;
     entry.info.array_size = desc.array_size;
-    entry.info.format     = desc.format;
-    entry.info.is_valid   = true;
-    entry.is_back_buffer  = false;
-    entry.has_view        = true;
-    entry.name            = desc.debug_name ? desc.debug_name : "<unnamed texture>";
+    entry.info.format = desc.format;
+    entry.info.is_valid = true;
+    entry.is_back_buffer = false;
+    entry.has_view = true;
+    entry.name = desc.debug_name ? desc.debug_name : "<unnamed texture>";
 
     VkResult r = vkCreateImage(m_device, &image_info, nullptr, &entry.image);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkCreateImage('%s', %ux%u %s) failed (%d)\n",
-                     entry.name.c_str(), desc.width, desc.height,
-                     ToString(desc.format), static_cast<int>(r));
-        return { };
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] vkCreateImage('%s', %ux%u %s) failed (%d)\n",
+                     entry.name.c_str(),
+                     desc.width,
+                     desc.height,
+                     ToString(desc.format),
+                     static_cast<int>(r));
+        return {};
     }
 
     // ── ② 分配并绑定内存 ─────────────────────────────────────────
@@ -160,18 +163,18 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
     //
     // 【挑 DEVICE_LOCAL】纹理是给 GPU 读的，落在那上面最快。
     // 与 d3d12_texture.cpp 里"DEFAULT 堆"是同一个决定。
-    VkMemoryRequirements req{ };
+    VkMemoryRequirements req{};
     vkGetImageMemoryRequirements(m_device, entry.image, &req);
 
-    VkPhysicalDeviceMemoryProperties mem_props{ };
+    VkPhysicalDeviceMemoryProperties mem_props{};
     vkGetPhysicalDeviceMemoryProperties(m_physical_device, &mem_props);
 
     uint32_t mem_type = UINT32_MAX;
     for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i)
     {
         const bool supported = (req.memoryTypeBits & (1u << i)) != 0;
-        const bool wanted = (mem_props.memoryTypes[i].propertyFlags &
-                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+        const bool wanted =
+            (mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
         if (supported && wanted)
         {
             mem_type = i;
@@ -184,35 +187,40 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
         std::fprintf(stderr,
                      "[RHI][Vulkan] CreateTexture('%s'): no DEVICE_LOCAL memory type satisfies "
                      "the image requirements (0x%X)\n",
-                     entry.name.c_str(), req.memoryTypeBits);
+                     entry.name.c_str(),
+                     req.memoryTypeBits);
         vkDestroyImage(m_device, entry.image, nullptr);
-        return { };
+        return {};
     }
 
-    VkMemoryAllocateInfo alloc_info{ };
-    alloc_info.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc_info.allocationSize  = req.size;
+    VkMemoryAllocateInfo alloc_info{};
+    alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    alloc_info.allocationSize = req.size;
     alloc_info.memoryTypeIndex = mem_type;
 
     VkDeviceMemory memory = VK_NULL_HANDLE;
     r = vkAllocateMemory(m_device, &alloc_info, nullptr, &memory);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkAllocateMemory('%s', %llu bytes) failed (%d)\n",
-                     entry.name.c_str(), static_cast<unsigned long long>(req.size),
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] vkAllocateMemory('%s', %llu bytes) failed (%d)\n",
+                     entry.name.c_str(),
+                     static_cast<unsigned long long>(req.size),
                      static_cast<int>(r));
         vkDestroyImage(m_device, entry.image, nullptr);
-        return { };
+        return {};
     }
 
     r = vkBindImageMemory(m_device, entry.image, memory, 0);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkBindImageMemory('%s') failed (%d)\n",
-                     entry.name.c_str(), static_cast<int>(r));
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] vkBindImageMemory('%s') failed (%d)\n",
+                     entry.name.c_str(),
+                     static_cast<int>(r));
         vkDestroyImage(m_device, entry.image, nullptr);
         vkFreeMemory(m_device, memory, nullptr);
-        return { };
+        return {};
     }
     entry.memory = memory;
 
@@ -222,32 +230,34 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
     // 表达的，而 Vulkan 的渲染目标在 framebuffer 里就是一个 VkImageView。
     // 所以**两种用途共用同一个视图** —— 这也是为什么这里只有一个
     // view 字段，而 D3D12TextureEntry 里有 rtvs 数组和 dsv。
-    VkImageViewCreateInfo view_info{ };
-    view_info.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    view_info.image                           = entry.image;
-    view_info.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
-    view_info.format                          = format;
-    view_info.components                      = { VK_COMPONENT_SWIZZLE_IDENTITY,
-                                                  VK_COMPONENT_SWIZZLE_IDENTITY,
-                                                  VK_COMPONENT_SWIZZLE_IDENTITY,
-                                                  VK_COMPONENT_SWIZZLE_IDENTITY };
+    VkImageViewCreateInfo view_info{};
+    view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view_info.image = entry.image;
+    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_info.format = format;
+    view_info.components = {VK_COMPONENT_SWIZZLE_IDENTITY,
+                            VK_COMPONENT_SWIZZLE_IDENTITY,
+                            VK_COMPONENT_SWIZZLE_IDENTITY,
+                            VK_COMPONENT_SWIZZLE_IDENTITY};
     // 【aspect 写错是"创建成功但完全不能用"的典型】
     // 颜色图像配 DEPTH aspect 会创建失败；深度图像配 COLOR aspect
     // 在部分驱动上**能创建成功**，然后在渲染时静默失去深度测试。
-    view_info.subresourceRange.aspectMask     = TextureAspect(desc.format);
-    view_info.subresourceRange.baseMipLevel   = 0;
-    view_info.subresourceRange.levelCount     = desc.mip_levels;
+    view_info.subresourceRange.aspectMask = TextureAspect(desc.format);
+    view_info.subresourceRange.baseMipLevel = 0;
+    view_info.subresourceRange.levelCount = desc.mip_levels;
     view_info.subresourceRange.baseArrayLayer = 0;
-    view_info.subresourceRange.layerCount     = desc.array_size;
+    view_info.subresourceRange.layerCount = desc.array_size;
 
     r = vkCreateImageView(m_device, &view_info, nullptr, &entry.view);
     if (r != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkCreateImageView('%s') failed (%d)\n",
-                     entry.name.c_str(), static_cast<int>(r));
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] vkCreateImageView('%s') failed (%d)\n",
+                     entry.name.c_str(),
+                     static_cast<int>(r));
         vkDestroyImage(m_device, entry.image, nullptr);
         vkFreeMemory(m_device, memory, nullptr);
-        return { };
+        return {};
     }
 
     // ── ④ 把 layout 变成真的 ─────────────────────────────────────
@@ -261,21 +271,23 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
     // 的说明：让**记账成真**。不转的话记录的初始状态与物理布局
     // 不一致，于是调用者按查询结果写 before 就会被报成"不符"。
     const VkImageLayout initial_layout = ToVkState(desc.initial_state).layout;
-    const VkImageLayout upload_layout  = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    const VkImageAspectFlags aspect    = TextureAspect(desc.format);
+    const VkImageLayout upload_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const VkImageAspectFlags aspect = TextureAspect(desc.format);
 
     if (desc.initial_data != nullptr)
     {
         // 上传路径：UNDEFINED -> TRANSFER_DST ->（拷贝）-> initial_state
-        if (!TransitionImageOneTime(entry.image, VK_IMAGE_LAYOUT_UNDEFINED, upload_layout,
-                                    aspect, entry.name.c_str()))
+        if (!TransitionImageOneTime(
+                entry.image, VK_IMAGE_LAYOUT_UNDEFINED, upload_layout, aspect, entry.name.c_str()))
         {
-            std::fprintf(stderr, "[RHI][Vulkan] CreateTexture('%s'): could not move the image to "
-                                 "TRANSFER_DST; releasing it.\n", entry.name.c_str());
+            std::fprintf(stderr,
+                         "[RHI][Vulkan] CreateTexture('%s'): could not move the image to "
+                         "TRANSFER_DST; releasing it.\n",
+                         entry.name.c_str());
             vkDestroyImageView(m_device, entry.view, nullptr);
             vkDestroyImage(m_device, entry.image, nullptr);
             vkFreeMemory(m_device, memory, nullptr);
-            return { };
+            return {};
         }
 
         if (!UploadImageViaStaging(entry, desc.initial_data))
@@ -283,12 +295,14 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
             // 【上传失败也返回空句柄，与缓冲侧同一个判断】
             // 一张内容未定义的纹理表现为"采样到全黑"或"采样到垃圾"，
             // 而"创建成功但内容是错的"比"创建失败"难查得多。
-            std::fprintf(stderr, "[RHI][Vulkan] CreateTexture('%s'): staging upload failed; "
-                                 "releasing it.\n", entry.name.c_str());
+            std::fprintf(stderr,
+                         "[RHI][Vulkan] CreateTexture('%s'): staging upload failed; "
+                         "releasing it.\n",
+                         entry.name.c_str());
             vkDestroyImageView(m_device, entry.view, nullptr);
             vkDestroyImage(m_device, entry.image, nullptr);
             vkFreeMemory(m_device, memory, nullptr);
-            return { };
+            return {};
         }
     }
 
@@ -297,17 +311,18 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
     // 没有上传时是 UNDEFINED -> initial_layout（一步到位）。
     // 写错的表现是校验层报 oldLayout 不符 —— 而那是**真的不符**，
     // 因为物理布局确实不是你以为的那个。
-    const VkImageLayout move_from = (desc.initial_data != nullptr) ? upload_layout
-                                                                   : VK_IMAGE_LAYOUT_UNDEFINED;
-    if (!TransitionImageOneTime(entry.image, move_from, initial_layout,
-                                aspect, entry.name.c_str()))
+    const VkImageLayout move_from =
+        (desc.initial_data != nullptr) ? upload_layout : VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!TransitionImageOneTime(entry.image, move_from, initial_layout, aspect, entry.name.c_str()))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] CreateTexture('%s'): could not move the image to its "
-                             "initial layout; releasing it.\n", entry.name.c_str());
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] CreateTexture('%s'): could not move the image to its "
+                     "initial layout; releasing it.\n",
+                     entry.name.c_str());
         vkDestroyImageView(m_device, entry.view, nullptr);
         vkDestroyImage(m_device, entry.image, nullptr);
         vkFreeMemory(m_device, memory, nullptr);
-        return { };
+        return {};
     }
 
     entry.layout = initial_layout;
@@ -338,7 +353,10 @@ TextureHandle VulkanDevice::CreateTexture(const TextureDesc& desc)
     // 这类警告没有误报，永远指向真 bug，不该靠"记得看"来兜住。
     std::fprintf(stderr,
                  "[RHI][Vulkan] texture created: '%s' %ux%u %s%s%s%s (mips=%u, layers=%u, %s)\n",
-                 entry.name.c_str(), desc.width, desc.height, ToString(desc.format),
+                 entry.name.c_str(),
+                 desc.width,
+                 desc.height,
+                 ToString(desc.format),
                  desc.is_render_target ? " [color attachment]" : "",
                  is_depth ? " [depth attachment]" : "",
                  desc.initial_data ? " [uploaded]" : "",
@@ -357,7 +375,8 @@ void VulkanDevice::Destroy(TextureHandle handle)
     TextureMapEntry released;
     if (!m_textures.Release(handle, released))
     {
-        std::fprintf(stderr, "[RHI][Vulkan] Destroy(texture): invalid or already-destroyed handle\n");
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] Destroy(texture): invalid or already-destroyed handle\n");
         return;
     }
 
@@ -393,4 +412,4 @@ void VulkanDevice::Destroy(TextureHandle handle)
     }
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

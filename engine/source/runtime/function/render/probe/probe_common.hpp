@@ -35,14 +35,14 @@ struct Mat4
 
 inline Mat4 Identity()
 {
-    Mat4 r{ };
+    Mat4 r{};
     r.m[0][0] = r.m[1][1] = r.m[2][2] = r.m[3][3] = 1.0f;
     return r;
 }
 
 inline Mat4 Multiply(const Mat4& a, const Mat4& b)
 {
-    Mat4 r{ };
+    Mat4 r{};
     for (int i = 0; i < 4; ++i)
     {
         for (int j = 0; j < 4; ++j)
@@ -63,10 +63,12 @@ inline Mat4 MakeRotationY(float angle_radians, float scale)
 {
     const float c = std::cos(angle_radians) * scale;
     const float s = std::sin(angle_radians) * scale;
-    Mat4 r{ };
-    r.m[0][0] = c;    r.m[0][2] = -s;
+    Mat4 r{};
+    r.m[0][0] = c;
+    r.m[0][2] = -s;
     r.m[1][1] = scale;
-    r.m[2][0] = s;    r.m[2][2] = c;
+    r.m[2][0] = s;
+    r.m[2][2] = c;
     r.m[3][3] = 1.0f;
     return r;
 }
@@ -77,8 +79,10 @@ inline Mat4 MakeRotationX(float angle_radians)
     const float c = std::cos(angle_radians);
     const float s = std::sin(angle_radians);
     Mat4 r = Identity();
-    r.m[1][1] = c;   r.m[1][2] = s;
-    r.m[2][1] = -s;  r.m[2][2] = c;
+    r.m[1][1] = c;
+    r.m[1][2] = s;
+    r.m[2][1] = -s;
+    r.m[2][2] = c;
     return r;
 }
 
@@ -96,7 +100,7 @@ inline Mat4 MakePerspective(float fov_y_radians, float aspect, float near_z, flo
 {
     const float h = 1.0f / std::tan(0.5f * fov_y_radians);
     const float w = h / aspect;
-    Mat4 r{ };
+    Mat4 r{};
     r.m[0][0] = w;
     r.m[1][1] = h;
     r.m[2][2] = far_z / (far_z - near_z);
@@ -127,9 +131,9 @@ inline Mat4 MakeViewFromZ(float z_distance)
 // ─────────────────────────────────────────────────────────────────────
 struct FrameConstants
 {
-    Mat4  view;
-    Mat4  proj;
-    Mat4  view_proj;
+    Mat4 view;
+    Mat4 proj;
+    Mat4 view_proj;
     float camera_position[3];
     float time_seconds;
 };
@@ -152,4 +156,4 @@ inline bool Step(const char* tag, bool ok, const char* what)
     return ok;
 }
 
-} // namespace Daedalus::Probe
+}  // namespace Daedalus::Probe

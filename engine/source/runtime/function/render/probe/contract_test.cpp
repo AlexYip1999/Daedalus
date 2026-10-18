@@ -38,34 +38,35 @@ namespace Daedalus::Render
 
 namespace
 {
-    uint32_t g_checks = 0;
-    uint32_t g_failures = 0;
+uint32_t g_checks = 0;
+uint32_t g_failures = 0;
 
-    void Check(bool ok, const char* what)
+void Check(bool ok, const char* what)
+{
+    ++g_checks;
+    if (!ok)
     {
-        ++g_checks;
-        if (!ok)
-        {
-            ++g_failures;
-            std::fprintf(stderr, "[contract] FAIL: %s\n", what);
-        }
+        ++g_failures;
+        std::fprintf(stderr, "[contract] FAIL: %s\n", what);
     }
+}
 
-    template <typename T>
-    void CheckTriviallyCopyable(const char* what)
-    {
-        // 描述结构体必须是可平凡复制的纯数据 —— 后端会按值接收它们，
-        // 并在内部保存副本。带虚函数或自定义拷贝语义的类型会让
-        // "描述"这个概念变得不清晰。
-        Check(std::is_trivially_copyable<T>::value ||
-              std::is_trivially_copy_assignable<T>::value, what);
-    }
-} // namespace
+template<typename T>
+void CheckTriviallyCopyable(const char* what)
+{
+    // 描述结构体必须是可平凡复制的纯数据 —— 后端会按值接收它们，
+    // 并在内部保存副本。带虚函数或自定义拷贝语义的类型会让
+    // "描述"这个概念变得不清晰。
+    Check(std::is_trivially_copyable<T>::value || std::is_trivially_copy_assignable<T>::value,
+          what);
+}
+}  // namespace
 
 int RunContractTest()
 {
     std::fprintf(stderr, "\n=== RHI abstraction contract test ===\n");
-    std::fprintf(stderr, "[contract] headers included without any backend: %s\n",
+    std::fprintf(stderr,
+                 "[contract] headers included without any backend: %s\n",
 #if PLATFORM_WINDOWS
                  "D3D12 available but deliberately not used"
 #else
@@ -82,7 +83,7 @@ int RunContractTest()
         Check(!invalid.IsValid(), "default-constructed handle is invalid");
         Check(!static_cast<bool>(invalid), "invalid handle converts to false");
 
-        Daedalus::RHI::TextureHandle valid{ 7, 1 };
+        Daedalus::RHI::TextureHandle valid{7, 1};
         Check(valid.IsValid(), "handle with a real index is valid");
         Check(static_cast<bool>(valid), "valid handle converts to true");
 
@@ -98,8 +99,8 @@ int RunContractTest()
         // generation 参与相等性判断 —— 这是"悬垂句柄可检测"的基础。
         // 若相等性只比 index，那么槽位被回收再分配后，旧句柄会
         // 静默地指向新资源。
-        const Daedalus::RHI::TextureHandle old_gen{ 7, 1 };
-        const Daedalus::RHI::TextureHandle new_gen{ 7, 2 };
+        const Daedalus::RHI::TextureHandle old_gen{7, 1};
+        const Daedalus::RHI::TextureHandle new_gen{7, 2};
         Check(old_gen != new_gen, "same index with different generation compares unequal");
         Check(valid == old_gen, "same index and generation compares equal");
     }
@@ -134,14 +135,17 @@ int RunContractTest()
 
         // 条目用最简单的结构 —— 池不关心 T 是什么，
         // 而测试也不该把池的性质与某个具体条目类型混在一起。
-        struct Entry { int marker { 0 }; };
+        struct Entry
+        {
+            int marker{0};
+        };
 
         ResourcePool<Entry, TextureTag> pool;
 
         Check(pool.live_count() == 0, "a fresh pool has no live entries");
 
-        TextureHandle a = pool.Allocate(Entry{ 100 });
-        TextureHandle b = pool.Allocate(Entry{ 200 });
+        TextureHandle a = pool.Allocate(Entry{100});
+        TextureHandle b = pool.Allocate(Entry{200});
         Check(a.IsValid() && b.IsValid(), "Allocate returns valid handles");
         Check(a != b, "two Allocate calls return different handles");
         Check(pool.live_count() == 2, "live_count tracks allocations");
@@ -153,7 +157,7 @@ int RunContractTest()
         Check(pb != nullptr && pb->marker == 200, "Get returns the RIGHT entry per handle");
 
         // 无效句柄
-        TextureHandle garbage{ 9999, 1 };
+        TextureHandle garbage{9999, 1};
         Check(pool.Get(garbage) == nullptr, "Get on an out-of-range handle returns nullptr");
         Check(!pool.Matches(garbage), "Matches rejects an out-of-range handle");
 
@@ -174,7 +178,7 @@ int RunContractTest()
         Check(!pool.Release(a, again), "releasing the same handle twice returns false");
 
         // ── 【核心】复用槽位后，新旧句柄必须可区分 ────────────────
-        TextureHandle c = pool.Allocate(Entry{ 300 });
+        TextureHandle c = pool.Allocate(Entry{300});
         Check(c.index == a.index, "the freed slot index is reused (the pool does not grow)");
         Check(c != a, "the recycled slot produces a handle UNEQUAL to the old one");
         Check(pool.Get(a) == nullptr,
@@ -190,7 +194,11 @@ int RunContractTest()
 
         // ForEachAlive 只应看到活着的两个
         uint32_t seen = 0;
-        pool.ForEachAlive([&](TextureHandle, const Entry&) { ++seen; });
+        pool.ForEachAlive(
+            [&](TextureHandle, const Entry&)
+            {
+                ++seen;
+            });
         Check(seen == 2, "ForEachAlive visits exactly the live entries");
     }
 
@@ -226,7 +234,8 @@ int RunContractTest()
             if (name == nullptr || std::strcmp(name, "Unknown") == 0)
             {
                 all_named = false;
-                std::fprintf(stderr, "[contract]   unnamed ResourceState value %d\n",
+                std::fprintf(stderr,
+                             "[contract]   unnamed ResourceState value %d\n",
                              static_cast<int>(state));
             }
         }
@@ -256,7 +265,7 @@ int RunContractTest()
                 Daedalus::RHI::StoreOp::DontCare,
             };
 
-            bool loads_named  = true;
+            bool loads_named = true;
             bool stores_named = true;
             for (Daedalus::RHI::LoadOp op : loads)
             {
@@ -264,8 +273,8 @@ int RunContractTest()
                 if (name == nullptr || std::strcmp(name, "Unknown") == 0)
                 {
                     loads_named = false;
-                    std::fprintf(stderr, "[contract]   unnamed LoadOp value %d\n",
-                                 static_cast<int>(op));
+                    std::fprintf(
+                        stderr, "[contract]   unnamed LoadOp value %d\n", static_cast<int>(op));
                 }
             }
             for (Daedalus::RHI::StoreOp op : stores)
@@ -274,11 +283,11 @@ int RunContractTest()
                 if (name == nullptr || std::strcmp(name, "Unknown") == 0)
                 {
                     stores_named = false;
-                    std::fprintf(stderr, "[contract]   unnamed StoreOp value %d\n",
-                                 static_cast<int>(op));
+                    std::fprintf(
+                        stderr, "[contract]   unnamed StoreOp value %d\n", static_cast<int>(op));
                 }
             }
-            Check(loads_named,  "every LoadOp has a name");
+            Check(loads_named, "every LoadOp has a name");
             Check(stores_named, "every StoreOp has a name");
 
             // RenderTargets 的默认值必须是"不改动已有内容"。
@@ -322,7 +331,8 @@ int RunContractTest()
             if (name == nullptr || std::strcmp(name, "Unknown") == 0)
             {
                 all_formats_named = false;
-                std::fprintf(stderr, "[contract]   unnamed TextureFormat value %d\n",
+                std::fprintf(stderr,
+                             "[contract]   unnamed TextureFormat value %d\n",
                              static_cast<int>(format));
             }
         }
@@ -339,7 +349,8 @@ int RunContractTest()
         // 后端名必须与枚举一一对应 —— 注册表按它查表
         Check(std::strcmp(Daedalus::RHI::ToString(Daedalus::RHI::BackendApi::D3D12), "D3D12") == 0,
               "BackendApi::D3D12 stringifies to \"D3D12\"");
-        Check(std::strcmp(Daedalus::RHI::ToString(Daedalus::RHI::BackendApi::Vulkan), "Vulkan") == 0,
+        Check(std::strcmp(Daedalus::RHI::ToString(Daedalus::RHI::BackendApi::Vulkan), "Vulkan") ==
+                  0,
               "BackendApi::Vulkan stringifies to \"Vulkan\"");
     }
 
@@ -356,7 +367,7 @@ int RunContractTest()
         set0.set = Daedalus::RHI::BindingSetSlot::kFrame;
         Daedalus::RHI::BindingDesc cb;
         cb.binding = 0;
-        cb.type    = Daedalus::RHI::BindingType::UniformBuffer;
+        cb.type = Daedalus::RHI::BindingType::UniformBuffer;
         set0.bindings.push_back(cb);
         layout.sets.push_back(set0);
 
@@ -418,9 +429,12 @@ int RunContractTest()
         layout.stride = 24;
 
         Daedalus::RHI::VertexAttribute a;
-        a.location = 0; a.format = Daedalus::RHI::TextureFormat::R32G32B32_FLOAT;
+        a.location = 0;
+        a.format = Daedalus::RHI::TextureFormat::R32G32B32_FLOAT;
         Daedalus::RHI::VertexAttribute b;
-        b.location = 1; b.offset = 12; b.format = Daedalus::RHI::TextureFormat::R32G32B32_FLOAT;
+        b.location = 1;
+        b.offset = 12;
+        b.format = Daedalus::RHI::TextureFormat::R32G32B32_FLOAT;
 
         layout.attributes.push_back(a);
         layout.attributes.push_back(b);
@@ -455,8 +469,7 @@ int RunContractTest()
         // 允许 vtable 指针，所以只断言"不大于一个指针很多"。
         Check(sizeof(Device) <= 2 * sizeof(void*),
               "Device carries no data members (only a vtable pointer)");
-        Check(sizeof(CommandList) <= 2 * sizeof(void*),
-              "CommandList carries no data members");
+        Check(sizeof(CommandList) <= 2 * sizeof(void*), "CommandList carries no data members");
     }
 
     // ── 汇总 ─────────────────────────────────────────────────────
@@ -471,4 +484,4 @@ int RunContractTest()
     return g_failures == 0 ? 0 : 1;
 }
 
-} // namespace Daedalus::Render
+}  // namespace Daedalus::Render

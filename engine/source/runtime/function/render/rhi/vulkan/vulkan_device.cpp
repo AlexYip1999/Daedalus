@@ -38,18 +38,17 @@ namespace
 // 而"淹没"与"没报"对排查是一回事。
 //
 // 只打 Warning / Error。要看 INFO 时把下面第一个判断去掉即可。
-VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
-    VkDebugUtilsMessageSeverityFlagBitsEXT      severity,
-    VkDebugUtilsMessageTypeFlagsEXT             /*type*/,
-    const VkDebugUtilsMessengerCallbackDataEXT* data,
-    void*                                       /*user_data*/)
+VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                             VkDebugUtilsMessageTypeFlagsEXT /*type*/,
+                                             const VkDebugUtilsMessengerCallbackDataEXT* data,
+                                             void* /*user_data*/)
 {
     if (severity < VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
     {
-        return VK_FALSE;   // 不是"失败"，只是"不要这个级别的消息"
+        return VK_FALSE;  // 不是"失败"，只是"不要这个级别的消息"
     }
 
-    const char* level = (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ? "ERROR"
+    const char* level = (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)   ? "ERROR"
                       : (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) ? "WARNING"
                                                                                       : "INFO";
     std::fprintf(stderr, "[VK][%s] %s\n", level, data && data->pMessage ? data->pMessage : "?");
@@ -62,13 +61,13 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
 
 VkDebugUtilsMessengerCreateInfoEXT MakeMessengerInfo()
 {
-    VkDebugUtilsMessengerCreateInfoEXT info{ };
+    VkDebugUtilsMessengerCreateInfoEXT info{};
     info.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
     info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
                            VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-    info.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
-                           VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
-                           VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    info.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
     info.pfnUserCallback = DebugCallback;
     return info;
 }
@@ -77,14 +76,15 @@ VkDebugUtilsMessengerCreateInfoEXT MakeMessengerInfo()
 std::vector<std::string> QueryInstanceExtensions()
 {
     uint32_t count = 0;
-    if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) != VK_SUCCESS || count == 0)
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) != VK_SUCCESS ||
+        count == 0)
     {
-        return { };
+        return {};
     }
     std::vector<VkExtensionProperties> props(count);
     if (vkEnumerateInstanceExtensionProperties(nullptr, &count, props.data()) != VK_SUCCESS)
     {
-        return { };
+        return {};
     }
     std::vector<std::string> out;
     out.reserve(count);
@@ -109,14 +109,14 @@ const char* DeviceTypeName(VkPhysicalDeviceType type)
     switch (type)
     {
         case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return "integrated";
-        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:   return "discrete";
-        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:    return "virtual";
-        case VK_PHYSICAL_DEVICE_TYPE_CPU:            return "software";
-        default:                                     return "other";
+        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return "discrete";
+        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return "virtual";
+        case VK_PHYSICAL_DEVICE_TYPE_CPU: return "software";
+        default: return "other";
     }
 }
 
-} // namespace
+}  // namespace
 
 // ─────────────────────────────────────────────────────────────────────
 // 实例
@@ -145,8 +145,14 @@ bool VulkanDevice::CreateVulkanInstance(const DeviceDesc& desc)
     constexpr const char* kPlatformSurface = "VK_KHR_xlib_surface";
 #endif
 
-    if (HasExtension(available, "VK_KHR_surface"))       { extensions.push_back("VK_KHR_surface"); }
-    if (HasExtension(available, kPlatformSurface))       { extensions.push_back(kPlatformSurface); }
+    if (HasExtension(available, "VK_KHR_surface"))
+    {
+        extensions.push_back("VK_KHR_surface");
+    }
+    if (HasExtension(available, kPlatformSurface))
+    {
+        extensions.push_back(kPlatformSurface);
+    }
 
     if (extensions.empty())
     {
@@ -168,7 +174,8 @@ bool VulkanDevice::CreateVulkanInstance(const DeviceDesc& desc)
     if (desc.enable_validation)
     {
         uint32_t layer_count = 0;
-        if (vkEnumerateInstanceLayerProperties(&layer_count, nullptr) == VK_SUCCESS && layer_count > 0)
+        if (vkEnumerateInstanceLayerProperties(&layer_count, nullptr) == VK_SUCCESS &&
+            layer_count > 0)
         {
             std::vector<VkLayerProperties> props(layer_count);
             if (vkEnumerateInstanceLayerProperties(&layer_count, props.data()) == VK_SUCCESS)
@@ -209,25 +216,25 @@ bool VulkanDevice::CreateVulkanInstance(const DeviceDesc& desc)
         }
     }
 
-    VkApplicationInfo app_info{ };
-    app_info.sType              = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app_info.pApplicationName   = desc.debug_name ? desc.debug_name : "Daedalus";
+    VkApplicationInfo app_info{};
+    app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app_info.pApplicationName = desc.debug_name ? desc.debug_name : "Daedalus";
     app_info.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
-    app_info.pEngineName        = "Daedalus";
-    app_info.engineVersion      = VK_MAKE_VERSION(0, 1, 0);
+    app_info.pEngineName = "Daedalus";
+    app_info.engineVersion = VK_MAKE_VERSION(0, 1, 0);
     // apiVersion 填 1.3：目标环境里要用 VK_KHR_dynamic_rendering
     // （它 1.3 起进核心），以及 synchronization2。
     // 【填高了会怎样】驱动的 instance 创建直接失败，报
     // VK_ERROR_INCOMPATIBLE_DRIVER —— 而错误信息不会说"你的驱动太老"。
-    app_info.apiVersion         = VK_API_VERSION_1_3;
+    app_info.apiVersion = VK_API_VERSION_1_3;
 
-    VkInstanceCreateInfo create_info{ };
-    create_info.sType                   = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    create_info.pApplicationInfo        = &app_info;
-    create_info.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
+    VkInstanceCreateInfo create_info{};
+    create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    create_info.pApplicationInfo = &app_info;
+    create_info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     create_info.ppEnabledExtensionNames = extensions.data();
-    create_info.enabledLayerCount       = static_cast<uint32_t>(layers.size());
-    create_info.ppEnabledLayerNames     = layers.data();
+    create_info.enabledLayerCount = static_cast<uint32_t>(layers.size());
+    create_info.ppEnabledLayerNames = layers.data();
 
     // 【把调试回调同时挂在 instance 创建期间】
     // 否则 vkCreateInstance / vkDestroyInstance 自身产生的问题
@@ -241,7 +248,8 @@ bool VulkanDevice::CreateVulkanInstance(const DeviceDesc& desc)
     const VkResult result = vkCreateInstance(&create_info, nullptr, &m_instance);
     if (result != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkCreateInstance failed (VkResult=%d)\n",
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] vkCreateInstance failed (VkResult=%d)\n",
                      static_cast<int>(result));
         if (result == VK_ERROR_INCOMPATIBLE_DRIVER)
         {
@@ -259,7 +267,8 @@ bool VulkanDevice::CreateVulkanInstance(const DeviceDesc& desc)
                  "[RHI][Vulkan] instance created: api=%u.%u extensions=%zu validation=%s\n",
                  VK_API_VERSION_MAJOR(app_info.apiVersion),
                  VK_API_VERSION_MINOR(app_info.apiVersion),
-                 extensions.size(), layers.empty() ? "off" : "on");
+                 extensions.size(),
+                 layers.empty() ? "off" : "on");
 
     m_caps.debug_layer_enabled = !layers.empty();
     return true;
@@ -284,7 +293,7 @@ bool VulkanDevice::SetupDebugMessenger(const DeviceDesc& desc)
 
     if (!m_caps.debug_layer_enabled || m_instance == VK_NULL_HANDLE)
     {
-        return true;   // 没开校验层就没有回调，这不是失败
+        return true;  // 没开校验层就没有回调，这不是失败
     }
 
     // vkCreateDebugUtilsMessengerEXT 是**扩展函数**，必须用
@@ -303,7 +312,8 @@ bool VulkanDevice::SetupDebugMessenger(const DeviceDesc& desc)
     const VkResult result = create_fn(m_instance, &info, nullptr, &m_debug_messenger);
     if (result != VK_SUCCESS)
     {
-        std::fprintf(stderr, "[RHI][Vulkan] vkCreateDebugUtilsMessengerEXT failed (%d)\n",
+        std::fprintf(stderr,
+                     "[RHI][Vulkan] vkCreateDebugUtilsMessengerEXT failed (%d)\n",
                      static_cast<int>(result));
         m_caps.debug_layer_enabled = false;
     }
@@ -340,11 +350,11 @@ bool VulkanDevice::PickPhysicalDevice(const DeviceDesc& desc)
     // 枚举顺序不保证（同一台机器重装驱动后顺序可能变）。
     struct Candidate
     {
-        VkPhysicalDevice     device { VK_NULL_HANDLE };
-        VkPhysicalDeviceType type { VK_PHYSICAL_DEVICE_TYPE_OTHER };
-        uint64_t             vram { 0 };
-        std::string          name;
-        uint32_t             api_version { 0 };
+        VkPhysicalDevice device{VK_NULL_HANDLE};
+        VkPhysicalDeviceType type{VK_PHYSICAL_DEVICE_TYPE_OTHER};
+        uint64_t vram{0};
+        std::string name;
+        uint32_t api_version{0};
     };
 
     std::vector<Candidate> candidates;
@@ -352,10 +362,10 @@ bool VulkanDevice::PickPhysicalDevice(const DeviceDesc& desc)
 
     for (VkPhysicalDevice dev : devices)
     {
-        VkPhysicalDeviceProperties props{ };
+        VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(dev, &props);
 
-        VkPhysicalDeviceMemoryProperties mem{ };
+        VkPhysicalDeviceMemoryProperties mem{};
         vkGetPhysicalDeviceMemoryProperties(dev, &mem);
 
         // 本设备堆里最大的那一块 —— 与 DXGI 的 DedicatedVideoMemory 语义接近
@@ -369,42 +379,55 @@ bool VulkanDevice::PickPhysicalDevice(const DeviceDesc& desc)
         }
 
         Candidate c;
-        c.device      = dev;
-        c.type        = props.deviceType;
-        c.vram        = largest_heap;
-        c.name        = props.deviceName;
+        c.device = dev;
+        c.type = props.deviceType;
+        c.vram = largest_heap;
+        c.name = props.deviceName;
         c.api_version = props.apiVersion;
         candidates.push_back(std::move(c));
 
-        std::fprintf(stderr, "[RHI][Vulkan]   device: %-40s type=%-9s vram=%6.2f GiB  api=%u.%u\n",
-                     candidates.back().name.c_str(), DeviceTypeName(c.type),
+        std::fprintf(stderr,
+                     "[RHI][Vulkan]   device: %-40s type=%-9s vram=%6.2f GiB  api=%u.%u\n",
+                     candidates.back().name.c_str(),
+                     DeviceTypeName(c.type),
                      static_cast<double>(c.vram) / (1024.0 * 1024.0 * 1024.0),
-                     VK_API_VERSION_MAJOR(c.api_version), VK_API_VERSION_MINOR(c.api_version));
+                     VK_API_VERSION_MAJOR(c.api_version),
+                     VK_API_VERSION_MINOR(c.api_version));
     }
 
     // 独显优先，其次显存大者
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-        const bool a_discrete = (a.type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
-        const bool b_discrete = (b.type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
-        if (a_discrete != b_discrete) { return a_discrete; }
-        return a.vram > b.vram;
-    });
+    std::sort(candidates.begin(),
+              candidates.end(),
+              [](const Candidate& a, const Candidate& b)
+              {
+                  const bool a_discrete = (a.type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+                  const bool b_discrete = (b.type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+                  if (a_discrete != b_discrete)
+                  {
+                      return a_discrete;
+                  }
+                  return a.vram > b.vram;
+              });
 
     // adapter_index == 0 是"自动挑选"（与 D3D12 侧同义）
     const uint32_t index = (desc.adapter_index == 0) ? 0 : (desc.adapter_index - 1);
     if (index >= candidates.size())
     {
-        std::fprintf(stderr,
-                     "[RHI][Vulkan] adapter_index %u is out of range (only %zu device(s) present)\n",
-                     desc.adapter_index, candidates.size());
+        std::fprintf(
+            stderr,
+            "[RHI][Vulkan] adapter_index %u is out of range (only %zu device(s) present)\n",
+            desc.adapter_index,
+            candidates.size());
         return false;
     }
 
     m_physical_device = candidates[index].device;
-    m_adapter_name    = candidates[index].name;
+    m_adapter_name = candidates[index].name;
 
-    std::fprintf(stderr, "[RHI][Vulkan] selected: %s (%s)\n",
-                 m_adapter_name.c_str(), DeviceTypeName(candidates[index].type));
+    std::fprintf(stderr,
+                 "[RHI][Vulkan] selected: %s (%s)\n",
+                 m_adapter_name.c_str(),
+                 DeviceTypeName(candidates[index].type));
 
     // ── 检查必需特性 ─────────────────────────────────────────────
     //
@@ -452,24 +475,36 @@ bool VulkanDevice::CreateLogicalDevice(const DeviceDesc& desc)
     // 三个逻辑类型可能落到同一个族上。我们的处理是记录映射关系，
     // 而不是假设"一族一类"。
     int32_t graphics_family = -1;
-    int32_t compute_family  = -1;
+    int32_t compute_family = -1;
     int32_t transfer_family = -1;
 
     for (uint32_t i = 0; i < family_count; ++i)
     {
         const VkQueueFamilyProperties& f = families[i];
         const bool graphics = (f.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
-        const bool compute  = (f.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
+        const bool compute = (f.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
         const bool transfer = (f.queueFlags & VK_QUEUE_TRANSFER_BIT) != 0;
 
         std::fprintf(stderr,
-                     "[RHI][Vulkan]   queue family %u: count=%u%s%s%s\n", i, f.queueCount,
-                     graphics ? " graphics" : "", compute ? " compute" : "",
+                     "[RHI][Vulkan]   queue family %u: count=%u%s%s%s\n",
+                     i,
+                     f.queueCount,
+                     graphics ? " graphics" : "",
+                     compute ? " compute" : "",
                      transfer ? " transfer" : "");
 
-        if (graphics && graphics_family < 0) { graphics_family = static_cast<int32_t>(i); }
-        if (compute  && compute_family  < 0) { compute_family  = static_cast<int32_t>(i); }
-        if (transfer && transfer_family < 0) { transfer_family = static_cast<int32_t>(i); }
+        if (graphics && graphics_family < 0)
+        {
+            graphics_family = static_cast<int32_t>(i);
+        }
+        if (compute && compute_family < 0)
+        {
+            compute_family = static_cast<int32_t>(i);
+        }
+        if (transfer && transfer_family < 0)
+        {
+            transfer_family = static_cast<int32_t>(i);
+        }
     }
 
     if (graphics_family < 0)
@@ -490,7 +525,8 @@ bool VulkanDevice::CreateLogicalDevice(const DeviceDesc& desc)
     std::vector<VkExtensionProperties> ext_props(ext_count);
     if (ext_count > 0)
     {
-        vkEnumerateDeviceExtensionProperties(m_physical_device, nullptr, &ext_count, ext_props.data());
+        vkEnumerateDeviceExtensionProperties(
+            m_physical_device, nullptr, &ext_count, ext_props.data());
     }
     std::vector<std::string> device_exts;
     device_exts.reserve(ext_props.size());
@@ -511,12 +547,12 @@ bool VulkanDevice::CreateLogicalDevice(const DeviceDesc& desc)
     }
 
     // ── 特性 ─────────────────────────────────────────────────────
-    VkPhysicalDeviceFeatures features{ };
+    VkPhysicalDeviceFeatures features{};
     // 【为什么这里几乎什么都不开】
     // 每开一个特性就要多一处与之配套的代码路径。先只开真正需要的，
     // 等对应的功能实现时再逐个加 —— 反过来（先全开、后补实现）
     // 会让"某个特性其实没被正确使用"这类问题隐藏很久。
-    features.fillModeNonSolid = VK_TRUE;   // 线框模式，RasterState::Wireframe 需要
+    features.fillModeNonSolid = VK_TRUE;  // 线框模式，RasterState::Wireframe 需要
 
     // 【samplerAnisotropy：本轮新增，而且必须先查再开】
     //
@@ -531,7 +567,7 @@ bool VulkanDevice::CreateLogicalDevice(const DeviceDesc& desc)
     //
     // 这里选"查到了就开，没查到就在 CreateSampler 里拒绝"。
     {
-        VkPhysicalDeviceFeatures supported{ };
+        VkPhysicalDeviceFeatures supported{};
         vkGetPhysicalDeviceFeatures(m_physical_device, &supported);
         m_sampler_anisotropy = (supported.samplerAnisotropy == VK_TRUE);
         if (m_sampler_anisotropy)
@@ -547,7 +583,7 @@ bool VulkanDevice::CreateLogicalDevice(const DeviceDesc& desc)
         }
     }
 
-    VkPhysicalDeviceVulkan13Features features_13{ };
+    VkPhysicalDeviceVulkan13Features features_13{};
     features_13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     // dynamicRendering：不引入 framebuffer 对象的前提
     features_13.dynamicRendering = VK_TRUE;
@@ -555,20 +591,20 @@ bool VulkanDevice::CreateLogicalDevice(const DeviceDesc& desc)
     features_13.synchronization2 = VK_TRUE;
 
     float queue_priority = 1.0f;
-    VkDeviceQueueCreateInfo queue_info{ };
-    queue_info.sType            = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    VkDeviceQueueCreateInfo queue_info{};
+    queue_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
     queue_info.queueFamilyIndex = m_graphics_family;
-    queue_info.queueCount       = 1;
+    queue_info.queueCount = 1;
     queue_info.pQueuePriorities = &queue_priority;
 
-    VkDeviceCreateInfo device_info{ };
-    device_info.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    device_info.pNext                   = &features_13;
-    device_info.queueCreateInfoCount    = 1;
-    device_info.pQueueCreateInfos       = &queue_info;
-    device_info.enabledExtensionCount   = static_cast<uint32_t>(enabled_exts.size());
+    VkDeviceCreateInfo device_info{};
+    device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    device_info.pNext = &features_13;
+    device_info.queueCreateInfoCount = 1;
+    device_info.pQueueCreateInfos = &queue_info;
+    device_info.enabledExtensionCount = static_cast<uint32_t>(enabled_exts.size());
     device_info.ppEnabledExtensionNames = enabled_exts.data();
-    device_info.pEnabledFeatures        = &features;
+    device_info.pEnabledFeatures = &features;
 
     const VkResult result = vkCreateDevice(m_physical_device, &device_info, nullptr, &m_device);
     if (result != VK_SUCCESS)
@@ -576,7 +612,8 @@ bool VulkanDevice::CreateLogicalDevice(const DeviceDesc& desc)
         std::fprintf(stderr,
                      "[RHI][Vulkan] vkCreateDevice failed (%d). If this is "
                      "VK_ERROR_FEATURE_NOT_PRESENT, the device lacks dynamicRendering or "
-                     "synchronization2.\n", static_cast<int>(result));
+                     "synchronization2.\n",
+                     static_cast<int>(result));
         return false;
     }
 
@@ -587,8 +624,8 @@ bool VulkanDevice::CreateLogicalDevice(const DeviceDesc& desc)
         return false;
     }
 
-    std::fprintf(stderr, "[RHI][Vulkan] logical device created (graphics family %u)\n",
-                 m_graphics_family);
+    std::fprintf(
+        stderr, "[RHI][Vulkan] logical device created (graphics family %u)\n", m_graphics_family);
     (void)desc;
     return true;
 }
@@ -621,14 +658,14 @@ bool VulkanDevice::CreateLogicalDevice(const DeviceDesc& desc)
 // ─────────────────────────────────────────────────────────────────────
 void VulkanDevice::FillCaps(const DeviceDesc& desc)
 {
-    VkPhysicalDeviceProperties props{ };
+    VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(m_physical_device, &props);
 
     std::snprintf(m_caps.adapter_name, sizeof(m_caps.adapter_name), "%s", props.deviceName);
     m_caps.vendor_id = props.vendorID;
     m_caps.device_id = props.deviceID;
 
-    VkPhysicalDeviceMemoryProperties mem{ };
+    VkPhysicalDeviceMemoryProperties mem{};
     vkGetPhysicalDeviceMemoryProperties(m_physical_device, &mem);
     for (uint32_t i = 0; i < mem.memoryHeapCount; ++i)
     {
@@ -664,7 +701,7 @@ void VulkanDevice::FillCaps(const DeviceDesc& desc)
     // 这里先按 0 填（表示"未知/不适用"），并让 bindless=false ——
     // **填一个看起来合理的假数字比填 0 更糟**，这一点与
     // MemoryStats::live_buffer_count 的处理是同一个判断。
-    m_caps.max_binding_tier       = 0;
+    m_caps.max_binding_tier = 0;
     m_caps.resource_binding_tier3 = false;
 
     // ── 【抽象缺陷 2】描述符容量：Vulkan 不是一个数字
@@ -679,17 +716,38 @@ void VulkanDevice::FillCaps(const DeviceDesc& desc)
     //
     // 同样先记下来。这里取一个保守的下界（各类型里最小的那个），
     // 让"打算分配多少描述符"的上层至少不会乐观过头。
-    m_caps.max_sampled_descriptors =
-        (std::min)(props.limits.maxDescriptorSetSampledImages,
-                   props.limits.maxPerStageDescriptorSampledImages);
-    m_caps.max_cbv_srv_uav_descriptors =
-        (std::min)(props.limits.maxDescriptorSetUniformBuffers,
-                   props.limits.maxDescriptorSetStorageBuffers);
+    m_caps.max_sampled_descriptors = (std::min)(props.limits.maxDescriptorSetSampledImages,
+                                                props.limits.maxPerStageDescriptorSampledImages);
+    m_caps.max_cbv_srv_uav_descriptors = (std::min)(props.limits.maxDescriptorSetUniformBuffers,
+                                                    props.limits.maxDescriptorSetStorageBuffers);
 
-    // 这些有干净的对应物
-    m_caps.timeline_fence     = true;    // Vulkan 1.2 起是核心
-    m_caps.raytracing         = false;   // 下面的扩展扫描会覆盖
-    m_caps.mesh_shader        = false;   // 同上
+    // ── timeline_fence：曾经写 true，而那是一个谎 ────────────────
+    //
+    // 原文是 `m_caps.timeline_fence = true;  // Vulkan 1.2 起是核心`
+    // —— 那句话本身没错，Vulkan 1.2 确实把 timeline semaphore 进了核心。
+    // 但它回答的是"**设备有没有**"，而 DeviceCaps 要回答的是
+    // "**渲染层能不能用**"（见 types.hpp 里那段语义说明）。
+    //
+    // 而渲染层**用不了**，有两层原因：
+    //   ① `VulkanDevice::CreateFence` 是 NotImplemented
+    //   ② 更根本的：抽象层**根本没有等/发 fence 的操作** ——
+    //      CreateFence 之外一个都没有，所以即使实现了 ①，
+    //      返回的句柄也无从使用
+    //
+    // 也就是说这个字段在两个后端上都报 true，而其中 D3D12 那边
+    // **连赋值语句都没有** —— 它吃的是结构体的默认值 true。
+    // 一个默认为"能"的能力字段，就是一条没人做过的声明。
+    // （那个默认值现在也改成 false 了。）
+    //
+    // 【什么情况下它会变回 true】
+    // 接口上出现 SignalFence / WaitFence（或等价物），
+    // 且两个后端都实现。在那之前报 false 是唯一诚实的答案 ——
+    // 一条"硬件有但引擎用不了"的能力，对渲染层没有任何价值，
+    // 只会诱导它去调用一个没有实现的东西。
+    m_caps.timeline_fence = false;
+
+    m_caps.raytracing = false;  // 下面的扩展扫描会覆盖
+    m_caps.mesh_shader = false;  // 同上
 
     // ── enhanced_barriers：查询，不假设 ──────────────────────────
     //
@@ -711,10 +769,10 @@ void VulkanDevice::FillCaps(const DeviceDesc& desc)
     // 【正确的做法】用 vkGetPhysicalDeviceFeatures2 查 synchronization2，
     // 走与 mesh_shader / raytracing 同样的"查询"路径。
     {
-        VkPhysicalDeviceVulkan13Features features13{ };
+        VkPhysicalDeviceVulkan13Features features13{};
         features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
 
-        VkPhysicalDeviceFeatures2 features2{ };
+        VkPhysicalDeviceFeatures2 features2{};
         features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         features2.pNext = &features13;
         vkGetPhysicalDeviceFeatures2(m_physical_device, &features2);
@@ -724,7 +782,7 @@ void VulkanDevice::FillCaps(const DeviceDesc& desc)
     m_caps.max_descriptor_sets = props.limits.maxBoundDescriptorSets;
     m_caps.max_push_constant_size = props.limits.maxPushConstantsSize;
     m_caps.min_uniform_buffer_alignment = props.limits.minUniformBufferOffsetAlignment;
-    m_caps.frames_in_flight   = desc.frames_in_flight;
+    m_caps.frames_in_flight = desc.frames_in_flight;
 
     // 设备扩展里查特性（比上面那个占位判断可靠）
     uint32_t ext_count = 0;
@@ -737,8 +795,14 @@ void VulkanDevice::FillCaps(const DeviceDesc& desc)
     for (const VkExtensionProperties& e : exts)
     {
         const std::string name = e.extensionName;
-        if (name == "VK_EXT_mesh_shader")      { m_caps.mesh_shader = true; }
-        if (name == "VK_KHR_ray_tracing_pipeline") { m_caps.raytracing = true; }
+        if (name == "VK_EXT_mesh_shader")
+        {
+            m_caps.mesh_shader = true;
+        }
+        if (name == "VK_KHR_ray_tracing_pipeline")
+        {
+            m_caps.raytracing = true;
+        }
     }
 
     // bindless：先按驱动是否支持 descriptor indexing 判断。
@@ -760,11 +824,13 @@ void VulkanDevice::FillCaps(const DeviceDesc& desc)
     // 扩展列表里可能不再出现它。
     m_caps.bindless = m_caps.bindless || (props.apiVersion >= VK_API_VERSION_1_2);
 
-    std::fprintf(stderr, "[RHI][Vulkan] caps: %s  vram=%.2f GiB  maxSets=%u  pushConst=%u  "
-                         "uboAlign=%llu  bindless=%s\n",
+    std::fprintf(stderr,
+                 "[RHI][Vulkan] caps: %s  vram=%.2f GiB  maxSets=%u  pushConst=%u  "
+                 "uboAlign=%llu  bindless=%s\n",
                  m_caps.adapter_name,
                  static_cast<double>(m_caps.dedicated_video_memory) / (1024.0 * 1024.0 * 1024.0),
-                 m_caps.max_descriptor_sets, m_caps.max_push_constant_size,
+                 m_caps.max_descriptor_sets,
+                 m_caps.max_push_constant_size,
                  static_cast<unsigned long long>(m_caps.min_uniform_buffer_alignment),
                  m_caps.bindless ? "yes" : "no");
 }
@@ -776,10 +842,22 @@ Device* VulkanDevice::CreateInstance(const DeviceDesc& desc)
 {
     auto device = std::unique_ptr<VulkanDevice>(new VulkanDevice());
 
-    if (!device->CreateVulkanInstance(desc))    { return nullptr; }
-    if (!device->SetupDebugMessenger(desc)){ return nullptr; }
-    if (!device->PickPhysicalDevice(desc)) { return nullptr; }
-    if (!device->CreateLogicalDevice(desc)){ return nullptr; }
+    if (!device->CreateVulkanInstance(desc))
+    {
+        return nullptr;
+    }
+    if (!device->SetupDebugMessenger(desc))
+    {
+        return nullptr;
+    }
+    if (!device->PickPhysicalDevice(desc))
+    {
+        return nullptr;
+    }
+    if (!device->CreateLogicalDevice(desc))
+    {
+        return nullptr;
+    }
 
     // 帧槽（命令池 / 命令缓冲 / fence / 信号量）在创建设备时就建好，
     // 而不是等第一次 BeginFrame —— 因为"第一次 BeginFrame 时才失败"
@@ -802,18 +880,33 @@ Device* VulkanDevice::CreateInstance(const DeviceDesc& desc)
     //   加 BindGroup       -> 从 NOT implemented 里去掉 bind groups
     //   加 CreateTexture   -> 去掉 textures 与 readback；
     //                         加上"顶点/索引缓冲绑定"
+    //   加 Transition(buffer) + CopyBuffer
+    //                      -> 去掉"buffer transitions"与"buffer-to-buffer copy"
+    //
     // 【上一次它就说错了一句】它把 CopyTextureToBuffer（回读）列在
     // NOT implemented 里，而那个功能早已实现并且 triangle 探针在用。
     // 一条把"能用"说成"不能用"的注释，与把"不能用"说成"能用"一样有害 ——
     // 两者都让读的人做出错误决定。
+    //
+    // 【因此这一行有一条纪律】它必须与 vulkan_command_list.cpp 里剩下的
+    // NotImplemented(...) 调用点一一对应。而要核对就直接
+    // `grep NotImplemented vulkan/*.cpp` —— **那才是唯一的事实来源，
+    // 不是这段文字。** 一段靠自觉同步的说明迟早会不同步。
     std::fprintf(stderr,
                  "[RHI][Vulkan] NOTE: implemented = device, swapchain, frame lifecycle, command "
-                 "recording (begin/end/transition/render targets/draw/draw-indexed), buffers "
-                 "(incl. staging upload), vertex+index binding, textures (incl. staging upload "
-                 "and creation-time layout), shaders, pipeline layouts, pipelines, bind groups, "
-                 "samplers, render-target readback. "
-                 "NOT implemented = push constants, buffer-to-buffer copy, fences, "
-                 "buffer transitions, standalone clear outside a pass, debug markers.\n");
+                 "recording (begin/end/transition for textures AND buffers/render targets/draw/"
+                 "draw-indexed), buffers (incl. staging upload with a post-upload availability "
+                 "barrier), buffer-to-buffer copy, vertex+index binding, textures (incl. staging "
+                 "upload and creation-time layout), shaders, pipeline layouts, pipelines, bind "
+                 "groups, samplers, render-target readback, push constants. "
+                 "NOT implemented = user-level fences, standalone clear outside a pass, "
+                 "debug markers.\n");
+    // 【注意上面没有列 "fences" 之外的 fence 相关项】
+    // 帧内部的 fence（frame slot 的 in_flight、一次性提交的
+    // one_time_fence）**是两个后端都实现了的**，而且帧循环依赖它们。
+    // 没有实现的只有**用户级** FenceHandle —— 而抽象层目前也没有
+    // 等/发它的接口，所以它是一块还没接上的地方，不是一个坏掉的地方。
+    // 这两种情况在报错里必须分开说（见 Device::NotImplemented 的说明）。
 
     return device.release();
 }
@@ -877,13 +970,36 @@ void VulkanDevice::DestroyVulkanObjects()
     //   着色器                -> 不依赖别的（PSO 建好之后就不再引用它）
     //   管线                  -> 引用 pipeline layout
     //   管线布局              -> 引用 descriptor set layout
-    m_buffers.ForEachAlive([this](BufferHandle h, const VulkanBufferEntry&) { Destroy(h); });
-    m_textures.ForEachAlive([this](TextureHandle h, const TextureMapEntry&) { Destroy(h); });
-    m_samplers.ForEachAlive([this](SamplerHandle h, const SamplerEntry&) { Destroy(h); });
-    m_shaders.ForEachAlive([this](ShaderHandle h, const VulkanShaderEntry&) { Destroy(h); });
-    m_pipelines.ForEachAlive([this](PipelineHandle h, const VulkanPipelineEntry&) { Destroy(h); });
+    m_buffers.ForEachAlive(
+        [this](BufferHandle h, const VulkanBufferEntry&)
+        {
+            Destroy(h);
+        });
+    m_textures.ForEachAlive(
+        [this](TextureHandle h, const TextureMapEntry&)
+        {
+            Destroy(h);
+        });
+    m_samplers.ForEachAlive(
+        [this](SamplerHandle h, const SamplerEntry&)
+        {
+            Destroy(h);
+        });
+    m_shaders.ForEachAlive(
+        [this](ShaderHandle h, const VulkanShaderEntry&)
+        {
+            Destroy(h);
+        });
+    m_pipelines.ForEachAlive(
+        [this](PipelineHandle h, const VulkanPipelineEntry&)
+        {
+            Destroy(h);
+        });
     m_pipeline_layouts.ForEachAlive(
-        [this](PipelineLayoutHandle h, const VulkanPipelineLayoutEntry&) { Destroy(h); });
+        [this](PipelineLayoutHandle h, const VulkanPipelineLayoutEntry&)
+        {
+            Destroy(h);
+        });
 
     // 【BindGroup 之前漏在这里 —— 因为在此之前从没有探针在退出前建过它们】
     // 这一整块是"只在真正跑到那条路径时才会暴露"的收尾负担：
@@ -894,7 +1010,11 @@ void VulkanDevice::DestroyVulkanObjects()
     // **一张"该销毁哪些东西"的清单，如果从来没有被完整执行过，
     //   它与一张不完整的清单看起来完全一样。**
     // 顺序：描述符集 -> 描述符池（池持有集）。
-    m_bind_groups.ForEachAlive([this](BindGroupHandle h, const VulkanBindGroupEntry&) { Destroy(h); });
+    m_bind_groups.ForEachAlive(
+        [this](BindGroupHandle h, const VulkanBindGroupEntry&)
+        {
+            Destroy(h);
+        });
 
     m_buffers.Clear();
     m_textures.Clear();
@@ -954,14 +1074,14 @@ void VulkanDevice::EnumerateAdapters()
     // 建一个临时 instance 只是为了枚举 —— Vulkan 的枚举接口都挂在
     // instance（或 physical device）上，没有"无 instance 枚举"的说法。
     // 这是与 DXGI 的一处差异：DXGIFactory 可以独立创建。
-    VkApplicationInfo app_info{ };
-    app_info.sType         = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    VkApplicationInfo app_info{};
+    app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = "Daedalus Adapter Enumeration";
-    app_info.apiVersion    = VK_API_VERSION_1_3;
+    app_info.apiVersion = VK_API_VERSION_1_3;
 
-    VkInstanceCreateInfo create_info{ };
-    create_info.sType             = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    create_info.pApplicationInfo  = &app_info;
+    VkInstanceCreateInfo create_info{};
+    create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    create_info.pApplicationInfo = &app_info;
 
     VkInstance instance = VK_NULL_HANDLE;
     if (vkCreateInstance(&create_info, nullptr, &instance) != VK_SUCCESS)
@@ -979,10 +1099,13 @@ void VulkanDevice::EnumerateAdapters()
         vkEnumeratePhysicalDevices(instance, &count, devices.data());
         for (uint32_t i = 0; i < count; ++i)
         {
-            VkPhysicalDeviceProperties props{ };
+            VkPhysicalDeviceProperties props{};
             vkGetPhysicalDeviceProperties(devices[i], &props);
-            std::fprintf(stderr, "    [%u] %-40s type=%-9s api=%u.%u driver=%u\n",
-                         i, props.deviceName, DeviceTypeName(props.deviceType),
+            std::fprintf(stderr,
+                         "    [%u] %-40s type=%-9s api=%u.%u driver=%u\n",
+                         i,
+                         props.deviceName,
+                         DeviceTypeName(props.deviceType),
                          VK_API_VERSION_MAJOR(props.apiVersion),
                          VK_API_VERSION_MINOR(props.apiVersion),
                          props.driverVersion);
@@ -1017,7 +1140,8 @@ void VulkanDevice::NotImplemented(const char* what) const
 {
     std::fprintf(stderr,
                  "[RHI][Vulkan] NOT IMPLEMENTED yet: %s (device creation + samplers work; "
-                 "the rest of the backend does not)\n", what);
+                 "the rest of the backend does not)\n",
+                 what);
 }
 
 // 【"没有可释放的东西"与"未实现"必须分开说】
@@ -1037,7 +1161,8 @@ void VulkanDevice::NotCreatedYet(const char* what) const
 {
     std::fprintf(stderr,
                  "[RHI][Vulkan] %s: nothing to release -- this backend has not created any of "
-                 "these yet (see the Create* counterpart)\n", what);
+                 "these yet (see the Create* counterpart)\n",
+                 what);
 }
 
 uint32_t VulkanDevice::GetFrameIndex() const
@@ -1060,7 +1185,11 @@ uint32_t VulkanDevice::GetFrameIndex() const
 // 留在本文件的：设备创建与能力查询，以及**尚未实现的资源创建**。
 
 // 尚未实现的资源创建（只有 fence 还没有）
-FenceHandle VulkanDevice::CreateFence(uint64_t)                      { NotImplemented("CreateFence"); return { }; }
+FenceHandle VulkanDevice::CreateFence(uint64_t)
+{
+    NotImplemented("CreateFence");
+    return {};
+}
 
 // 【本文件已不再包含缓冲 / 管线 / 纹理 / BindGroup 的实现，它们分到了各自的文件】
 //   vulkan_buffer.cpp     CreateBuffer / GetBufferInfo / Map / Unmap /
@@ -1092,7 +1221,11 @@ FenceHandle VulkanDevice::CreateFence(uint64_t)                      { NotImplem
 // 前三个在 vulkan_pipeline.cpp，其余两个在 vulkan_bind_group.cpp
 // 与 vulkan_texture.cpp。留着旧措辞会让"哪些能用"变得不可信
 // （而那正是缺陷 11 的成因）。
-void VulkanDevice::Destroy(FenceHandle handle)          { (void)handle; NotCreatedYet("Destroy(fence)"); }
+void VulkanDevice::Destroy(FenceHandle handle)
+{
+    (void)handle;
+    NotCreatedYet("Destroy(fence)");
+}
 
 // 【采样器的 Create / Destroy / SetObjectName 已移到 vulkan_sampler.cpp】
 //
@@ -1106,19 +1239,54 @@ void VulkanDevice::Destroy(FenceHandle handle)          { (void)handle; NotCreat
 Device::MemoryStats VulkanDevice::GetMemoryStats() const
 {
     MemoryStats stats;
-    // 【这几个计数现在是真的 —— 靠的是公共层的 ResourcePool】
-    // live_sampler_count 与 D3D12 侧是同一个方法调用。
-    stats.live_buffer_count    = 0;   // 缓冲池尚未实现，所以确实是 0
-    stats.live_texture_count   = 0;   // 同上
-    stats.live_sampler_count   = m_samplers.live_count();
-    stats.pending_retire_count = 0;   // 退役队列尚未实现，所以确实是 0
+
+    // 【这三个计数从前是硬编码 0，而这个注释说"确实是 0" —— 那是过期的】
+    //
+    // 原文写的是：
+    //     stats.live_buffer_count  = 0;  // 缓冲池尚未实现，所以确实是 0
+    //     stats.live_texture_count = 0;  // 同上
+    //
+    // 那句话在写下的当时是对的。但**缓冲池与纹理池此后都实现了**，
+    // 而这两行没有跟着改 —— 于是它们变成了一条谎：句柄池里明明有活的
+    // 缓冲与纹理，查询却报 0。
+    //
+    // 【它是被什么抓到的】--render-pass-probe 上双后端的那一次。
+    // 那条探针断言 "live_*_count is non-zero while resources exist"，
+    // 在 D3D12 上一直通过，在 Vulkan 上第一次跑就失败：
+    //     before destroy: live_buffers=0 live_textures=0
+    // 而那时池里确实有 2 个缓冲、2 张纹理。
+    //
+    // **探针是对的，后端是错的** —— 这正是"同一段上层代码跑第二个后端"
+    // 该有的样子。
+    //
+    // 【口径与 D3D12 侧一致】后备缓冲也住在纹理池里，所以
+    // live_texture_count 包含交换链的那 3 张。两边口径一致，
+    // 探针那句"恰好剩下 3 张后备缓冲"才能同时成立。
+    stats.live_buffer_count = m_buffers.live_count();
+    stats.live_texture_count = m_textures.live_count();
+    stats.live_sampler_count = m_samplers.live_count();
+
+    // 【pending_retire_count 仍然是 0，而这个 0 是诚实的】
+    // Vulkan 侧还没有退役队列（见 Destroy 路径里的 WaitIdle 说明），
+    // 所有销毁都是立即的，所以"待回收对象数"确实是 0。
+    // 这与上面两个的区别是：那两处是"该有值却写死 0"，
+    // 这里是"确实没有待回收的东西"。**同样是 0，值得分开说。**
+    stats.pending_retire_count = 0;
     return stats;
 }
 
-
-void VulkanDevice::SetObjectName(BufferHandle,   const char*) { NotCreatedYet("SetObjectName(buffer)"); }
-void VulkanDevice::SetObjectName(TextureHandle,  const char*) { NotCreatedYet("SetObjectName(texture)"); }
-void VulkanDevice::SetObjectName(PipelineHandle, const char*) { NotCreatedYet("SetObjectName(pipeline)"); }
+void VulkanDevice::SetObjectName(BufferHandle, const char*)
+{
+    NotCreatedYet("SetObjectName(buffer)");
+}
+void VulkanDevice::SetObjectName(TextureHandle, const char*)
+{
+    NotCreatedYet("SetObjectName(texture)");
+}
+void VulkanDevice::SetObjectName(PipelineHandle, const char*)
+{
+    NotCreatedYet("SetObjectName(pipeline)");
+}
 
 // CreateSampler 已移到 vulkan_sampler.cpp —— 见那里的说明。
 
@@ -1130,4 +1298,4 @@ void Backend::RegisterVulkan()
     Device::RegisterBackend(BackendApi::Vulkan, "Vulkan", &VulkanDevice::CreateInstance);
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

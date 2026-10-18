@@ -39,7 +39,7 @@ public:
     virtual ~VulkanCommandList() override;
 
     void Begin() override;
-    void End()   override;
+    void End() override;
 
     // 【Vulkan 的 Transition 与 D3D12 的语义差别值得说清】
     //   D3D12：state 是"资源在做什么"，转换由驱动解释
@@ -50,10 +50,10 @@ public:
     // 每个状态展开成 (layout, src_stage, src_access, dst_stage, dst_access)。
     // 那个展开表在 vulkan_swapchain.cpp 里（ToVkState）。
     void Transition(TextureHandle texture, ResourceState before, ResourceState after) override;
-    void Transition(BufferHandle  buffer,  ResourceState before, ResourceState after) override;
+    void Transition(BufferHandle buffer, ResourceState before, ResourceState after) override;
 
     void SetPipelineLayout(PipelineLayoutHandle layout) override;
-    void SetPipeline(PipelineHandle pipeline)           override;
+    void SetPipeline(PipelineHandle pipeline) override;
     void SetBindGroup(uint32_t set, BindGroupHandle group) override;
     void SetPushConstants(const void* data, uint32_t size) override;
 
@@ -74,7 +74,10 @@ public:
     void BeginEvent(const char* name) override;
     void EndEvent() override;
 
-    bool IsRecording() const override { return m_recording; }
+    bool IsRecording() const override
+    {
+        return m_recording;
+    }
 
 private:
     void NotImplemented(const char* what) const;
@@ -84,15 +87,15 @@ private:
     // 而那段"为什么要翻转"的理由只该写一次。
     void SetViewportAndScissor(uint32_t width, uint32_t height);
 
-    VulkanDevice*   m_device { nullptr };   // 不持有所有权
-    VkCommandBuffer m_buffer { VK_NULL_HANDLE };
-    bool            m_recording { false };
+    VulkanDevice* m_device{nullptr};  // 不持有所有权
+    VkCommandBuffer m_buffer{VK_NULL_HANDLE};
+    bool m_recording{false};
 
     // 当前绑定的管线布局。
     // 【为什么要记】因为 SetBindGroup 需要它来推算描述符集编号，
     // 而 Vulkan 的 vkCmdBindDescriptorSets 需要**显式的 layout 参数**
     // （不像 D3D12 那样由 root signature 隐含）。
-    PipelineLayoutHandle m_current_layout { };
+    PipelineLayoutHandle m_current_layout{};
 
     // ── pass 记账 ────────────────────────────────────────────────
     //
@@ -103,7 +106,7 @@ private:
     //
     // 这个记账不是"重复实现 Vulkan 已有的东西"——Vulkan 只知道
     // pass 开始了，不知道"调用方想干什么"。
-    bool m_in_pass { false };
+    bool m_in_pass{false};
 
     // pass 用的附着点（vkCmdBeginRendering 需要它们，但我们只在这里
     // 记录，真正使用在 SetRenderTargets 里）
@@ -116,16 +119,16 @@ private:
     // 所以它不能是 SetRenderTargets 里的局部变量。
     // 这正是"颜色是数组、深度是单个"这个 API 形状带来的直接后果，
     // 与 D3D12 的 OMSetRenderTargets(RTV数组 + 单个DSV) 一致。
-    VkRenderingAttachmentInfo m_depth_attachment { };
+    VkRenderingAttachmentInfo m_depth_attachment{};
 
     // 【这两个字段的分工，值得说清楚，因为它们看起来重复】
     //   m_has_depth        —— 调用方**要求**了深度（targets.has_depth）
     //   m_depth_attachment —— 实际**接上**的深度附着点（view 解析成功才有）
     // 只留一个的话，"要求了但没接上"这种状态就表达不出来，
     // 而那正是本文件刚修掉的那个缺陷的形态：静默地少做一件事。
-    bool     m_has_depth { false };
-    uint32_t m_pass_width { 0 };
-    uint32_t m_pass_height { 0 };
+    bool m_has_depth{false};
+    uint32_t m_pass_width{0};
+    uint32_t m_pass_height{0};
 };
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI

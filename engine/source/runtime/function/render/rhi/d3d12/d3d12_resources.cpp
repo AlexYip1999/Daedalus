@@ -15,19 +15,26 @@ namespace Daedalus::RHI
 
 namespace
 {
-    void NotImplemented(const char* where, const char* what)
+void NotImplemented(const char* where, const char* what)
+{
+    static uint32_t s_reported = 0;
+    if (s_reported < 32)
     {
-        static uint32_t s_reported = 0;
-        if (s_reported < 32)
-        {
-            std::fprintf(stderr, "[RHI][D3D12] %s: NOT IMPLEMENTED yet: %s\n", where, what);
-            ++s_reported;
-        }
+        std::fprintf(stderr, "[RHI][D3D12] %s: NOT IMPLEMENTED yet: %s\n", where, what);
+        ++s_reported;
     }
 }
+}
 
-#define Daedalus_NOT_IMPL(what) NotImplemented(([] { static char s[160]; \
-        std::snprintf(s, sizeof(s), "%s(%d)", __FILE__, __LINE__); return s; }()), (what))
+#define Daedalus_NOT_IMPL(what)                                                       \
+    NotImplemented((                                                                  \
+                       []                                                             \
+                       {                                                              \
+                           static char s[160];                                        \
+                           std::snprintf(s, sizeof(s), "%s(%d)", __FILE__, __LINE__); \
+                           return s;                                                  \
+                       }()),                                                          \
+                   (what))
 
 // ─────────────────────────────────────────────────────────────────────
 // 交换链相关的实现已经在 d3d12_swapchain.cpp 里（M2 已完成）：
@@ -101,7 +108,8 @@ SamplerHandle D3D12Device::CreateSampler(const SamplerDesc& desc)
                          "[RHI][D3D12] CreateSampler('%s'): max_anisotropy=%.1f has no effect "
                          "with the current filter mapping (anisotropic filtering is not wired "
                          "up yet). The value is stored but unused.\n",
-                         entry.name.c_str(), static_cast<double>(desc.max_anisotropy));
+                         entry.name.c_str(),
+                         static_cast<double>(desc.max_anisotropy));
         }
     }
 
@@ -160,7 +168,7 @@ FenceHandle D3D12Device::CreateFence(uint64_t initial_value)
     // 用途是让上层能表达「上传完成后再用这个资源」这类依赖。
     // 单队列阶段可以先不实现 —— 帧 fence 已经覆盖了主要需求。
     Daedalus_NOT_IMPL("CreateFence");
-    return { };
+    return {};
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -234,11 +242,16 @@ void D3D12Device::Destroy(BufferHandle handle)
             std::fprintf(stderr,
                          "[RHI][D3D12] Destroy(buffer): stale handle (idx=%u gen=%u) -- "
                          "the slot was already released and possibly reused.\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
         return;
     }
-    RetireObject([released]() mutable { released.resource.Reset(); });
+    RetireObject(
+        [released]() mutable
+        {
+            released.resource.Reset();
+        });
 }
 
 void D3D12Device::Destroy(TextureHandle handle)
@@ -250,7 +263,8 @@ void D3D12Device::Destroy(TextureHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][D3D12] Destroy(texture): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
         return;
     }
@@ -260,7 +274,11 @@ void D3D12Device::Destroy(TextureHandle handle)
     // 所以这里只记下"这个纹理的描述符已作废"——
     // 真正回收 RTV/DSV 槽位需要分配器支持释放，那是下一步。
     // 写清楚这一点，免得后来者以为描述符已经回收了。
-    RetireObject([released]() mutable { released.resource.Reset(); });
+    RetireObject(
+        [released]() mutable
+        {
+            released.resource.Reset();
+        });
 }
 
 void D3D12Device::Destroy(SamplerHandle handle)
@@ -279,7 +297,8 @@ void D3D12Device::Destroy(SamplerHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][D3D12] Destroy(sampler): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
     }
 }
@@ -295,7 +314,8 @@ void D3D12Device::Destroy(ShaderHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][D3D12] Destroy(shader): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
     }
 }
@@ -316,11 +336,16 @@ void D3D12Device::Destroy(PipelineHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][D3D12] Destroy(pipeline): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
         return;
     }
-    RetireObject([released]() mutable { released.pipeline_state.Reset(); });
+    RetireObject(
+        [released]() mutable
+        {
+            released.pipeline_state.Reset();
+        });
 }
 
 void D3D12Device::Destroy(PipelineLayoutHandle handle)
@@ -332,11 +357,16 @@ void D3D12Device::Destroy(PipelineLayoutHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][D3D12] Destroy(pipeline layout): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
         return;
     }
-    RetireObject([released]() mutable { released.root_signature.Reset(); });
+    RetireObject(
+        [released]() mutable
+        {
+            released.root_signature.Reset();
+        });
 }
 
 void D3D12Device::Destroy(BindGroupHandle handle)
@@ -348,7 +378,8 @@ void D3D12Device::Destroy(BindGroupHandle handle)
         {
             std::fprintf(stderr,
                          "[RHI][D3D12] Destroy(bind group): stale handle (idx=%u gen=%u).\n",
-                         handle.index, handle.generation);
+                         handle.index,
+                         handle.generation);
         }
     }
     // 描述符区间同样属于持久区，回收留待分配器支持释放时一并处理。
@@ -360,7 +391,9 @@ void D3D12Device::Destroy(FenceHandle handle)
     // 【为什么仍然写出来】留空会让"销毁了一个 fence"看起来成功了。
     std::fprintf(stderr,
                  "[RHI][D3D12] Destroy(fence): user fences are not implemented yet "
-                 "(idx=%u gen=%u)\n", handle.index, handle.generation);
+                 "(idx=%u gen=%u)\n",
+                 handle.index,
+                 handle.generation);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -374,11 +407,13 @@ CommandList* D3D12Device::GetCommandList(QueueType type)
     (void)type;
 
     const uint32_t slot = m_frame_index;
-    if (slot >= m_command_allocators.size())
+    if (slot >= m_frame_slots.size())
     {
         std::fprintf(stderr, "[RHI][D3D12] GetCommandList before Initialize\n");
         return nullptr;
     }
+
+    D3D12FrameSlot& frame = m_frame_slots[slot];
 
     // ── 按需创建命令列表 ────────────────────────────────────────
     //
@@ -392,29 +427,31 @@ CommandList* D3D12Device::GetCommandList(QueueType type)
     //
     // 代价：每帧一次 CreateCommandList（微秒级）。
     // 收益：状态机不再有跨帧的中间态 —— 这是第 N 次验证同一条原则。
-    if (!m_command_lists[slot])
+    if (!frame.list)
     {
         const HRESULT hr = m_device->CreateCommandList(
-            0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-            m_command_allocators[slot].Get(),
-            nullptr,          // 初始 PSO 传 nullptr 合法，只要 Draw 前 SetPipelineState
-            IID_PPV_ARGS(&m_command_lists[slot]));
+            0,
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            frame.allocator.Get(),
+            nullptr,  // 初始 PSO 传 nullptr 合法，只要 Draw 前 SetPipelineState
+            IID_PPV_ARGS(&frame.list));
 
         if (FAILED(hr))
         {
-            std::fprintf(stderr, "[RHI] CreateCommandList[%u] failed (hr=0x%08lX)\n",
-                         slot, static_cast<unsigned long>(hr));
+            std::fprintf(stderr,
+                         "[RHI] CreateCommandList[%u] failed (hr=0x%08lX)\n",
+                         slot,
+                         static_cast<unsigned long>(hr));
             return nullptr;
         }
 
         // CreateCommandList 返回的是「已打开」状态。D3D12 允许直接开始录制，
         // 但我们的 CommandList 接口要求显式 Begin()，所以状态标志以
         // D3D12CommandList 的 Begin()/End() 为准，这里不做额外处理。
-        m_command_list_wrappers[slot] = std::make_unique<D3D12CommandList>(
-            this, m_command_lists[slot].Get(), m_command_list_states[slot]);
+        frame.wrapper = std::make_unique<D3D12CommandList>(this, frame.list.Get(), frame.state);
     }
 
-    return m_command_list_wrappers[slot].get();
+    return frame.wrapper.get();
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -422,20 +459,23 @@ CommandList* D3D12Device::GetCommandList(QueueType type)
 // ─────────────────────────────────────────────────────────────────────
 void D3D12Device::SetObjectName(BufferHandle handle, const char* name)
 {
-    (void)handle; (void)name;
+    (void)handle;
+    (void)name;
     Daedalus_NOT_IMPL("SetObjectName(buffer)");
 }
 
 void D3D12Device::SetObjectName(TextureHandle handle, const char* name)
 {
-    (void)handle; (void)name;
+    (void)handle;
+    (void)name;
     Daedalus_NOT_IMPL("SetObjectName(texture)");
 }
 
 void D3D12Device::SetObjectName(PipelineHandle handle, const char* name)
 {
-    (void)handle; (void)name;
+    (void)handle;
+    (void)name;
     Daedalus_NOT_IMPL("SetObjectName(pipeline)");
 }
 
-} // namespace Daedalus::RHI
+}  // namespace Daedalus::RHI
